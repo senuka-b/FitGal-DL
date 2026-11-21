@@ -58,18 +58,24 @@ const ONSCREEN_POSITION: i64 = 80;
 const WINDOW_WIDTH: u32 = 520;
 const WINDOW_HEIGHT: u32 = 640;
 
-/// Reads the page's HTTP status and title after navigation (used to study removed files, Q7).
+/// Reads the page's HTTP status, title and `navigator.webdriver` after navigation
+/// (status and title study removed files, Q7; `webdriver` shows whether the page
+/// can tell the browser is automated).
 const PAGE_INFO_JS: &str = "({ \
     status: performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0, \
-    title: document.title })";
+    title: document.title, \
+    webdriver: navigator.webdriver === true })";
 
-/// Looks for a Turnstile token and for any sign of the Turnstile widget.
+/// Looks for a Turnstile token, for any sign of the Turnstile widget, and for a
+/// Cloudflare challenge page (served with status 403 or 503 instead of the file page).
 const TOKEN_PROBE_JS: &str = "({ \
     token: String(window.turnstileToken || \
         document.querySelector('[name=\"cf-turnstile-response\"]')?.value || ''), \
     hasWidget: !!(document.querySelector('.cf-turnstile') || \
         document.querySelector('[name=\"cf-turnstile-response\"]') || \
-        document.querySelector('iframe[src*=\"turnstile\"]')) })";
+        document.querySelector('iframe[src*=\"turnstile\"]')), \
+    challenge: [403, 503].includes( \
+        performance.getEntriesByType('navigation')[0]?.responseStatus ?? 0) })";
 
 /// Posts the token to `/go` from inside the page, so the request carries the
 /// page's cookies and origin. The values arrive as **function arguments**
@@ -137,6 +143,16 @@ pub struct ChromeResolver {
 struct TokenProbe {
     token: String,
     has_widget: bool,
+    challenge: bool,
+}
+
+impl TokenProbe {
+    /// True when there is nothing left to wait for: a token arrived, or the
+    /// page shows neither a Turnstile widget nor a Cloudflare challenge.
+    /// Today's download page has no widget, so it is settled at once.
+    fn is_settled(&self) -> bool {
+        !self.token.is_empty() || (!self.has_widget && !self.challenge)
+    }
 }
 
 /// What [`PAGE_INFO_JS`] returns.
@@ -144,6 +160,7 @@ struct TokenProbe {
 struct PageInfo {
     status: u16,
     title: String,
+    webdriver: bool,
 }
 
 /// What [`POST_GO_JS`] returns.
@@ -277,20 +294,26 @@ impl ChromeResolver {
     async fn resolve_link(&mut self, link: &ParsedLink) -> Result<Resolved, ResolveError> {
         self.page.goto(link.url().as_str()).await?;
         let info: PageInfo = self.page.evaluate(PAGE_INFO_JS).await?.into_value()?;
-        tracing::info!(status = info.status, title = %info.title, "page loaded");
+        tracing::info!(
+            status = info.status,
+            title = %info.title,
+            webdriver = info.webdriver,
+            "page loaded"
+        );
 
         let mut probe: TokenProbe = wait_for_token(&self.page, self.options.token_wait).await?;
         let mut click_needed = false;
-        if probe.token.is_empty() && probe.has_widget {
+        if !probe.is_settled() {
             click_needed = true;
             tracing::warn!("click needed: solve the Cloudflare check in the browser window");
             raise_window(&self.page).await;
-            probe = wait_for_token_forever(&self.page).await?;
+            probe = wait_for_human(&self.page).await?;
             if !self.options.show_window {
                 send_window_offscreen(&self.page).await;
             }
-        } else if probe.token.is_empty() {
-            tracing::info!("no Turnstile widget on the page; posting /go without a token");
+        }
+        if probe.token.is_empty() {
+            tracing::info!("no Turnstile token on the page; posting /go without one");
         }
 
         let post_result = post_go(&self.page, link, &probe.token).await;
@@ -351,6 +374,9 @@ fn build_config(
         "disable-background-timer-throttling".to_string(),
         "disable-backgrounding-occluded-windows".to_string(),
         "disable-renderer-backgrounding".to_string(),
+        // Stops Blink from setting `navigator.webdriver = true`, which pages
+        // (and Cloudflare) read as "this browser is automated".
+        "disable-blink-features=AutomationControlled".to_string(),
     ];
     if !options.show_window {
         args.push(format!(
@@ -386,24 +412,26 @@ async fn probe_token(page: &Page) -> Result<TokenProbe, ResolveError> {
     Ok(page.evaluate(TOKEN_PROBE_JS).await?.into_value()?)
 }
 
-/// Polls for a token until one appears or `wait` runs out. Returns the last probe.
+/// Polls until the page is settled (see [`TokenProbe::is_settled`]) or `wait`
+/// runs out. Returns the last probe.
 async fn wait_for_token(page: &Page, wait: Duration) -> Result<TokenProbe, ResolveError> {
     let deadline: Instant = Instant::now() + wait;
     loop {
         let probe: TokenProbe = probe_token(page).await?;
-        if !probe.token.is_empty() || Instant::now() >= deadline {
+        if probe.is_settled() || Instant::now() >= deadline {
             return Ok(probe);
         }
         sleep(POLL_INTERVAL).await;
     }
 }
 
-/// Polls for a token with no time limit (the user is solving the check).
+/// Polls with no time limit while the user solves the check: until a token
+/// appears or the challenge page is replaced by the download page.
 /// The caller cancels by dropping the future (Ctrl-C in the probe).
-async fn wait_for_token_forever(page: &Page) -> Result<TokenProbe, ResolveError> {
+async fn wait_for_human(page: &Page) -> Result<TokenProbe, ResolveError> {
     loop {
         let probe: TokenProbe = probe_token(page).await?;
-        if !probe.token.is_empty() {
+        if probe.is_settled() {
             return Ok(probe);
         }
         sleep(POLL_INTERVAL).await;
@@ -470,4 +498,37 @@ async fn move_window(page: &Page, position: i64) -> Result<(), ResolveError> {
     page.execute(SetWindowBoundsParams::new(window.result.window_id, bounds))
         .await?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn probe(token: &str, has_widget: bool, challenge: bool) -> TokenProbe {
+        TokenProbe {
+            token: token.to_string(),
+            has_widget,
+            challenge,
+        }
+    }
+
+    #[test]
+    fn download_page_without_widget_needs_no_waiting() {
+        assert!(probe("", false, false).is_settled());
+    }
+
+    #[test]
+    fn widget_without_token_keeps_waiting() {
+        assert!(!probe("", true, false).is_settled());
+    }
+
+    #[test]
+    fn challenge_page_keeps_waiting_before_its_widget_renders() {
+        assert!(!probe("", false, true).is_settled());
+    }
+
+    #[test]
+    fn token_ends_the_wait_even_on_a_challenge_page() {
+        assert!(probe("tok", true, true).is_settled());
+    }
 }

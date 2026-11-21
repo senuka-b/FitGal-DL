@@ -395,18 +395,17 @@ fn total_from_content_range(value: &str) -> Option<u64> {
     value.rsplit('/').next()?.parse().ok()
 }
 
-/// `https://host/path?secret` → `https://host/path?<redacted>`.
+/// `https://host/dl/<secret>?q` → `https://host/dl/<redacted>`.
+/// The direct URL's secret is its path after the first segment, plus any query.
 fn redact_url(url: &Url) -> String {
-    let query = if url.query().is_some() {
-        "?<redacted>"
-    } else {
-        ""
-    };
+    let first_segment: &str = url
+        .path_segments()
+        .and_then(|mut segments| segments.next())
+        .unwrap_or("");
     format!(
-        "{}://{}{}{query}",
+        "{}://{}/{first_segment}/<redacted>",
         url.scheme(),
         url.host_str().unwrap_or("?"),
-        url.path()
     )
 }
 

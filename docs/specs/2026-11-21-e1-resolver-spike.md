@@ -46,10 +46,11 @@ Why a separate core crate (builder call): the download engine can then be tested
   - a persistent profile at `<app-data>/FitGal-DL/browser-profile`
   - the window headful, not minimized
   - `--window-position=-2400,-2400`, or a visible window when the probe's `--show` flag is set
+  - `--disable-blink-features=AutomationControlled`, so `navigator.webdriver` stays `false` (E1 showed that `true` makes Cloudflare refuse `/go`)
 - **Resolve a link:**
   1. Navigate to the link.
-  2. Poll every 500 ms for up to 15 s for a token (`window.turnstileToken` or `[name="cf-turnstile-response"]`), accepting only a non-empty one.
-  3. If no token arrives, print "click needed", raise the window, and wait until a token appears or Ctrl-C.
+  2. Poll every 500 ms for up to 15 s while the page still shows a Turnstile widget or a Cloudflare challenge (navigation status 403/503) and has no token. A page with neither is ready at once.
+  3. If it is still not ready, print "click needed", raise the window, and wait until a token appears, or the challenge page is replaced by the download page, or Ctrl-C.
 - Run the `/go` POST in the page through `fetch`. Pass `file_id`, `link` and `token` as **function arguments**, using CDP `Runtime.callFunctionOn` / chromiumoxide `evaluate_function` with JSON-serialized args, never by building the script as a string.
 - Read cookies with CDP `Network.getAllCookies`, and the User-Agent with `navigator.userAgent`.
 - Write the browser's PID to `<app-data>/FitGal-DL/browser.pid` (C7). The spike only logs it; killing a stale browser comes later.
