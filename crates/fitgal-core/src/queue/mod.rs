@@ -1,11 +1,18 @@
-//! The download queue: the games and files the app knows about, and the rules
-//! that move a file from one status to the next.
+//! The download queue: the games and files the app knows about, the rules
+//! that move a file from one status to the next, and the task that runs them.
 //!
-//! This file holds the plain data types. The rules live in two pure modules
-//! (no I/O, no tasks, so they are easy to test):
+//! This file holds the plain data types. The pieces are:
 //!
-//! - [`state`]: which status changes are allowed, and what a game's status is.
-//! - [`schedule`]: which queued files get a download slot next.
+//! - [`state`]: which status changes are allowed, and what a game's status is
+//!   (pure: no I/O, no tasks, so it is easy to test).
+//! - [`schedule`]: which queued files get a download slot, and which running
+//!   files stop when the limit is lowered (pure).
+//! - [`worker`]: the task that owns the one resolver (the browser) and shares
+//!   it between downloads through channels.
+//! - `manager` (private): the task that owns every game and file, runs the
+//!   downloads and saves the state. Start it with [`spawn_queue`].
+//! - `api` (private, re-exported here): the commands you send it, the events
+//!   it publishes, and the [`QueueHandle`] you talk to it through.
 
 pub mod schedule;
 pub mod state;

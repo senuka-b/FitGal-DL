@@ -84,6 +84,12 @@ pub enum ResolveError {
     /// The task that owns the resolver has stopped, so nobody can resolve links.
     #[error("the resolver stopped")]
     WorkerGone,
+
+    /// The request was cancelled (a pause or remove) before it was resolved.
+    /// `download_file` drops a cancelled resolution, so it never sees this;
+    /// it exists so a cancel cannot be mistaken for a dead worker.
+    #[error("the resolution was cancelled")]
+    Cancelled,
 }
 
 /// Why the queue's files could not be read or written.
@@ -213,7 +219,8 @@ impl From<ResolveError> for DownloadError {
             ResolveError::BrowserNotFound
             | ResolveError::NoAppDataDir
             | ResolveError::BadConfig(_)
-            | ResolveError::WorkerGone => DownloadError::ResolverUnavailable(error),
+            | ResolveError::WorkerGone
+            | ResolveError::Cancelled => DownloadError::ResolverUnavailable(error),
             other => DownloadError::Resolve(other),
         }
     }
@@ -253,6 +260,17 @@ mod tests {
         let error = DownloadError::from(ResolveError::WorkerGone);
         assert!(matches!(error, DownloadError::ResolverUnavailable(_)));
         assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn cancelled_is_not_retryable_and_not_confused_with_a_dead_worker() {
+        let error = DownloadError::from(ResolveError::Cancelled);
+        assert!(matches!(error, DownloadError::ResolverUnavailable(_)));
+        assert!(!error.is_retryable());
+        assert_ne!(
+            ResolveError::Cancelled.to_string(),
+            ResolveError::WorkerGone.to_string()
+        );
     }
 
     #[test]

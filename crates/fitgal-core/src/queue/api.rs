@@ -65,7 +65,8 @@ pub enum Command {
     /// Ask for a copy of everything.
     Snapshot(oneshot::Sender<QueueSnapshot>),
     /// Pause everything, wait for the tasks to stop, save and stop the manager.
-    Shutdown(oneshot::Sender<()>),
+    /// Anything sent after this is ignored.
+    Shutdown(oneshot::Sender<Result<(), QueueError>>),
 }
 
 /// Why a game was not added.
@@ -91,6 +92,9 @@ pub enum QueueError {
     /// The manager has stopped.
     #[error("the queue has stopped")]
     Stopped,
+    /// The final save at shutdown failed; the state on disk may be out of date.
+    #[error("the queue state could not be saved")]
+    SaveFailed,
 }
 
 /// Something that happened in the queue.
@@ -276,15 +280,19 @@ impl QueueHandle {
         answer.await.map_err(|_| QueueError::Stopped)
     }
 
-    /// Pauses everything, saves, and stops the manager. Returns once the state is on disk.
+    /// Pauses everything, saves, and stops the manager. Returns once the state
+    /// is on disk, or [`QueueError::SaveFailed`] if the final save failed.
     pub async fn shutdown(&self) -> Result<(), QueueError> {
         let (reply, answer) = oneshot::channel();
         self.send(Command::Shutdown(reply)).await?;
-        answer.await.map_err(|_| QueueError::Stopped)
+        answer.await.map_err(|_| QueueError::Stopped)?
     }
 
     /// Listens to events from now on. A listener that falls behind gets
     /// `RecvError::Lagged` and should ask for a fresh [`snapshot`](Self::snapshot).
+    ///
+    /// The channel never closes while any handle exists, so a listener should
+    /// stop when [`shutdown`](Self::shutdown) returns.
     pub fn subscribe(&self) -> broadcast::Receiver<QueueEvent> {
         self.events.subscribe()
     }

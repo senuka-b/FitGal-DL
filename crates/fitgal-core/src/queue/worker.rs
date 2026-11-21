@@ -97,9 +97,9 @@ pub struct ResolverHandle {
 }
 
 impl LinkResolver for ResolverHandle {
-    /// Fails with [`ResolveError::WorkerGone`] if the worker has stopped, or if
-    /// the request was cancelled (a cancelled download drops this future
-    /// anyway, so nobody sees that error).
+    /// Fails with [`ResolveError::Cancelled`] if the request was cancelled
+    /// (a cancelled download drops this future anyway, so nobody normally sees
+    /// that), and with [`ResolveError::WorkerGone`] if the worker has stopped.
     async fn resolve(&mut self, link: &ParsedLink) -> Result<Resolved, ResolveError> {
         let (reply, answer) = oneshot::channel();
         let request = ResolveRequest {
@@ -124,40 +124,36 @@ async fn run_worker<R: LinkResolver>(
     mut reporter: WaitingReporter,
 ) -> R {
     while let Some(mut request) = requests.recv().await {
-        if request.cancel.is_cancelled() || request.reply.is_closed() {
-            tracing::debug!("skipping a resolve request that nobody waits for");
-            continue;
-        }
-        let outcome: Option<Result<Resolved, ResolveError>> =
+        let result: Result<Resolved, ResolveError> =
             resolve_one(&mut resolver, &mut request, &mut signal, &mut reporter).await;
         // The resolution future is dropped by now, so a resolver that clears
         // its signal on drop has done so; report the final state.
         reporter.sync(&mut signal, request.file);
-        if let Some(result) = outcome {
-            // The receiver may be gone; then nobody needs the answer.
-            let _ = request.reply.send(result);
-        }
+        // The receiver may be gone; then nobody needs the answer.
+        let _ = request.reply.send(result);
     }
     resolver
 }
 
-/// Resolves one request. Returns `None` if it was abandoned: the token was
-/// cancelled or the requester went away.
+/// Resolves one request. A request whose token is already cancelled, or
+/// whose requester has gone away, ends at once with [`ResolveError::Cancelled`]:
+/// the biased `select!` checks those first, before the resolution is polled
+/// (an `async fn` does nothing until its first poll).
 async fn resolve_one<R: LinkResolver>(
     resolver: &mut R,
     request: &mut ResolveRequest,
     signal: &mut watch::Receiver<bool>,
     reporter: &mut WaitingReporter,
-) -> Option<Result<Resolved, ResolveError>> {
+) -> Result<Resolved, ResolveError> {
     let mut signal_open: bool = true;
     let resolution = resolver.resolve(&request.link);
     tokio::pin!(resolution);
     loop {
         tokio::select! {
             biased;
-            _ = request.cancel.cancelled() => return None,
-            _ = request.reply.closed() => return None,
-            result = &mut resolution => return Some(result),
+            _ = request.cancel.cancelled() => return Err(ResolveError::Cancelled),
+            _ = request.reply.closed() => return Err(ResolveError::Cancelled),
+            result = &mut resolution => return result,
             changed = signal.changed(), if signal_open => match changed {
                 Ok(()) => reporter.sync(signal, request.file),
                 Err(_) => signal_open = false,
@@ -353,21 +349,22 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn already_cancelled_requests_are_skipped() {
+    async fn already_cancelled_requests_are_answered_cancelled_without_resolving() {
         let mut rig = rig();
         let cancelled = CancellationToken::new();
         cancelled.cancel();
         let mut skipped = rig.client.handle(FileId::new(), cancelled);
         let mut wanted = rig.client.handle(FileId::new(), CancellationToken::new());
 
-        let _ = skipped.resolve(&link("skipped.rar")).await;
+        let skipped_result = skipped.resolve(&link("skipped.rar")).await;
         let result = wanted.resolve(&link("wanted.rar")).await;
 
+        assert!(matches!(skipped_result, Err(ResolveError::Cancelled)));
         assert!(result.is_ok());
         assert_eq!(rig.started.recv().await.as_deref(), Some("wanted.rar"));
         assert!(
             rig.started.try_recv().is_err(),
-            "the skipped file never started"
+            "the cancelled file never started"
         );
     }
 

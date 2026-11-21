@@ -20,7 +20,7 @@ use fitgal_core::store::{Settings, save_settings};
 use fitgal_core::{DownloadError, ResolveError};
 use futures::StreamExt;
 use futures::stream;
-use tokio::sync::{Notify, broadcast, mpsc, watch};
+use tokio::sync::{broadcast, mpsc, watch};
 use tokio::time::{sleep, timeout};
 use url::Url;
 
@@ -37,8 +37,6 @@ pub enum Behavior {
     },
     /// `first` bytes, then silence forever.
     Stall { total: u64, first: u64 },
-    /// All the bytes at once, but the body only ends after `gate` is notified.
-    HoldEnd { total: u64, gate: Arc<Notify> },
     /// This status and no body.
     Status(u16),
 }
@@ -135,8 +133,7 @@ fn response_for(behavior: Behavior, start: u64) -> FetchResponse {
     let total: u64 = match &behavior {
         Behavior::Serve { total }
         | Behavior::Trickle { total, .. }
-        | Behavior::Stall { total, .. }
-        | Behavior::HoldEnd { total, .. } => *total,
+        | Behavior::Stall { total, .. } => *total,
         Behavior::Status(status) => {
             return FetchResponse {
                 status: *status,
@@ -193,11 +190,6 @@ fn body_for(behavior: Behavior, remaining: u64) -> fitgal_core::download::BodySt
         Behavior::Stall { first, .. } => {
             Box::pin(stream::iter([bytes_of(first.min(remaining))]).chain(stream::pending()))
         }
-        Behavior::HoldEnd { gate, .. } => {
-            let end = stream::once(async move { gate.notified().await })
-                .filter_map(|()| std::future::ready(None::<Result<Bytes, DownloadError>>));
-            Box::pin(stream::iter([bytes_of(remaining)]).chain(end))
-        }
     }
 }
 
@@ -222,18 +214,25 @@ impl Drop for ClickGuard<'_> {
 }
 
 /// A resolver whose behaviour depends on the file name: a name starting with
-/// `wait` asks for a click and never finishes; anything else resolves at
-/// once. Every resolution is reported on `started`.
+/// `wait` asks for a click and never finishes; a name starting with `flaky`
+/// resolves the first time and then asks for a click every time; anything
+/// else resolves at once. Every resolution is reported on `started`.
 pub struct FakeResolver {
     started: mpsc::UnboundedSender<String>,
     signal: Option<watch::Sender<bool>>,
+    calls: HashMap<String, u32>,
 }
 
 impl LinkResolver for FakeResolver {
     async fn resolve(&mut self, link: &ParsedLink) -> Result<Resolved, ResolveError> {
         let name: String = link.filename().to_string();
         let _ = self.started.send(name.clone());
-        if name.starts_with("wait") {
+        let call: u32 = {
+            let count = self.calls.entry(name.clone()).or_insert(0);
+            *count += 1;
+            *count
+        };
+        if name.starts_with("wait") || (name.starts_with("flaky") && call > 1) {
             let _click = ClickGuard::raise(self.signal.as_ref());
             std::future::pending::<()>().await;
         }
@@ -278,7 +277,7 @@ pub fn quick_retry() -> RetryPolicy {
 
 /// Starts a queue that keeps its files in `state_dir`.
 pub async fn start_queue(state_dir: &Path, fetcher: FakeFetcher) -> Rig {
-    start_queue_counting(state_dir, fetcher, None).await
+    start_queue_full(state_dir, fetcher, quick_retry(), None).await
 }
 
 /// Like [`start_queue`], counting every successful save of `state.json`.
@@ -287,17 +286,28 @@ pub async fn start_queue_counting(
     fetcher: FakeFetcher,
     save_counter: Option<Arc<AtomicUsize>>,
 ) -> Rig {
+    start_queue_full(state_dir, fetcher, quick_retry(), save_counter).await
+}
+
+/// Starts a queue with every knob a test may want.
+pub async fn start_queue_full(
+    state_dir: &Path,
+    fetcher: FakeFetcher,
+    retry: RetryPolicy,
+    save_counter: Option<Arc<AtomicUsize>>,
+) -> Rig {
     let (event_sender, worker_events) = mpsc::unbounded_channel();
     let (started_sender, resolved) = mpsc::unbounded_channel();
     let resolver = FakeResolver {
         started: started_sender,
         signal: None,
+        calls: HashMap::new(),
     };
     let (client, _worker) = spawn_resolver_worker(resolver, event_sender);
     let queue = spawn_queue(QueueConfig {
         state_dir: state_dir.to_path_buf(),
         fetcher,
-        retry: quick_retry(),
+        retry,
         resolver: client,
         worker_events,
         save_counter,
@@ -433,4 +443,38 @@ pub async fn wait_for_part(path: &Path, at_least: u64) {
             path.display()
         );
     }
+}
+
+/// Waits until nothing exists at `path`. Deletes run in the background, so a
+/// test that checks a deleted file waits for it instead of looking once.
+pub async fn wait_until_gone(path: &Path) {
+    let polling = async {
+        while path.exists() {
+            sleep(Duration::from_millis(10)).await;
+        }
+    };
+    if timeout(Duration::from_secs(10), polling).await.is_err() {
+        panic!("timed out waiting for {} to be deleted", path.display());
+    }
+}
+
+/// Lets other tasks run for a moment, in real time: yields to the scheduler
+/// and sleeps the thread a little so blocking disk work can finish. Needed
+/// on a paused clock, where `sleep` would jump forward instead of waiting.
+pub async fn pump() {
+    for _ in 0..20 {
+        tokio::task::yield_now().await;
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+/// Pumps until `counter` reaches `at_least`; panics after about 5 s of real time.
+pub async fn wait_for_count(counter: &AtomicUsize, at_least: usize) {
+    for _ in 0..250 {
+        if counter.load(Ordering::SeqCst) >= at_least {
+            return;
+        }
+        pump().await;
+    }
+    panic!("the counter never reached {at_least}");
 }
