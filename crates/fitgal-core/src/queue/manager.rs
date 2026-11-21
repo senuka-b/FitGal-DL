@@ -3,13 +3,14 @@
 //! Nothing else touches the data. Other code sends [`Command`]s and listens to
 //! [`QueueEvent`]s (see `api.rs`), so there is no lock anywhere.
 //!
-//! The manager loop waits for five things and handles one at a time:
+//! The manager loop waits for six things and handles one at a time:
 //!
 //! 1. a command from a [`QueueHandle`];
 //! 2. a download task that ended (`TaskFinished`);
 //! 3. a "click needed" report from the resolver worker;
 //! 4. a 250 ms tick: copy each running file's progress into the state and publish it;
-//! 5. a 1 s tick: save the state if it changed (the debounce of FR-22).
+//! 5. a 1 s tick: save the state if it changed (the debounce of FR-22);
+//! 6. a finished background delete (the files of a removed or redownloaded file).
 //!
 //! After each of them it runs the scheduler, which starts queued files while
 //! there are free slots.
@@ -220,6 +221,7 @@ where
         let mut save_tick = interval_at(Instant::now() + SAVE_TICK, SAVE_TICK);
         save_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
         let mut commands_open: bool = true;
+        let mut worker_open: bool = true;
 
         loop {
             tokio::select! {
@@ -234,7 +236,15 @@ where
                 },
                 Some(done) = finished.recv() => self.handle_finished(done),
                 Some(path) = deleted.recv() => self.delete_finished(&path),
-                Some(event) = worker_events.recv() => self.handle_worker_event(event),
+                event = worker_events.recv(), if worker_open => match event {
+                    Some(event) => self.handle_worker_event(event),
+                    None => {
+                        // The resolver worker died. Nobody can end a click
+                        // request now, so clear it and stop listening.
+                        worker_open = false;
+                        self.worker_gone();
+                    }
+                },
                 _ = progress_tick.tick() => self.poll_progress(),
                 _ = save_tick.tick() => self.save_if_dirty().await,
             }
@@ -305,6 +315,14 @@ where
             let file_id: &str = link.file_id();
             if known.contains(file_id) || !seen.insert(file_id) {
                 return Err(AddError::DuplicateLink);
+            }
+        }
+        // Two links with one filename (compared without case, as Windows and
+        // macOS do) would share a `.part` and a final path.
+        let mut names: HashSet<String> = HashSet::new();
+        for link in &links {
+            if !names.insert(link.filename().to_lowercase()) {
+                return Err(AddError::DuplicateFilename);
             }
         }
 
@@ -650,6 +668,11 @@ where
         self.emit(QueueEvent::ResolverWaiting(file));
     }
 
+    /// The resolver worker task ended: end any click request it left behind.
+    fn worker_gone(&mut self) {
+        self.handle_worker_event(WorkerEvent::Waiting(None));
+    }
+
     // ----- progress -----
 
     /// Copies each running file's progress into the state, updates statuses
@@ -964,8 +987,8 @@ async fn run_download<F: HttpFetcher>(
     cancel: CancellationToken,
     progress: watch::Sender<Progress>,
 ) -> Result<DownloadOutcome, DownloadError> {
-    adopt_final_file(&destination).await?;
-    download_file(
+    let adopted: Option<u64> = adopt_final_file(&destination).await?;
+    let result = download_file(
         &mut handle,
         &fetcher,
         &link,
@@ -974,7 +997,28 @@ async fn run_download<F: HttpFetcher>(
         &cancel,
         &progress,
     )
-    .await
+    .await;
+    if result.is_err()
+        && let Some(length) = adopted
+    {
+        restore_final_file(&destination, length).await;
+    }
+    result
+}
+
+/// After a failed attempt on an adopted file: if the `.part` still has the
+/// length the user's file had, nothing was added to it, so give it back its
+/// own name. A `.part` that grew holds download progress and stays.
+async fn restore_final_file(destination: &Destination, length: u64) {
+    let final_path: PathBuf = destination.final_path();
+    let part_path: PathBuf = destination.part_path();
+    let unchanged: bool = matches!(
+        tokio::fs::metadata(&part_path).await,
+        Ok(metadata) if metadata.len() == length
+    );
+    if unchanged && let Err(error) = tokio::fs::rename(&part_path, &final_path).await {
+        tracing::warn!(path = %final_path.display(), %error, "could not restore the file's name");
+    }
 }
 
 /// C8: if the final file exists and its `.part` does not, rename it to
@@ -982,13 +1026,17 @@ async fn run_download<F: HttpFetcher>(
 /// whose total matches verifies it, a shorter file resumes, a longer one is a
 /// size mismatch. If both exist, the final file is left alone and the engine
 /// reports `DestinationExists`.
-async fn adopt_final_file(destination: &Destination) -> Result<(), DownloadError> {
+///
+/// Returns the length of the file that was renamed, if one was.
+async fn adopt_final_file(destination: &Destination) -> Result<Option<u64>, DownloadError> {
     let final_path: PathBuf = destination.final_path();
     let part_path: PathBuf = destination.part_path();
     if tokio::fs::try_exists(&final_path).await? && !tokio::fs::try_exists(&part_path).await? {
+        let length: u64 = tokio::fs::metadata(&final_path).await?.len();
         tokio::fs::rename(&final_path, &part_path).await?;
+        return Ok(Some(length));
     }
-    Ok(())
+    Ok(None)
 }
 
 /// Deletes the `.part` and finished files. A missing file is not an error.
@@ -1330,5 +1378,17 @@ mod tests {
 
         assert_eq!(f.status(), FileStatus::Downloading);
         assert_eq!(f.manager.resolver_waiting, None);
+    }
+
+    #[tokio::test]
+    async fn a_dead_worker_clears_the_click_request() {
+        let seen = phase(Phase::Resolving);
+        let mut f = fixture(FileStatus::WaitingForUser, None, seen);
+        f.manager.resolver_waiting = Some(f.id);
+
+        f.manager.worker_gone();
+
+        assert_eq!(f.manager.resolver_waiting, None);
+        assert_ne!(f.status(), FileStatus::WaitingForUser);
     }
 }

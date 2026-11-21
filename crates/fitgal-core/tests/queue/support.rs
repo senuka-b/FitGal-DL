@@ -266,7 +266,7 @@ impl Rig {
     }
 }
 
-/// Five quick attempts' worth of retries with waits of a millisecond or two.
+/// Two quick attempts, with waits of a millisecond or two.
 pub fn quick_retry() -> RetryPolicy {
     RetryPolicy {
         max_attempts: 2,

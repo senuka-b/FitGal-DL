@@ -5,6 +5,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fitgal_core::download::RetryPolicy;
+use fitgal_core::links::parse_link;
 use fitgal_core::queue::{
     AddError, FailReason, File, FileId, FileStatus, Game, GameId, QueueError, QueueEvent, Target,
 };
@@ -510,6 +511,37 @@ async fn add_game_rejects_a_folder_in_use_a_duplicate_link_and_no_links() {
 }
 
 #[tokio::test]
+async fn add_game_rejects_two_links_with_the_same_file_name() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let first = parse_link("https://fuckingfast.co/id1#a.rar").unwrap();
+    let second = parse_link("https://fuckingfast.co/id2#a.rar").unwrap();
+    let shouting = parse_link("https://fuckingfast.co/id3#B.rar").unwrap();
+    let quiet = parse_link("https://fuckingfast.co/id4#b.RAR").unwrap();
+
+    let same = rig
+        .queue
+        .add_game(
+            "One".to_string(),
+            game_dir(dir.path(), "one"),
+            vec![first, second],
+        )
+        .await;
+    let cased = rig
+        .queue
+        .add_game(
+            "Two".to_string(),
+            game_dir(dir.path(), "two"),
+            vec![shouting, quiet],
+        )
+        .await;
+
+    assert_eq!(same, Err(QueueError::Add(AddError::DuplicateFilename)));
+    assert_eq!(cased, Err(QueueError::Add(AddError::DuplicateFilename)));
+    assert!(rig.queue.snapshot().await.unwrap().games.is_empty());
+}
+
+#[tokio::test]
 async fn new_games_start_paused_and_nothing_downloads() {
     let dir = TempDir::new().unwrap();
     let fetcher = FakeFetcher::new();
@@ -620,6 +652,26 @@ async fn an_existing_final_file_at_add_time_is_adopted_and_verified_by_a_416() {
     );
     assert_eq!(std::fs::metadata(folder.join("a.rar")).unwrap().len(), 10);
     assert!(!folder.join("a.rar.part").exists());
+}
+
+#[tokio::test]
+async fn a_failed_attempt_gives_an_adopted_file_its_name_back() {
+    let dir = TempDir::new().unwrap();
+    let folder = game_dir(dir.path(), "g");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("gone.rar"), [7u8; 10]).unwrap();
+    let fetcher = FakeFetcher::new().script("gone.rar", vec![Behavior::Status(404)]);
+    let rig = start_queue(&state_dir(&dir), fetcher).await;
+    add_game(&rig.queue, &folder, &["gone.rar"]).await;
+
+    rig.queue.start(Target::All).await.unwrap();
+
+    wait_until(&rig.queue, "failed", |snapshot| {
+        status_of(snapshot, "gone.rar") == FileStatus::Failed(FailReason::FileRemoved)
+    })
+    .await;
+    assert_eq!(std::fs::read(folder.join("gone.rar")).unwrap(), [7u8; 10]);
+    assert!(!folder.join("gone.rar.part").exists());
 }
 
 #[tokio::test]

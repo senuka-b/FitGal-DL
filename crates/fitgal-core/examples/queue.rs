@@ -88,7 +88,7 @@ async fn main() {
     let (event_sender, worker_events) = mpsc::unbounded_channel();
     let (client, worker) = spawn_resolver_worker(resolver, event_sender);
 
-    let queue: QueueHandle = spawn_queue(QueueConfig {
+    let queue: QueueHandle = match spawn_queue(QueueConfig {
         state_dir,
         fetcher: ReqwestFetcher::new().expect("HTTP client should build"),
         retry: RetryPolicy::default(),
@@ -97,7 +97,16 @@ async fn main() {
         save_counter: None,
     })
     .await
-    .expect("the saved queue should load");
+    {
+        Ok(queue) => queue,
+        Err(error) => {
+            // The config, and with it the worker's client, is gone, so the
+            // worker hands the browser back.
+            eprintln!("could not load the saved queue: {error}");
+            close_browser(worker).await;
+            std::process::exit(1);
+        }
+    };
 
     if let Some(game) = new_game {
         match queue.add_game(game.name, game.folder, game.links).await {
@@ -115,6 +124,14 @@ async fn main() {
         eprintln!("shutting down the queue failed: {error}");
     }
     drop(queue);
+    close_browser(worker).await;
+    if failed {
+        std::process::exit(1);
+    }
+}
+
+/// Waits for the resolver worker to give the browser back, then closes it.
+async fn close_browser(worker: tokio::task::JoinHandle<ChromeResolver>) {
     match worker.await {
         Ok(resolver) => {
             if let Err(error) = resolver.close().await {
@@ -123,9 +140,6 @@ async fn main() {
         }
         Err(error) => eprintln!("the resolver worker stopped: {error}"),
     }
-    if failed {
-        std::process::exit(1);
-    }
 }
 
 /// Prints status lines until Ctrl-C or until nothing is left to run.
@@ -133,10 +147,13 @@ async fn main() {
 async fn watch_queue(queue: &QueueHandle) -> bool {
     let mut events: broadcast::Receiver<QueueEvent> = queue.subscribe();
     let mut ticker = tokio::time::interval(PRINT_INTERVAL);
+    // Created once: a Ctrl-C that arrives while a snapshot is printing is kept.
+    let ctrl_c = tokio::signal::ctrl_c();
+    tokio::pin!(ctrl_c);
     let mut speeds: HashMap<FileId, f64> = HashMap::new();
     loop {
         tokio::select! {
-            _ = tokio::signal::ctrl_c() => {
+            _ = &mut ctrl_c => {
                 println!("Ctrl-C: pausing, saving and closing the browser...");
                 return false;
             }
@@ -238,7 +255,8 @@ fn read_new_game(path: &PathBuf, args: &Args) -> NewGame {
     }
     let name: String = args.name.clone().unwrap_or_else(|| "Game".to_string());
     let folder: PathBuf = match &args.dir {
-        Some(dir) => dir.clone(),
+        Some(dir) if dir.is_absolute() => dir.clone(),
+        Some(dir) => std::env::current_dir().expect("current folder").join(dir),
         None => std::env::current_dir().expect("current folder").join(&name),
     };
     NewGame {

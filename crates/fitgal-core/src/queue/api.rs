@@ -65,7 +65,7 @@ pub enum Command {
     /// Ask for a copy of everything.
     Snapshot(oneshot::Sender<QueueSnapshot>),
     /// Pause everything, wait for the tasks to stop, save and stop the manager.
-    /// Anything sent after this is ignored.
+    /// Other commands sent after this are ignored; `Snapshot` is still answered.
     Shutdown(oneshot::Sender<Result<(), QueueError>>),
 }
 
@@ -78,6 +78,10 @@ pub enum AddError {
     /// A link is already in the queue (same file id), or listed twice.
     #[error("a link is already in the queue")]
     DuplicateLink,
+    /// Two links would be saved under the same file name (compared without
+    /// regard to case), so they would share one file on disk.
+    #[error("two links have the same file name")]
+    DuplicateFilename,
     /// The game has no links.
     #[error("the game has no links")]
     NoLinks,

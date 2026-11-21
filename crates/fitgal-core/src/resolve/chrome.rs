@@ -147,6 +147,9 @@ pub struct ChromeResolver {
     options: ChromeOptions,
     /// Where to say "a human is needed"; set by the queue's resolver worker.
     waiting_signal: Option<watch::Sender<bool>>,
+    /// True while the window is on-screen for a click. A cancelled wait never
+    /// sends it away, so the next resolution does.
+    raised: bool,
 }
 
 /// What [`TOKEN_PROBE_JS`] returns.
@@ -287,6 +290,7 @@ impl ChromeResolver {
             pid,
             options,
             waiting_signal: None,
+            raised: false,
         })
     }
 
@@ -328,6 +332,10 @@ impl ChromeResolver {
 
     /// The steps of [`Self::resolve_link`] that run on the link's page.
     async fn resolve_on_page(&mut self, link: &ParsedLink) -> Result<Resolved, ResolveError> {
+        if self.raised && !self.options.show_window {
+            send_window_offscreen(&self.page).await;
+            self.raised = false;
+        }
         self.page.goto(link.url().as_str()).await?;
         let info: PageInfo = self.page.evaluate(PAGE_INFO_JS).await?.into_value()?;
         tracing::info!(
@@ -345,11 +353,13 @@ impl ChromeResolver {
                 tracing::warn!("click needed: solve the Cloudflare check in the browser window");
                 let waiting: WaitingGuard<'_> = WaitingGuard::raise(self.waiting_signal.as_ref());
                 raise_window(&self.page).await;
+                self.raised = true;
                 let probe: TokenProbe = wait_for_human(&self.page).await?;
                 drop(waiting);
                 if !self.options.show_window {
                     send_window_offscreen(&self.page).await;
                 }
+                self.raised = false;
                 probe
             }
         };
