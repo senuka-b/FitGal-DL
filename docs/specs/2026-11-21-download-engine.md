@@ -136,7 +136,8 @@ The variants map onto the requirements' failure reasons (§4):
 | `Resolve(ResolveError)` | any other resolver failure | yes |
 | `HttpStatus(u16)` | a direct-URL status the engine can't use; 5xx and 429 are retried, 4xx are not | 5xx/429 only |
 | `Network(String)` | connect, timeout, reset, mid-stream disconnect. The text comes from `reqwest::Error::without_url()`, so it never holds the URL | yes |
-| `SizeMismatch { expected: u64, actual: u64 }` | the verified length or a later total disagrees (C5) | no (the user retries) |
+| `SizeMismatch { expected: u64, actual: u64 }` | the file ran past the total, or two totals disagree (C5) | no (the user retries) |
+| `Incomplete { expected: u64, actual: u64 }` | the body ended before the total: a dropped connection. The `.part` file is kept, so the next attempt resumes | yes |
 | `UnexpectedBody` | an HTML body where a file was expected (a challenge page) | yes |
 | `DestinationExists(PathBuf)` | the final file already exists and no `.part` does | no |
 | `Io(std::io::Error)` | disk errors | no |
@@ -165,18 +166,18 @@ The variants map onto the requirements' failure reasons (§4):
 | 5xx / 429 | `HttpStatus(code)` (retryable) |
 | `Content-Type: text/html` on a 200/206 | `UnexpectedBody` (don't write it) |
 
-5. **Total.** Take it from the `/N` of `Content-Range`, else from `Content-Length` on a 200. Never from the range end. If `known_total` is `Some(t)` and the new total differs, return `SizeMismatch`. If the server gives no total at all, finish on a clean end of stream and log a warning (C5).
+5. **Total.** Take it from the `/N` of `Content-Range`, else from `Content-Length` on a 200. Never from the range end. The effective total is the total this response reports, else `known_total`. If both are present and differ, return `SizeMismatch { expected: known, actual: reported }`. If the server gives no total at all, finish on a clean end of stream and log a warning (C5).
 6. **Writing.** Stream chunks into the `.part` file (opened for append), counting bytes. Stop on end of stream. If a write would push the length past a known total, stop and return `SizeMismatch`.
 7. **Cancellation.** Between chunks, and while waiting for the next chunk or for headers, use `tokio::select!` on the token. On cancel: flush, return `Cancelled { bytes_done }` within 1 second. Nothing is deleted.
-8. **Verification.** Flush and `sync_all` the `.part` file. If its length equals the total, rename it to the final name (on the same filesystem, so the rename is atomic) and return `Done`. Otherwise return `SizeMismatch` and keep the `.part` file.
-9. **Timeouts.** Connect timeout 15 s. A chunk-read stall longer than 30 s is a `Network` error. No total-request timeout: big parts take a long time on a slow host.
+8. **Verification.** Flush and `sync_all` the `.part` file. If its length equals the total, rename it to the final name (on the same filesystem, so the rename is atomic) and return `Done`. If it is shorter, return `Incomplete` (retryable); if it is longer, return `SizeMismatch`. Either way the `.part` file is kept.
+9. **Timeouts.** Connect timeout 15 s. A stall longer than 30 s, while waiting for the response headers or for the next chunk, is a `Network` error. No total-request timeout: big parts take a long time on a slow host.
 
 ### The retry loop (`download_file`)
 
 - Each attempt: `resolver.resolve(link)` (just in time, FR-12), then `download_once` with the fresh `Resolved`.
 - On a retryable error: increment `attempts`, wait `backoff_delay(attempts)` (with `select!` on the token, so a pause during the wait also returns `Cancelled`), then try again with a fresh resolution.
 - On a non-retryable error: return it as it is.
-- After `max_attempts` failed attempts: `RetriesExhausted`.
+- `max_attempts` counts every attempt, the first included. After `max_attempts` failed attempts: `RetriesExhausted`. With the default 5, the waits are 2, 4, 8 and 16 s.
 - `backoff_delay(n)` = `min(base * 2^(n-1), cap)` plus up to 20 % jitter. The jitter fraction is a parameter of the pure function, so tests are deterministic. The live caller derives it from the low bits of `SystemTime::now()` nanoseconds. This is "a few lines of std", so no `rand` crate.
 - A resume needs no state from the previous attempt except `known_total` (the `.part` length is the resume point), so the loop passes the total it learned forward in its `Destination`.
 
@@ -224,12 +225,13 @@ Unit (pure):
 - a server that ignores Range (200 on a resume) truncates and ends correct;
 - 416 with a matching total verifies without a body;
 - 416 with a different total restarts from 0;
-- a mid-stream disconnect (the body ends early) gives `SizeMismatch` from `download_once` and resumes in `download_file`'s next attempt;
+- a mid-stream disconnect (the body ends early) gives `Incomplete` from `download_once` and resumes in `download_file`'s next attempt;
 - a total that changes between attempts gives `SizeMismatch`;
 - 404 gives `FileRemoved` and no retry;
 - 503 twice then 200 succeeds after two backoffs (use a tiny `RetryPolicy` base in tests);
 - an HTML body gives `UnexpectedBody`;
-- cancel during the body returns `Cancelled` within 1 s and keeps the `.part`;
+- cancel during the body returns `Cancelled` within 1 s and keeps the `.part` (uses a fake `HttpFetcher` that sends one chunk and then never ends, because `wiremock` can't pause in the middle of a body);
+- a stalled body gives `Network` after 30 s (the same fake fetcher, on tokio's paused clock, so it takes no real 30 s);
 - cancel during a backoff wait returns `Cancelled`;
 - an existing final file with no `.part` gives `DestinationExists`;
 - the request carries the cookie header and User-Agent.

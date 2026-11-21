@@ -4,8 +4,9 @@
 //! and, later, into downloads. The Tauri app is a thin shell over this crate,
 //! so everything here can be tested and run from the command line.
 
+pub mod download;
 pub mod error;
 pub mod links;
 pub mod resolve;
 
-pub use error::{LinkError, ResolveError};
+pub use error::{DownloadError, LinkError, ResolveError};
