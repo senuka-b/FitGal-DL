@@ -144,7 +144,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
 - **FR-15.** Each file uses one connection. At most `max_concurrent` files download at once. The default is 3, with a range of 1–8, adjustable live **(builder call)**.
 - **FR-16.** Downloads are written to `<folder>/<filename>.part`. The `.part` file's length is the resume point.
   - On resume, the client sends `Range: bytes=<len>-`.
-  - A `206` response with a matching `Content-Range` start appends to the file.
+  - A `206` response whose `Content-Range` start matches appends to the file; the range end is ignored (the host reports it wrong, §3).
   - A `200` response truncates the file and starts over.
   - A `416` response whose total equals the length goes straight to verification.
 - **FR-17.** Verification: the `.part` length must equal the total size, taken from `Content-Length` or the `/total` part of `Content-Range`. If it matches, the `.part` file is renamed to the final name. A mismatch gives `SizeMismatch`, keeps the `.part` file, and offers a retry.

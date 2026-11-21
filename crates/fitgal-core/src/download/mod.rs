@@ -32,6 +32,10 @@ use url::Url;
 use crate::error::DownloadError;
 use crate::resolve::BrowserCookie;
 
+// The download engine (Task 5) uses these; until it exists only the tests do.
+#[cfg_attr(not(test), allow(dead_code))]
+mod range;
+
 /// A stream of body chunks. Boxed and pinned so every fetcher can return the
 /// same type, and `Send` so a download can run inside a spawned task.
 pub type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes, DownloadError>> + Send>>;
