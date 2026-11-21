@@ -233,7 +233,7 @@ The fetcher is shared by clone (`F: HttpFetcher + Clone + Send + Sync + 'static`
 
 Remove and redownload on an idle file need no download task to stop first. File deletion ignores "not found". **Deleting never runs inside the manager loop:** unlinking a multi-GB file can take a noticeable time, and while the loop waits, no pause, progress or save is handled (FR-19). The manager updates its state first and hands the deletion to a spawned task. A redownloaded file does not become schedulable until its delete task reports back, so a restart can never race its own delete. The game's folder is never deleted (it may hold the user's own files); a game with no files left is removed only by a game-level remove.
 
-Other rules from the concurrency review: a `Start` on a running file whose stop intent is `Pause` turns the intent into `Requeue` (the last request wins). While shutting down, every command except `Snapshot` and `Shutdown` answers `Stopped`. A failed final save makes `shutdown()` return `QueueError::SaveFailed`. A resolve cancelled in the worker returns `ResolveError::Cancelled`, not `WorkerGone`.
+Other rules from the concurrency review: a `Start` on a running file whose stop intent is `Pause` turns the intent into `Requeue` (the last request wins). While shutting down, every command except `Snapshot` and `Shutdown` is ignored (`add_game` sees `Stopped`). A failed final save makes `shutdown()` return `QueueError::SaveFailed`. A resolve cancelled in the worker returns `ResolveError::Cancelled`, not `WorkerGone`.
 
 ## Commands and events
 
@@ -257,12 +257,13 @@ pub enum Command {
 
 "Resume all" is `Start(Target::All)` and "pause all" is `Pause(Target::All)`. "Open folder" and "copy error" need no command: the UI reads `folder` and `last_error` from the snapshot.
 
-`AddError`: `FolderInUse` (another game has the same folder, C8), `DuplicateLink` (a link already in the queue, by `file_id`), `NoLinks`. **New games start with every file `Paused`** until a `Start`, so adding never starts a surprise download. The app shell sends `Start` right after the add dialog's confirm (builder call; it keeps "nothing starts without the user asking" true everywhere).
+`AddError`: `FolderInUse` (another game has the same folder, C8), `DuplicateLink` (a link already in the queue, by `file_id`), `DuplicateFilename` (two links in one game with the same file name, compared without case), `NoLinks`. **New games start with every file `Paused`** until a `Start`, so adding never starts a surprise download. The app shell sends `Start` right after the add dialog's confirm (builder call; it keeps "nothing starts without the user asking" true everywhere).
 
 ```rust
 pub enum QueueEvent {
     GameAdded(GameView),
     GameRemoved(GameId),
+    FileRemoved(FileId),
     FileChanged(FileView),            // status, bytes, attempts or error changed
     Progress(Vec<FileProgress>),      // the 250 ms batch: id, bytes_done, bytes_total, speed, seconds_left
     ResolverWaiting(Option<FileId>),  // C2: Some while a click is needed

@@ -103,7 +103,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
 
 - The engine reports a `Phase` (`Resolving`, `Downloading`, `Verifying`, `Retrying { attempt }`); the queue turns it into the active states above. `WaitingForUser` is the one active state that does not come from the engine: the resolver signals it while it waits for a click.
 - `WaitingForUser` means Cloudflare needs a click. It is **not** a failure and does not time out into `Failed`.
-- Failure reasons are typed: `FileRemoved`, `HttpStatus(code)`, `SizeMismatch`, `Incomplete` (the file ended short of its total), `Network`, `UnexpectedBody` (an HTML page instead of the file), `Io`, `ResolverUnavailable` (no browser found), and `RetriesExhausted`.
+- Failure reasons are typed: `FileRemoved`, `HttpStatus(code)`, `SizeMismatch`, `Incomplete` (the file ended short of its total), `Network`, `UnexpectedBody` (an HTML page instead of the file), `DestinationExists` (the final file and its `.part` both exist), `Io`, `ResolverUnavailable` (no browser found), and `RetriesExhausted`.
 
 ## 5. Functional requirements
 
@@ -122,7 +122,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
   - A path set by the user in Settings overrides discovery.
   - If no browser is found, files fail with `ResolverUnavailable` and a message saying what to install.
 - **FR-8.** The browser uses a **persistent profile** in the app-data folder, so Cloudflare trust survives restarts. It is launched headful and asked to sit off-screen; tiling compositors ignore that (see C4). It is not minimized, because minimized pages stall Turnstile. It is shown only when a human is needed.
-- **FR-9.** One browser and one resolution run at a time. Downloads that are already running continue while another file resolves. A file only takes a download slot once it has a direct URL.
+- **FR-9.** One browser and one resolution run at a time. Downloads that are already running continue while another file resolves. A file takes its download slot before it resolves (C1), so the number of running downloads plus the file being resolved never exceeds the limit.
 - **FR-10.** Steps for each file:
   1. Navigate to the link.
   2. Wait up to N seconds (default 15) while the page shows a Turnstile widget or a Cloudflare challenge (navigation status 403/503) and has no token. A page with neither (today's normal case) needs no wait.
@@ -389,5 +389,5 @@ Phase 1 must keep `Game` as the central entity, so later phases add fields and m
   - The browser is closed when the app quits.
 - **C8 — Collisions.**
   - Two games may not share a folder: the add dialog rejects a folder that's already in use.
-  - If a file's final name already exists on disk at add time, the file is marked "exists". It is verified against the server's total when its turn comes: a matching size means `Done` without downloading; otherwise the user is asked to redownload or skip.
+  - If a file's final name already exists on disk at add time, it is adopted when its turn comes: the server is asked for the bytes after it. A matching total means `Done` without downloading, a shorter file resumes, and a longer one fails with `SizeMismatch`. A failed attempt gives the file its own name back.
   - If the app crashes after the `.part` rename but before the state save, startup finds the final file, sees its size equals `bytes_total`, and marks it `Done`.
