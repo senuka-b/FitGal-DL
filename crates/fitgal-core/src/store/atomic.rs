@@ -15,12 +15,23 @@ use std::path::{Path, PathBuf};
 /// A leftover `<name>.tmp` from an earlier crash is overwritten.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp_path: PathBuf = tmp_path_for(path);
-    let mut tmp: File = File::create(&tmp_path)?;
+    let result: std::io::Result<()> = write_tmp_and_swap(path, &tmp_path, bytes);
+    if result.is_err() {
+        // Best effort: a leftover tmp file is harmless, so a failure here is ignored.
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    result
+}
+
+/// Writes `bytes` to the tmp file, flushes it, renames it over `path`, then
+/// flushes the folder.
+fn write_tmp_and_swap(path: &Path, tmp_path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut tmp: File = File::create(tmp_path)?;
     tmp.write_all(bytes)?;
     tmp.sync_all()?;
     drop(tmp);
 
-    std::fs::rename(&tmp_path, path)?;
+    std::fs::rename(tmp_path, path)?;
     sync_folder(path)
 }
 

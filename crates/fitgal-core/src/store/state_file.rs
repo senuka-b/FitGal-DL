@@ -120,6 +120,7 @@ pub fn encode_state(games: &[Game]) -> Result<Vec<u8>, StoreError> {
     Ok(serde_json::to_vec_pretty(&stored)?)
 }
 
+/// The stored form of one game.
 fn store_game(game: &Game) -> StoredGame {
     StoredGame {
         id: game.id,
@@ -130,6 +131,7 @@ fn store_game(game: &Game) -> StoredGame {
     }
 }
 
+/// The stored form of one file: the page link as text, active status as `paused`.
 fn store_file(file: &File) -> StoredFile {
     StoredFile {
         id: file.id,
@@ -206,15 +208,17 @@ fn restore_game(stored: StoredGame) -> Game {
 
 /// Turns a stored file into a live one:
 ///
-/// - a link that no longer parses gives a `Failed(Io)` file saying so
-///   (this should not happen: links were valid when saved);
-/// - an active status becomes `Paused` (FR-23);
+/// - a link that no longer parses keeps the file in the list with a
+///   placeholder link (see [`is_unreadable_link`]): `Done` stays `Done`,
+///   anything else becomes `Failed(Io)`, and `last_error` holds the raw link
+///   text so it is not lost (this should not happen: links were valid when saved);
+/// - an active or queued status becomes `Paused` (FR-23);
 /// - the disk is consulted by [`recover_from_disk`].
 ///
 /// Returns `None` only if even the placeholder link cannot be built, which
 /// would be a bug; the file is then dropped with an error log.
 fn restore_file(stored: StoredFile, folder: &Path) -> Option<File> {
-    let (link, link_error): (ParsedLink, Option<String>) = match parse_link(&stored.link) {
+    let (link, parse_error): (ParsedLink, Option<String>) = match parse_link(&stored.link) {
         Ok(link) => (link, None),
         Err(error) => match parse_link(UNREADABLE_LINK) {
             Ok(placeholder) => (placeholder, Some(error.to_string())),
@@ -233,14 +237,23 @@ fn restore_file(stored: StoredFile, folder: &Path) -> Option<File> {
         attempts: stored.attempts,
         last_error: stored.last_error,
     };
-    match link_error {
+    match parse_error {
         Some(error) => {
-            file.status = FileStatus::Failed(FailReason::Io);
-            file.last_error = Some(format!("the saved link could not be read: {error}"));
+            tracing::warn!(%error, "a saved link could not be read");
+            if file.status != FileStatus::Done {
+                file.status = FileStatus::Failed(FailReason::Io);
+            }
+            file.last_error = Some(format!("the saved link could not be read: {}", stored.link));
         }
         None => recover_from_disk(&mut file, folder),
     }
     Some(file)
+}
+
+/// True for the placeholder link given to a file whose saved link could not
+/// be read. Such a file must never be started, retried or redownloaded.
+pub fn is_unreadable_link(link: &ParsedLink) -> bool {
+    link.url().as_str() == UNREADABLE_LINK
 }
 
 /// Crash recovery for a file that is not `Done` (requirements C8):
@@ -463,6 +476,28 @@ mod tests {
     }
 
     #[test]
+    fn final_file_with_matching_size_and_a_part_stays_paused() {
+        // Both files exist: the `.part` is the truth for resuming.
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.rar"), [0u8; 100]).unwrap();
+        std::fs::write(dir.path().join("a.rar.part"), [0u8; 70]).unwrap();
+        write_state(
+            dir.path(),
+            &[game_with_file(
+                dir.path(),
+                FileStatus::Downloading,
+                10,
+                Some(100),
+            )],
+        );
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::Paused);
+        assert_eq!(only_file(&loaded).bytes_done, 70);
+    }
+
+    #[test]
     fn final_file_with_another_size_stays_paused() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join("a.rar"), [0u8; 40]).unwrap();
@@ -514,34 +549,68 @@ mod tests {
 
         let loaded_file = only_file(&loaded);
         assert_eq!(loaded_file.status, FileStatus::Failed(FailReason::Io));
+        let message: &str = loaded_file.last_error.as_deref().unwrap();
+        assert!(message.contains("saved link"), "{message}");
         assert!(
-            loaded_file
-                .last_error
-                .as_deref()
-                .unwrap()
-                .contains("saved link")
+            message.contains("not a link"),
+            "the raw text is kept: {message}"
         );
         assert_eq!(loaded_file.id, games[0].files[0].id);
     }
 
     #[test]
+    fn unreadable_done_file_stays_done() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(dir.path(), FileStatus::Done, 9, Some(9))];
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&encode_state(&games).unwrap()).unwrap();
+        value["games"][0]["files"][0]["link"] = serde_json::json!("not a link");
+        std::fs::write(dir.path().join(STATE_FILE), value.to_string()).unwrap();
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::Done);
+        assert!(is_unreadable_link(&only_file(&loaded).link));
+    }
+
+    #[test]
+    fn schema_version_beyond_u32_counts_as_newer() {
+        let dir = TempDir::new().unwrap();
+        let text = r#"{ "schema_version": 99999999999, "games": [] }"#;
+        std::fs::write(dir.path().join(STATE_FILE), text).unwrap();
+
+        let result = load_state(dir.path());
+
+        assert!(matches!(
+            result,
+            Err(StoreError::NewerSchema { found: u32::MAX })
+        ));
+        assert!(dir.path().join(STATE_FILE).exists());
+    }
+
+    #[test]
     fn stored_json_has_no_direct_url_fields() {
         let dir = TempDir::new().unwrap();
-        let games = vec![game_with_file(
+        let mut games = vec![game_with_file(
             dir.path(),
             FileStatus::Downloading,
             5,
             Some(9),
         )];
-        let value: serde_json::Value =
-            serde_json::from_slice(&encode_state(&games).unwrap()).unwrap();
+        games[0].files[0].last_error = Some("network error: connection reset".to_string());
+        let text = String::from_utf8(encode_state(&games).unwrap()).unwrap();
+        let value: serde_json::Value = serde_json::from_str(&text).unwrap();
 
         let mut urls: Vec<String> = Vec::new();
         let mut keys: Vec<String> = Vec::new();
         collect_urls_and_keys(&value, &mut urls, &mut keys);
 
         let page_link: String = games[0].files[0].link.url().to_string();
-        assert_eq!(urls, vec![page_link]);
+        assert_eq!(urls, vec![page_link.clone()]);
+        assert!(
+            !text.replace(&page_link, "").contains("http"),
+            "no URL besides the page link may appear: {text}"
+        );
         assert!(
             keys.iter()
                 .all(|key| !key.contains("url") && !key.contains("cookie")),
