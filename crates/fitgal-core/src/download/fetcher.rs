@@ -11,7 +11,9 @@
 use std::time::Duration;
 
 use futures::StreamExt;
-use reqwest::header::{CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, RANGE, USER_AGENT};
+use reqwest::header::{
+    CONTENT_LENGTH, CONTENT_RANGE, CONTENT_TYPE, COOKIE, HeaderValue, RANGE, USER_AGENT,
+};
 use url::Url;
 
 use super::{FetchRequest, FetchResponse, HttpFetcher};
@@ -32,6 +34,8 @@ impl ReqwestFetcher {
     pub fn new() -> Result<ReqwestFetcher, DownloadError> {
         let client: reqwest::Client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
+            // The direct URL's path is secret, so it must not be sent as the Referer on a redirect.
+            .referer(false)
             .build()
             .map_err(network_error)?;
         Ok(ReqwestFetcher { client })
@@ -48,7 +52,16 @@ impl HttpFetcher for ReqwestFetcher {
             builder = builder.header(USER_AGENT, request.user_agent);
         }
         if let Some(cookie) = cookie_header(request.cookies, request.url) {
-            builder = builder.header(COOKIE, cookie);
+            match HeaderValue::from_str(&cookie) {
+                Ok(mut value) => {
+                    // Sensitive: HTTP libraries then keep it out of debug output.
+                    value.set_sensitive(true);
+                    builder = builder.header(COOKIE, value);
+                }
+                Err(_) => {
+                    tracing::warn!("skipping the Cookie header: a cookie is not valid header text")
+                }
+            }
         }
 
         let response: reqwest::Response = builder.send().await.map_err(network_error)?;
@@ -82,11 +95,20 @@ fn header_text(response: &reqwest::Response, name: reqwest::header::HeaderName) 
 }
 
 /// Turns a reqwest error into `Network`, URL removed (decision 9).
-// The download engine (Task 5) is the second caller; until then only the
-// fetcher itself and the tests use it.
-#[cfg_attr(not(test), allow(dead_code))]
+///
+/// The text is the error's own message followed by each cause in its `source()`
+/// chain, joined with ": ", because reqwest's top-level message alone is
+/// just "error sending request" and the real reason is in the causes.
 pub(crate) fn network_error(error: reqwest::Error) -> DownloadError {
-    DownloadError::Network(error.without_url().to_string())
+    let error: reqwest::Error = error.without_url();
+    let mut text: String = error.to_string();
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&error);
+    while let Some(inner) = cause {
+        text.push_str(": ");
+        text.push_str(&inner.to_string());
+        cause = inner.source();
+    }
+    DownloadError::Network(text)
 }
 
 /// `name=value; name=value` for the cookies that match `url`, or None if none match.
@@ -286,5 +308,7 @@ mod tests {
         };
         assert!(!text.contains("secret-path"));
         assert!(!format!("{error:?}").contains("secret-path"));
+        // The cause chain (e.g. "connection refused") must be included.
+        assert!(text.contains(": "), "no cause in {text:?}");
     }
 }
