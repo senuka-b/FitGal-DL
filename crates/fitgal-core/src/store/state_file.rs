@@ -81,10 +81,13 @@ enum StoredStatus {
 }
 
 impl StoredStatus {
-    /// The status to write: active statuses become `Paused`.
+    /// The status to write: `Queued` as it is (it says what the user asked
+    /// for), active statuses as `Paused`.
     fn for_saving(status: &FileStatus) -> StoredStatus {
+        if *status == FileStatus::Queued {
+            return StoredStatus::Queued;
+        }
         match status_after_restart(status) {
-            FileStatus::Queued => StoredStatus::Queued,
             FileStatus::Failed(reason) => StoredStatus::Failed { reason },
             FileStatus::Done => StoredStatus::Done,
             // `status_after_restart` leaves only `Paused` among the rest.
@@ -318,7 +321,7 @@ mod tests {
         );
         first.files[0].attempts = 5;
         first.files[0].last_error = Some("gave up".to_string());
-        let mut second = game_with_file(&dir.path().join("two"), FileStatus::Queued, 0, None);
+        let mut second = game_with_file(&dir.path().join("two"), FileStatus::Paused, 0, None);
         second.files.push({
             let mut done = file(FileStatus::Paused);
             done.link = link("b");
@@ -332,6 +335,19 @@ mod tests {
         let loaded = load_state(dir.path()).unwrap();
 
         assert_eq!(loaded, games);
+    }
+
+    #[test]
+    fn queued_is_saved_as_queued_and_loads_as_paused() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(dir.path(), FileStatus::Queued, 0, None)];
+        let text = String::from_utf8(encode_state(&games).unwrap()).unwrap();
+        assert!(text.contains(r#""status": "queued""#), "{text}");
+        write_state(dir.path(), &games);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::Paused);
     }
 
     #[test]

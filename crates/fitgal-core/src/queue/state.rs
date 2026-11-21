@@ -138,10 +138,11 @@ pub fn game_status(files: &[File]) -> GameStatus {
     GameStatus::Done
 }
 
-/// The status a file has after the app restarts: an active file had a task
-/// that no longer exists, so it becomes `Paused`. Idle statuses are kept.
+/// The status a file has after the app restarts (FR-23): nothing may start
+/// by itself, so an active file (its task is gone) and a `Queued` file (the
+/// scheduler would start it) both become `Paused`. Other statuses are kept.
 pub fn status_after_restart(status: &FileStatus) -> FileStatus {
-    if status.is_active() {
+    if status.is_active() || *status == FileStatus::Queued {
         FileStatus::Paused
     } else {
         *status
@@ -496,13 +497,16 @@ mod tests {
     }
 
     #[test]
-    fn idle_states_are_kept_after_restart() {
-        for status in [
-            FileStatus::Queued,
-            FileStatus::Paused,
-            failed(),
-            FileStatus::Done,
-        ] {
+    fn queued_becomes_paused_after_restart() {
+        assert_eq!(
+            status_after_restart(&FileStatus::Queued),
+            FileStatus::Paused
+        );
+    }
+
+    #[test]
+    fn other_idle_states_are_kept_after_restart() {
+        for status in [FileStatus::Paused, failed(), FileStatus::Done] {
             assert_eq!(status_after_restart(&status), status);
         }
     }
