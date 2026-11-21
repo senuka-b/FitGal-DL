@@ -9,6 +9,7 @@
 
 pub mod schedule;
 pub mod state;
+pub mod worker;
 
 use std::path::PathBuf;
 
