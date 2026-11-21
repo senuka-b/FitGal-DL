@@ -80,6 +80,10 @@ pub enum ResolveError {
     /// left out on purpose: it would contain the secret download path.
     #[error("the host returned an invalid download URL")]
     BadRedirect,
+
+    /// The task that owns the resolver has stopped, so nobody can resolve links.
+    #[error("the resolver stopped")]
+    WorkerGone,
 }
 
 /// Why a download did not produce a finished file.
@@ -184,7 +188,8 @@ impl From<ResolveError> for DownloadError {
             } => DownloadError::FileRemoved,
             ResolveError::BrowserNotFound
             | ResolveError::NoAppDataDir
-            | ResolveError::BadConfig(_) => DownloadError::ResolverUnavailable(error),
+            | ResolveError::BadConfig(_)
+            | ResolveError::WorkerGone => DownloadError::ResolverUnavailable(error),
             other => DownloadError::Resolve(other),
         }
     }
@@ -217,6 +222,13 @@ mod tests {
             assert!(matches!(error, DownloadError::ResolverUnavailable(_)));
             assert!(!error.is_retryable());
         }
+    }
+
+    #[test]
+    fn worker_gone_is_resolver_unavailable_and_not_retryable() {
+        let error = DownloadError::from(ResolveError::WorkerGone);
+        assert!(matches!(error, DownloadError::ResolverUnavailable(_)));
+        assert!(!error.is_retryable());
     }
 
     #[test]

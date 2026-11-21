@@ -23,6 +23,7 @@ use chromiumoxide::cdp::js_protocol::runtime::{CallArgument, CallFunctionOnParam
 use chromiumoxide::{Browser, BrowserConfig, Page};
 use futures::StreamExt;
 use serde::Deserialize;
+use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use tokio::time::{Instant, sleep};
 use url::Url;
@@ -144,6 +145,8 @@ pub struct ChromeResolver {
     browser_path: PathBuf,
     pid: Option<u32>,
     options: ChromeOptions,
+    /// Where to say "a human is needed"; set by the queue's resolver worker.
+    waiting_signal: Option<watch::Sender<bool>>,
 }
 
 /// What [`TOKEN_PROBE_JS`] returns.
@@ -283,6 +286,7 @@ impl ChromeResolver {
             browser_path,
             pid,
             options,
+            waiting_signal: None,
         })
     }
 
@@ -339,8 +343,10 @@ impl ChromeResolver {
             None => {
                 click_needed = true;
                 tracing::warn!("click needed: solve the Cloudflare check in the browser window");
+                let waiting: WaitingGuard<'_> = WaitingGuard::raise(self.waiting_signal.as_ref());
                 raise_window(&self.page).await;
                 let probe: TokenProbe = wait_for_human(&self.page).await?;
+                drop(waiting);
                 if !self.options.show_window {
                     send_window_offscreen(&self.page).await;
                 }
@@ -385,6 +391,36 @@ impl LinkResolver for ChromeResolver {
         link: &ParsedLink,
     ) -> impl Future<Output = Result<Resolved, ResolveError>> + Send {
         self.resolve_link(link)
+    }
+
+    fn set_waiting_signal(&mut self, signal: watch::Sender<bool>) {
+        self.waiting_signal = Some(signal);
+    }
+}
+
+/// Says "a click is needed" for as long as it lives.
+///
+/// Dropping it sends `false`, so the signal clears on success, on an error
+/// and when the resolution is cancelled (the future is dropped mid-wait).
+struct WaitingGuard<'a> {
+    signal: Option<&'a watch::Sender<bool>>,
+}
+
+impl<'a> WaitingGuard<'a> {
+    /// Sends `true` (if there is a signal) and returns the guard that will send `false`.
+    fn raise(signal: Option<&'a watch::Sender<bool>>) -> WaitingGuard<'a> {
+        if let Some(signal) = signal {
+            signal.send_replace(true);
+        }
+        WaitingGuard { signal }
+    }
+}
+
+impl Drop for WaitingGuard<'_> {
+    fn drop(&mut self) {
+        if let Some(signal) = self.signal {
+            signal.send_replace(false);
+        }
     }
 }
 

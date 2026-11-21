@@ -3,11 +3,12 @@
 use std::time::Duration;
 
 use fitgal_core::download::{
-    DownloadOutcome, Progress, ReqwestFetcher, RetryPolicy, download_file,
+    DownloadOutcome, Phase, Progress, ReqwestFetcher, RetryPolicy, download_file,
 };
 use fitgal_core::{DownloadError, ResolveError};
 use tempfile::TempDir;
 use tokio::sync::watch;
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{header, method};
@@ -316,6 +317,73 @@ async fn cancel_while_resolving_returns_cancelled() {
         matches!(result, Ok(Ok(DownloadOutcome::Cancelled { bytes_done: 0 }))),
         "{result:?}"
     );
+}
+
+/// Records every distinct phase the receiver sees, in order, starting with the current one.
+fn record_phases(mut receiver: watch::Receiver<Progress>) -> JoinHandle<Vec<Phase>> {
+    tokio::spawn(async move {
+        let mut seen: Vec<Phase> = vec![receiver.borrow_and_update().phase];
+        while receiver.changed().await.is_ok() {
+            let phase: Phase = receiver.borrow_and_update().phase;
+            if seen.last() != Some(&phase) {
+                seen.push(phase);
+            }
+        }
+        seen
+    })
+}
+
+/// Runs `download_file` with a fake fetcher that fails `failures` times and
+/// returns the phases a listener saw.
+async fn phases_seen_with(failures: u32) -> Vec<Phase> {
+    let server = MockServer::start().await;
+    let mut resolver = FakeResolver::pointing_at(&server);
+    let fetcher = FlakyFetcher::failing_first(failures);
+    let dir = TempDir::new().unwrap();
+    let (sender, receiver) = watch::channel(Progress::default());
+    let recorder = record_phases(receiver);
+
+    let result = download_file(
+        &mut resolver,
+        &fetcher,
+        &link(),
+        &destination(&dir),
+        &tiny_policy(),
+        &CancellationToken::new(),
+        &sender,
+    )
+    .await;
+    assert!(
+        matches!(result, Ok(DownloadOutcome::Done { .. })),
+        "{result:?}"
+    );
+
+    // Dropping the sender ends the recorder's loop.
+    drop(sender);
+    recorder.await.unwrap()
+}
+
+/// True if `needles` appear in `haystack` in this order (other values may sit between).
+fn contains_in_order(haystack: &[Phase], needles: &[Phase]) -> bool {
+    let mut remaining = haystack.iter();
+    needles
+        .iter()
+        .all(|needle| remaining.any(|phase| phase == needle))
+}
+
+#[tokio::test]
+async fn phases_go_resolving_downloading_verifying_on_a_clean_download() {
+    let seen: Vec<Phase> = phases_seen_with(0).await;
+
+    let expected = [Phase::Resolving, Phase::Downloading, Phase::Verifying];
+    assert!(contains_in_order(&seen, &expected), "{seen:?}");
+}
+
+#[tokio::test]
+async fn a_retry_reports_retrying_with_the_next_attempt_number() {
+    let seen: Vec<Phase> = phases_seen_with(1).await;
+
+    assert!(seen.contains(&Phase::Retrying { attempt: 2 }), "{seen:?}");
 }
 
 fn assert_send<T: Send>(_value: &T) {}

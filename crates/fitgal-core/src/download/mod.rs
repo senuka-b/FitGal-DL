@@ -113,6 +113,25 @@ impl Destination {
     }
 }
 
+/// Which step of a download the engine is in. The queue turns this into the
+/// file's status (`Resolving`, `Downloading`, ...), so it must stay in step
+/// with what `download_file` really does.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum Phase {
+    /// Asking the resolver for a direct URL (and waiting for a click, if needed).
+    #[default]
+    Resolving,
+    /// Fetching the body and writing the `.part` file.
+    Downloading,
+    /// Checking the size and renaming `.part` to the final name.
+    Verifying,
+    /// Waiting before attempt `attempt` (2, 3, ...).
+    Retrying {
+        /// The number of the attempt that comes next.
+        attempt: u32,
+    },
+}
+
 /// One progress report.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Progress {
@@ -124,6 +143,8 @@ pub struct Progress {
     pub bytes_per_second: f64,
     /// Estimated time left; `None` while the total or the speed is unknown.
     pub seconds_left: Option<f64>,
+    /// The step the engine is in.
+    pub phase: Phase,
 }
 
 /// How a download ended, when it did not fail.
