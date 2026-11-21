@@ -128,6 +128,38 @@ enum StopIntent {
     Redownload,
 }
 
+impl StopIntent {
+    /// How strong the intent is: a destructive one beats a gentle one.
+    fn strength(self) -> u8 {
+        match self {
+            StopIntent::Remove { .. } => 3,
+            StopIntent::Redownload => 2,
+            StopIntent::Pause => 1,
+            StopIntent::Requeue => 0,
+        }
+    }
+
+    /// The intent to keep when a second stop arrives before the task has ended:
+    /// `Remove` beats `Redownload` beats `Pause` beats `Requeue`. Two removes
+    /// delete the files if either one asked for it.
+    fn or(self, other: StopIntent) -> StopIntent {
+        match (self, other) {
+            (
+                StopIntent::Remove {
+                    delete_files: first,
+                },
+                StopIntent::Remove {
+                    delete_files: second,
+                },
+            ) => StopIntent::Remove {
+                delete_files: first || second,
+            },
+            _ if other.strength() > self.strength() => other,
+            _ => self,
+        }
+    }
+}
+
 /// A file that has a download task.
 struct Running {
     cancel: CancellationToken,
@@ -470,20 +502,16 @@ where
     /// Cancels a running file's task and records why. Returns false if the
     /// file has no task.
     ///
-    /// A user's stop replaces a `Requeue` (pause wins over requeue); any other
-    /// intent already recorded is kept, so a second `Redownload` changes nothing.
+    /// If an intent is already recorded, the stronger one is kept
+    /// (see [`StopIntent::or`]).
     fn stop_running(&mut self, id: FileId, intent: StopIntent) -> bool {
         let Some(running) = self.running.get_mut(&id) else {
             return false;
         };
-        let replace: bool = match running.stop {
-            None => true,
-            Some(StopIntent::Requeue) => intent != StopIntent::Requeue,
-            Some(_) => false,
-        };
-        if replace {
-            running.stop = Some(intent);
-        }
+        running.stop = Some(match running.stop {
+            None => intent,
+            Some(existing) => existing.or(intent),
+        });
         running.cancel.cancel();
         true
     }

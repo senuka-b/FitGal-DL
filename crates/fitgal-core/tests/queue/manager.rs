@@ -733,3 +733,85 @@ async fn shutdown_pauses_everything_and_writes_the_state_before_replying() {
     assert_eq!(file["bytes_done"], 40);
     assert_eq!(rig.queue.snapshot().await, Err(QueueError::Stopped));
 }
+
+// ---------- stop intents: the stronger one wins ----------
+
+/// A game whose files `names` all stall after 40 bytes; waits until each has them.
+async fn game_with_stalled_files(
+    dir: &TempDir,
+    names: &[&str],
+) -> (crate::support::Rig, std::path::PathBuf) {
+    let folder = game_dir(dir.path(), "g");
+    let mut fetcher = FakeFetcher::new();
+    for name in names {
+        fetcher = fetcher.script(name, vec![stall(100)]);
+    }
+    let rig = start_queue(&state_dir(dir), fetcher).await;
+    add_game(&rig.queue, &folder, names).await;
+    rig.queue.start(Target::All).await.unwrap();
+    for name in names {
+        wait_for_part(&folder.join(format!("{name}.part")), 40).await;
+    }
+    (rig, folder)
+}
+
+#[tokio::test]
+async fn pause_then_remove_removes_the_file() {
+    let dir = TempDir::new().unwrap();
+    let (rig, folder) = game_with_stalled_files(&dir, &["x.rar"]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let id = id_of(&snapshot, "x.rar");
+
+    rig.queue.pause(Target::File(id)).await.unwrap();
+    rig.queue.remove(Target::File(id), false).await.unwrap();
+
+    let last = wait_until(&rig.queue, "the file removed", |snapshot| {
+        snapshot.games[0].files.is_empty()
+    })
+    .await;
+    assert_eq!(last.games.len(), 1, "the game stays");
+    assert!(
+        folder.join("x.rar.part").exists(),
+        "no delete was asked for"
+    );
+}
+
+#[tokio::test]
+async fn remove_game_with_a_pausing_file_removes_it() {
+    let dir = TempDir::new().unwrap();
+    let (rig, _folder) = game_with_stalled_files(&dir, &["x.rar"]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let id = id_of(&snapshot, "x.rar");
+
+    rig.queue.pause(Target::File(id)).await.unwrap();
+    rig.queue
+        .remove(Target::Game(snapshot.games[0].id), false)
+        .await
+        .unwrap();
+
+    wait_until(&rig.queue, "the game removed", |snapshot| {
+        snapshot.games.is_empty()
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn remove_with_delete_wins_over_remove_without() {
+    let dir = TempDir::new().unwrap();
+    let (rig, folder) = game_with_stalled_files(&dir, &["x.rar", "y.rar"]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let (x, y) = (id_of(&snapshot, "x.rar"), id_of(&snapshot, "y.rar"));
+
+    // Either order of the two removes deletes the files.
+    rig.queue.remove(Target::File(x), false).await.unwrap();
+    rig.queue.remove(Target::File(x), true).await.unwrap();
+    rig.queue.remove(Target::File(y), true).await.unwrap();
+    rig.queue.remove(Target::File(y), false).await.unwrap();
+
+    wait_until(&rig.queue, "both removed", |snapshot| {
+        snapshot.games[0].files.is_empty()
+    })
+    .await;
+    assert!(!folder.join("x.rar.part").exists());
+    assert!(!folder.join("y.rar.part").exists());
+}
