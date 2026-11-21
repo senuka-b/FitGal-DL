@@ -6,5 +6,6 @@
 
 pub mod error;
 pub mod links;
+pub mod resolve;
 
-pub use error::LinkError;
+pub use error::{LinkError, ResolveError};

@@ -33,3 +33,44 @@ pub enum LinkError {
     #[error("the link has no filename after '#'")]
     MissingFilename,
 }
+
+/// Why a link could not be resolved into a direct download URL.
+#[derive(Debug, Error)]
+pub enum ResolveError {
+    /// No Chromium-family browser was found (requirements FR-7, `ResolverUnavailable`).
+    #[error(
+        "no Chromium-based browser found: install Chrome, Chromium, Brave or Edge, \
+         or set FITGAL_BROWSER to the browser's path"
+    )]
+    BrowserNotFound,
+
+    /// The OS did not report a home / app-data folder to keep the browser profile in.
+    #[error("could not find the app-data folder for the browser profile")]
+    NoAppDataDir,
+
+    /// A file-system error (creating the profile folder, writing the PID file, …).
+    #[error("file system error: {0}")]
+    Io(#[from] std::io::Error),
+
+    /// The browser connection failed or a DevTools command returned an error.
+    #[error("browser error: {0}")]
+    Cdp(#[from] chromiumoxide::error::CdpError),
+
+    /// JavaScript in the page returned a value of an unexpected shape.
+    #[error("unexpected value from the page: {0}")]
+    UnexpectedJs(#[from] serde_json::Error),
+
+    /// `POST /f/<id>/go` did not answer 200 with an `Hx-Redirect` header.
+    /// `body` holds the start of the response, to tell a removed file from other failures.
+    #[error("the host refused the download (HTTP {status}): {body}")]
+    GoRejected {
+        /// HTTP status of the `/go` response.
+        status: u16,
+        /// The first 300 characters of the response body.
+        body: String,
+    },
+
+    /// The `Hx-Redirect` header was present but not a valid URL.
+    #[error("the host returned an invalid download URL: {0}")]
+    BadRedirect(String),
+}
