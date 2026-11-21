@@ -139,7 +139,7 @@ The variants map onto the requirements' failure reasons (§4):
 | `SizeMismatch { expected: u64, actual: u64 }` | the file ran past the total, or two totals disagree (C5) | no (the user retries) |
 | `Incomplete { expected: u64, actual: u64 }` | the body ended before the total: a dropped connection. The `.part` file is kept, so the next attempt resumes | yes |
 | `UnexpectedBody` | an HTML body where a file was expected (a challenge page) | yes |
-| `DestinationExists(PathBuf)` | the final file already exists and no `.part` does | no |
+| `DestinationExists(PathBuf)` | the final file already exists (any `.part` is kept) | no |
 | `Io(std::io::Error)` | disk errors | no |
 | `RetriesExhausted { attempts: u32, last: Box<DownloadError> }` | the loop gave up | n/a |
 
