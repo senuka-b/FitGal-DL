@@ -1,9 +1,13 @@
 //! Helpers shared by the download tests.
 
+use std::collections::VecDeque;
+use std::time::Duration;
+
 use bytes::Bytes;
-use fitgal_core::DownloadError;
-use fitgal_core::download::{Destination, FetchRequest, FetchResponse, HttpFetcher};
-use fitgal_core::resolve::Resolved;
+use fitgal_core::download::{Destination, FetchRequest, FetchResponse, HttpFetcher, RetryPolicy};
+use fitgal_core::links::{ParsedLink, parse_link};
+use fitgal_core::resolve::{LinkResolver, Resolved};
+use fitgal_core::{DownloadError, ResolveError};
 use futures::StreamExt;
 use futures::stream;
 use tempfile::TempDir;
@@ -64,4 +68,69 @@ impl HttpFetcher for StallingFetcher {
             body: Box::pin(body),
         })
     }
+}
+
+/// A `LinkResolver` for tests. Counts calls; returns its scripted errors
+/// first, then a `Resolved` for the mock server (or never answers).
+pub struct FakeResolver {
+    /// How many times `resolve` was called.
+    pub calls: u32,
+    errors: VecDeque<ResolveError>,
+    /// `None` means the resolver never answers.
+    answer: Option<Resolved>,
+}
+
+impl FakeResolver {
+    /// Always answers with a `Resolved` that points at the mock server.
+    pub fn pointing_at(server: &MockServer) -> FakeResolver {
+        FakeResolver {
+            calls: 0,
+            errors: VecDeque::new(),
+            answer: Some(resolved_for(server)),
+        }
+    }
+
+    /// Fails the first call with `error`, then behaves like `pointing_at`.
+    pub fn failing_first_with(error: ResolveError, server: &MockServer) -> FakeResolver {
+        FakeResolver {
+            errors: VecDeque::from([error]),
+            ..FakeResolver::pointing_at(server)
+        }
+    }
+
+    /// Never answers, like a resolver waiting for a Cloudflare click.
+    pub fn hanging() -> FakeResolver {
+        FakeResolver {
+            calls: 0,
+            errors: VecDeque::new(),
+            answer: None,
+        }
+    }
+}
+
+impl LinkResolver for FakeResolver {
+    async fn resolve(&mut self, _link: &ParsedLink) -> Result<Resolved, ResolveError> {
+        self.calls += 1;
+        if let Some(error) = self.errors.pop_front() {
+            return Err(error);
+        }
+        match &self.answer {
+            Some(resolved) => Ok(resolved.clone()),
+            None => std::future::pending().await,
+        }
+    }
+}
+
+/// Five attempts with waits of a millisecond or so, so retry tests run fast.
+pub fn tiny_policy() -> RetryPolicy {
+    RetryPolicy {
+        max_attempts: 5,
+        base: Duration::from_millis(1),
+        cap: Duration::from_millis(10),
+    }
+}
+
+/// The link every retry test downloads.
+pub fn link() -> ParsedLink {
+    parse_link("https://fuckingfast.co/abc123#file.bin").unwrap()
 }

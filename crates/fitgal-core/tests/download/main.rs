@@ -3,4 +3,5 @@
 //! produce (a body that stops in the middle).
 
 mod once;
+mod retry;
 mod support;

@@ -32,14 +32,14 @@ use url::Url;
 use crate::error::DownloadError;
 use crate::resolve::BrowserCookie;
 
-// The retry loop (Task 6) uses `backoff`; until it exists only the tests do.
-#[cfg_attr(not(test), allow(dead_code))]
 mod backoff;
 mod engine;
 mod range;
+mod retry;
 mod speed;
 
 pub use engine::download_once;
+pub use retry::{RetryPolicy, download_file};
 
 pub mod fetcher;
 pub use fetcher::ReqwestFetcher;

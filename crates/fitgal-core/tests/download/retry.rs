@@ -1,0 +1,284 @@
+//! Tests for `download_file`: the retry loop around `download_once`.
+
+use std::time::Duration;
+
+use fitgal_core::download::{
+    DownloadOutcome, Progress, ReqwestFetcher, RetryPolicy, download_file,
+};
+use fitgal_core::{DownloadError, ResolveError};
+use tempfile::TempDir;
+use tokio::sync::watch;
+use tokio::time::timeout;
+use tokio_util::sync::CancellationToken;
+use wiremock::matchers::{header, method};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::support::{CONTENT, FakeResolver, destination, link, no_range, tiny_policy};
+
+/// Runs `download_file` with a real fetcher, a fresh token and a fresh channel.
+async fn run(
+    resolver: &mut FakeResolver,
+    dir: &TempDir,
+    policy: &RetryPolicy,
+) -> Result<DownloadOutcome, DownloadError> {
+    let fetcher = ReqwestFetcher::new().unwrap();
+    let (sender, _receiver) = watch::channel(Progress::default());
+    download_file(
+        resolver,
+        &fetcher,
+        &link(),
+        &destination(dir),
+        policy,
+        &CancellationToken::new(),
+        &sender,
+    )
+    .await
+}
+
+/// A 206 reply with the given `Content-Range` and body.
+fn partial(content_range: &str, body: &[u8]) -> ResponseTemplate {
+    ResponseTemplate::new(206)
+        .insert_header("content-range", content_range)
+        .set_body_bytes(body.to_vec())
+}
+
+/// Cancels `token` after 200 ms, from a background task.
+fn cancel_after_200_ms(token: &CancellationToken) {
+    let token: CancellationToken = token.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        token.cancel();
+    });
+}
+
+#[tokio::test]
+async fn early_end_resumes_on_the_next_attempt() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(no_range())
+        .respond_with(partial("bytes 0-9/10", b"0123"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(header("range", "bytes=4-"))
+        .respond_with(partial("bytes 4-9/10", b"456789"))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::pointing_at(&server);
+
+    let result = run(&mut resolver, &dir, &tiny_policy()).await;
+
+    assert!(
+        matches!(result, Ok(DownloadOutcome::Done { .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        std::fs::read(destination(&dir).final_path()).unwrap(),
+        CONTENT
+    );
+    assert_eq!(resolver.calls, 2);
+}
+
+#[tokio::test]
+async fn total_changing_between_attempts_is_size_mismatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(no_range())
+        .respond_with(partial("bytes 0-9/10", b"0123"))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(header("range", "bytes=4-"))
+        .respond_with(partial("bytes 4-19/20", &[b'x'; 16]))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::pointing_at(&server);
+
+    let result = run(&mut resolver, &dir, &tiny_policy()).await;
+
+    assert!(
+        matches!(
+            result,
+            Err(DownloadError::SizeMismatch {
+                expected: 10,
+                actual: 20
+            })
+        ),
+        "{result:?}"
+    );
+    assert_eq!(resolver.calls, 2);
+}
+
+#[tokio::test]
+async fn not_found_is_file_removed_without_retry() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::pointing_at(&server);
+
+    let result = run(&mut resolver, &dir, &tiny_policy()).await;
+
+    assert!(
+        matches!(result, Err(DownloadError::FileRemoved)),
+        "{result:?}"
+    );
+    assert_eq!(resolver.calls, 1);
+}
+
+#[tokio::test]
+async fn removed_link_at_resolve_is_file_removed_without_download() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let removed = ResolveError::GoRejected {
+        status: 404,
+        body: "Not Found".to_string(),
+    };
+    let mut resolver = FakeResolver::failing_first_with(removed, &server);
+
+    let result = run(&mut resolver, &dir, &tiny_policy()).await;
+
+    assert!(
+        matches!(result, Err(DownloadError::FileRemoved)),
+        "{result:?}"
+    );
+    assert_eq!(resolver.calls, 1);
+    assert!(server.received_requests().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn missing_browser_is_not_retried() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::failing_first_with(ResolveError::BrowserNotFound, &server);
+
+    let result = run(&mut resolver, &dir, &tiny_policy()).await;
+
+    assert!(
+        matches!(result, Err(DownloadError::ResolverUnavailable(_))),
+        "{result:?}"
+    );
+    assert_eq!(resolver.calls, 1);
+}
+
+#[tokio::test]
+async fn two_server_errors_then_success_after_two_backoffs() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .up_to_n_times(2)
+        .with_priority(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(CONTENT.to_vec()))
+        .with_priority(2)
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::pointing_at(&server);
+
+    let result = run(&mut resolver, &dir, &tiny_policy()).await;
+
+    assert!(
+        matches!(result, Ok(DownloadOutcome::Done { .. })),
+        "{result:?}"
+    );
+    assert_eq!(resolver.calls, 3);
+}
+
+#[tokio::test]
+async fn retries_stop_after_max_attempts() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::pointing_at(&server);
+
+    let result = run(&mut resolver, &dir, &tiny_policy()).await;
+
+    match result {
+        Err(DownloadError::RetriesExhausted { attempts, last }) => {
+            assert_eq!(attempts, 5);
+            assert!(matches!(*last, DownloadError::HttpStatus(503)), "{last:?}");
+        }
+        other => panic!("expected RetriesExhausted, got {other:?}"),
+    }
+    assert_eq!(resolver.calls, 5);
+}
+
+#[tokio::test]
+async fn cancel_during_backoff_returns_cancelled() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(503))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::pointing_at(&server);
+    let policy = RetryPolicy {
+        max_attempts: 5,
+        base: Duration::from_secs(10),
+        cap: Duration::from_secs(60),
+    };
+    let fetcher = ReqwestFetcher::new().unwrap();
+    let (sender, _receiver) = watch::channel(Progress::default());
+    let cancel = CancellationToken::new();
+    cancel_after_200_ms(&cancel);
+
+    let result = timeout(
+        Duration::from_secs(1),
+        download_file(
+            &mut resolver,
+            &fetcher,
+            &link(),
+            &destination(&dir),
+            &policy,
+            &cancel,
+            &sender,
+        ),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Ok(Ok(DownloadOutcome::Cancelled { bytes_done: 0 }))),
+        "{result:?}"
+    );
+}
+
+#[tokio::test]
+async fn cancel_while_resolving_returns_cancelled() {
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::hanging();
+    let fetcher = ReqwestFetcher::new().unwrap();
+    let (sender, _receiver) = watch::channel(Progress::default());
+    let cancel = CancellationToken::new();
+    cancel_after_200_ms(&cancel);
+
+    let result = timeout(
+        Duration::from_secs(1),
+        download_file(
+            &mut resolver,
+            &fetcher,
+            &link(),
+            &destination(&dir),
+            &tiny_policy(),
+            &cancel,
+            &sender,
+        ),
+    )
+    .await;
+
+    assert!(
+        matches!(result, Ok(Ok(DownloadOutcome::Cancelled { bytes_done: 0 }))),
+        "{result:?}"
+    );
+}
