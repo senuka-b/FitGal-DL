@@ -32,13 +32,14 @@ use url::Url;
 use crate::error::DownloadError;
 use crate::resolve::BrowserCookie;
 
-// The download engine (Task 5) uses these; until it exists only the tests do.
+// The retry loop (Task 6) uses `backoff`; until it exists only the tests do.
 #[cfg_attr(not(test), allow(dead_code))]
 mod backoff;
-#[cfg_attr(not(test), allow(dead_code))]
+mod engine;
 mod range;
-#[cfg_attr(not(test), allow(dead_code))]
 mod speed;
+
+pub use engine::download_once;
 
 pub mod fetcher;
 pub use fetcher::ReqwestFetcher;
