@@ -57,7 +57,7 @@ This protocol was first taken from prior art that was studied privately. Its det
 - **Automation signals.** Cloudflare refuses `/go` (403 "Just a moment..." challenge) when `navigator.webdriver` is `true`. The browser must launch with `--disable-blink-features=AutomationControlled` and without `--enable-automation`.
 - **Poisoned clearance.** A `cf_clearance` cookie (and `cf_chl_rc_ni`) issued while the browser looked automated stays bad: every later page load in that profile gets a 403 challenge that loops even after a human solves it. Deleting the `fuckingfast.co` and `cloudflare.com` cookies (including partitioned ones) clears it at once. A good `cf_clearance` lasts **one year**.
 - **Downloading.** A plain `reqwest` request with **no cookies and no special User-Agent** gets `206` from the direct URL; cookies and User-Agent are still kept as a fallback. No Chrome-like TLS fingerprint was needed (E2 not triggered).
-- **Ranges.** The download host honours a range's **start** but ignores its **end**: `Range: bytes=a-b` returns `a` to end of file with `Content-Range: bytes a-<last>/<total>`. A downloader that wants a segment must stop reading at its end itself.
+- **Ranges.** The download host sends exactly the requested bytes (`Content-Length` is right), but its `Content-Range` header always claims the range runs to the end of the file: `Range: bytes=a-b` comes back as `Content-Range: bytes a-<last>/<total>` with `b - a + 1` bytes of body. Only the **start** and the **total** in `Content-Range` can be trusted; the downloader counts bytes itself.
 - **Cookie persistence.** A persistent browser profile keeps Cloudflare's trust cookies across restarts.
 - **Pitfalls to design against:**
   - Writing straight to the final filename with no size check at the end.
@@ -117,7 +117,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
 - **FR-6.** Resolution sits behind a `LinkResolver` trait. Phase 1 implements `ChromeResolver`, which drives an installed Chromium-family browser over the Chrome DevTools Protocol (`chromiumoxide`) **(owner)**.
 - **FR-7.** Browser discovery:
   - **Windows:** Chrome, then Edge (Edge is always present), then Brave.
-  - **Linux:** `google-chrome`, `chromium`, `brave` on PATH.
+  - **Linux:** `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, `brave`, `brave-browser`, `microsoft-edge`, `microsoft-edge-stable` on PATH (distributions name the same browser differently).
   - A path set by the user in Settings overrides discovery.
   - If no browser is found, files fail with `ResolverUnavailable` and a message saying what to install.
 - **FR-8.** The browser uses a **persistent profile** in the app-data folder, so Cloudflare trust survives restarts. It is launched headful and asked to sit off-screen; tiling compositors ignore that (see C4). It is not minimized, because minimized pages stall Turnstile. It is shown only when a human is needed.
@@ -304,7 +304,7 @@ These are deliberately left open. Each is a time-boxed spike, and its result goe
   - Find the markers for a removed file.
 - **E2 — HTTP client fingerprint.** If `reqwest` downloads get 403 or a Cloudflare challenge, try `wreq` (Chrome TLS impersonation) behind `HttpFetcher`. **Not triggered by E1:** plain `reqwest` got `206` with no cookies and no User-Agent. Re-open it only if downloads start failing.
 - **E3 — Embedded webview resolver.** Implement `LinkResolver` with a hidden Tauri window. This removes the need for an external browser on Windows (WebView2). It is unknown whether it works on Linux with WebKitGTK.
-- **E4 — Segmented downloads.** Find out whether the download host allows multiple Range connections per file without being throttled. E1 input: one connection gave 0.25–0.55 MiB/s, and the host ignores a range's end (§3 "Ranges"), so each segment must close its connection itself.
+- **E4 — Segmented downloads.** Find out whether the download host allows multiple Range connections per file without being throttled. E1 input: one connection gave 0.25–0.55 MiB/s (about 0.3 MiB/s on a 6.5 MB read), and the host's `Content-Range` end is wrong (§3 "Ranges"), so segments are checked by byte count, not by that header.
 
 ## 11. Phases (roadmap)
 
@@ -366,7 +366,7 @@ Phase 1 must keep `Game` as the central entity, so later phases add fields and m
 - **C1 — Slot before resolve.** The scheduler reserves a download slot first, then asks the resolver for that file's URL, then downloads immediately. Resolved URLs never sit waiting for a slot. If E1 shows that resolving is slow compared with downloading, a look-ahead of one file may be added as a spec change.
 - **C2 — A click blocks all resolving, by design.** Cloudflare challenges the browser session, not a single link, so skipping to the next link would not help. While the resolver is in `WaitingForUser`, other queued files stay `Queued`. Files already downloading continue. The game shows "Waiting for you". Pausing or removing the waiting file releases the resolver.
 - **C3 — Download fallback ladder.**
-  1. `reqwest` with cookies taken from the browser via CDP `Network.getAllCookies` (all domains, including `cf_clearance`), sent per host, plus the browser's User-Agent.
+  1. `reqwest` with cookies taken from the browser via CDP `Storage.getCookies` (chromiumoxide `Browser::get_cookies`; all domains, including `cf_clearance`), sent per host, plus the browser's User-Agent.
   2. `wreq` (E2).
   3. **E5:** let the browser download the file itself (CDP `Browser.setDownloadBehavior`). If all three fail, this goes back to the owner.
 - **C4 — Window placement on Wayland.** The off-screen position is set with `--window-position` / CDP `Browser.setWindowBounds`. If the compositor ignores it, the solver window stays visible but small and behind the app window. "Show browser" raises it. **E1 result (CachyOS, Hyprland):** the compositor tiles the window on-screen under both native Wayland and XWayland, so off-screen placement does not work there; raising works. On tiling compositors the app should expect the window to be visible and say why it is there.

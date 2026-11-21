@@ -41,7 +41,7 @@ Why a separate core crate (builder call): the download engine can then be tested
 - **Throwaway:** `resolve_probe.rs`, the measurement CLI. It stays as an example only if it's still useful for debugging.
 
 ### `ChromeResolver` behaviour in the spike
-- **Find the browser.** Use the `FITGAL_BROWSER` env var if set. Otherwise search PATH for `chromium`, `google-chrome`, `google-chrome-stable`, `brave`, `microsoft-edge`. On Windows, check the standard Chrome/Edge install paths.
+- **Find the browser.** Use the `FITGAL_BROWSER` env var if set (warn and keep searching if it isn't a file). Otherwise search PATH for `chromium`, `chromium-browser`, `google-chrome`, `google-chrome-stable`, `brave`, `brave-browser`, `microsoft-edge`, `microsoft-edge-stable`. On Windows, check the standard Chrome/Edge install paths.
 - **Launch** with:
   - a persistent profile at `<app-data>/FitGal-DL/browser-profile`
   - the window headful, not minimized
@@ -52,7 +52,7 @@ Why a separate core crate (builder call): the download engine can then be tested
   2. Poll every 500 ms for up to 15 s while the page still shows a Turnstile widget or a Cloudflare challenge (navigation status 403/503) and has no token. A page with neither is ready at once.
   3. If it is still not ready, print "click needed", raise the window, and wait until a token appears, or the challenge page is replaced by the download page, or Ctrl-C.
 - Run the `/go` POST in the page through `fetch`. Pass `file_id`, `link` and `token` as **function arguments**, using CDP `Runtime.callFunctionOn` / chromiumoxide `evaluate_function` with JSON-serialized args, never by building the script as a string.
-- Read cookies with CDP `Network.getAllCookies`, and the User-Agent with `navigator.userAgent`.
+- Read cookies with CDP `Storage.getCookies` (chromiumoxide `Browser::get_cookies`; `Network.getAllCookies` is deprecated), and the User-Agent with `navigator.userAgent`.
 - Write the browser's PID to `<app-data>/FitGal-DL/browser.pid` (C7). The spike only logs it; killing a stale browser comes later.
 
 ## Probe CLI
