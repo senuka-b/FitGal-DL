@@ -3,6 +3,8 @@
 //! Everything here is a pure function: it takes values and returns values, so
 //! the manager can use it without any I/O and the tests need no setup.
 
+use serde::Serialize;
+
 use super::{FailReason, File, FileStatus};
 use crate::download::Phase;
 
@@ -82,7 +84,7 @@ fn status_for_phase(phase: Phase) -> FileStatus {
 }
 
 /// The one status a game shows, worked out from its files (never stored).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum GameStatus {
     /// At least one file needs a click.
     WaitingForUser,

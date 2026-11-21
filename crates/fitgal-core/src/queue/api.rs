@@ -1,0 +1,291 @@
+//! The queue's public surface: what you can ask it, what it tells you, and
+//! the [`QueueHandle`] you ask through.
+//!
+//! The queue itself runs as one task (see `manager.rs`). Other code never
+//! touches its data: it sends a [`Command`] through a channel and listens to
+//! [`QueueEvent`]s on a broadcast channel. [`QueueHandle`] wraps both.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::AtomicUsize;
+
+use serde::Serialize;
+use thiserror::Error;
+use tokio::sync::{broadcast, mpsc, oneshot};
+
+use super::state::GameStatus;
+use super::worker::{ResolverClient, WorkerEvent};
+use super::{FileId, FileStatus, GameId};
+use crate::download::RetryPolicy;
+use crate::links::ParsedLink;
+
+/// What a command applies to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// One file.
+    File(FileId),
+    /// Every file of one game.
+    Game(GameId),
+    /// Every file of every game.
+    All,
+}
+
+/// Everything the manager can be asked to do. [`QueueHandle`] has one method
+/// per command, so most callers never build these by hand.
+#[derive(Debug)]
+pub enum Command {
+    /// Add a game. Its files start `Paused`; nothing downloads until a `Start`.
+    AddGame {
+        /// The name shown to the user.
+        name: String,
+        /// Where the files go.
+        folder: PathBuf,
+        /// The files' links, in paste order.
+        links: Vec<ParsedLink>,
+        /// Receives the new game's id, or why it was refused.
+        reply: oneshot::Sender<Result<GameId, AddError>>,
+    },
+    /// `Paused` to `Queued`. For a game or `All`, `Failed` files are retried too.
+    Start(Target),
+    /// Stop files; running ones stop within a moment and keep their `.part` files.
+    Pause(Target),
+    /// `Failed` to `Queued`, with the attempts and error cleared.
+    Retry(Target),
+    /// Delete the downloaded bytes and start over.
+    Redownload(Target),
+    /// Take files (or whole games) out of the queue.
+    Remove {
+        /// What to remove.
+        target: Target,
+        /// Also delete the `.part` and finished files from the disk.
+        delete_files: bool,
+    },
+    /// Change how many downloads run at once (clamped to 1 to 8, and saved).
+    SetMaxConcurrent(usize),
+    /// Ask for a copy of everything.
+    Snapshot(oneshot::Sender<QueueSnapshot>),
+    /// Pause everything, wait for the tasks to stop, save and stop the manager.
+    Shutdown(oneshot::Sender<()>),
+}
+
+/// Why a game was not added.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum AddError {
+    /// Another game already uses this folder.
+    #[error("another game already uses this folder")]
+    FolderInUse,
+    /// A link is already in the queue (same file id), or listed twice.
+    #[error("a link is already in the queue")]
+    DuplicateLink,
+    /// The game has no links.
+    #[error("the game has no links")]
+    NoLinks,
+}
+
+/// Why a [`QueueHandle`] call failed.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum QueueError {
+    /// The manager refused to add the game.
+    #[error("could not add the game: {0}")]
+    Add(#[from] AddError),
+    /// The manager has stopped.
+    #[error("the queue has stopped")]
+    Stopped,
+}
+
+/// Something that happened in the queue.
+#[derive(Debug, Clone, Serialize)]
+pub enum QueueEvent {
+    /// A game was added.
+    GameAdded(GameView),
+    /// A game was removed.
+    GameRemoved(GameId),
+    /// A file left its game (the game stays).
+    FileRemoved(FileId),
+    /// A file's status, attempts or error changed.
+    FileChanged(FileView),
+    /// The 250 ms batch of byte counts and speeds for running files.
+    Progress(Vec<FileProgress>),
+    /// `Some(file)` while that file needs a human click in the browser window.
+    ResolverWaiting(Option<FileId>),
+}
+
+/// A copy of one file, safe to hand to a UI.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FileView {
+    /// The file's id.
+    pub id: FileId,
+    /// The game the file belongs to.
+    pub game_id: GameId,
+    /// The name the finished file gets.
+    pub filename: String,
+    /// Where the file is in its life.
+    pub status: FileStatus,
+    /// Bytes on disk.
+    pub bytes_done: u64,
+    /// The total size, once known.
+    pub bytes_total: Option<u64>,
+    /// Failed attempts since the last reset.
+    pub attempts: u32,
+    /// The text of the last error, for "copy error".
+    pub last_error: Option<String>,
+}
+
+/// A copy of one game, with the values derived from its files.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct GameView {
+    /// The game's id.
+    pub id: GameId,
+    /// The name shown to the user.
+    pub name: String,
+    /// Where the files go.
+    pub folder: PathBuf,
+    /// When the game was added, in Unix seconds.
+    pub created_at: u64,
+    /// The status worked out from the files (C6).
+    pub status: GameStatus,
+    /// Bytes on disk, summed over the files.
+    pub bytes_done: u64,
+    /// The summed total, once every file's total is known.
+    pub bytes_total: Option<u64>,
+    /// The files, in paste order.
+    pub files: Vec<FileView>,
+}
+
+/// The numbers that change while a file downloads.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FileProgress {
+    /// The file's id.
+    pub id: FileId,
+    /// Bytes on disk.
+    pub bytes_done: u64,
+    /// The total size, once known.
+    pub bytes_total: Option<u64>,
+    /// Speed over the last few seconds.
+    pub bytes_per_second: f64,
+    /// Estimated time left.
+    pub seconds_left: Option<f64>,
+}
+
+/// A copy of everything the queue holds.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct QueueSnapshot {
+    /// The games, in the order they were added.
+    pub games: Vec<GameView>,
+    /// How many downloads may run at once.
+    pub max_concurrent: usize,
+    /// The file that needs a human click right now, if any.
+    pub resolver_waiting: Option<FileId>,
+}
+
+/// What [`spawn_queue`](super::spawn_queue) needs.
+pub struct QueueConfig<F> {
+    /// The folder holding `state.json` and `settings.json`.
+    pub state_dir: PathBuf,
+    /// How bytes are fetched. Cloned for each download.
+    pub fetcher: F,
+    /// How often and how patiently a download is retried.
+    pub retry: RetryPolicy,
+    /// How downloads reach the shared resolver.
+    pub resolver: ResolverClient,
+    /// The "click needed" reports from the resolver worker.
+    pub worker_events: mpsc::UnboundedReceiver<WorkerEvent>,
+    /// Test hook: if set, incremented after every successful write of `state.json`.
+    pub save_counter: Option<Arc<AtomicUsize>>,
+}
+
+/// How to talk to the queue. Cheap to clone; every clone reaches the same manager.
+#[derive(Clone)]
+pub struct QueueHandle {
+    commands: mpsc::Sender<Command>,
+    events: broadcast::Sender<QueueEvent>,
+}
+
+impl QueueHandle {
+    pub(super) fn new(
+        commands: mpsc::Sender<Command>,
+        events: broadcast::Sender<QueueEvent>,
+    ) -> QueueHandle {
+        QueueHandle { commands, events }
+    }
+
+    async fn send(&self, command: Command) -> Result<(), QueueError> {
+        self.commands
+            .send(command)
+            .await
+            .map_err(|_| QueueError::Stopped)
+    }
+
+    /// Adds a game whose files start `Paused`.
+    pub async fn add_game(
+        &self,
+        name: String,
+        folder: PathBuf,
+        links: Vec<ParsedLink>,
+    ) -> Result<GameId, QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::AddGame {
+            name,
+            folder,
+            links,
+            reply,
+        })
+        .await?;
+        let result: Result<GameId, AddError> = answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
+    /// Resumes paused files (see [`Command::Start`]).
+    pub async fn start(&self, target: Target) -> Result<(), QueueError> {
+        self.send(Command::Start(target)).await
+    }
+
+    /// Pauses files (see [`Command::Pause`]).
+    pub async fn pause(&self, target: Target) -> Result<(), QueueError> {
+        self.send(Command::Pause(target)).await
+    }
+
+    /// Retries failed files (see [`Command::Retry`]).
+    pub async fn retry(&self, target: Target) -> Result<(), QueueError> {
+        self.send(Command::Retry(target)).await
+    }
+
+    /// Starts files over from byte 0 (see [`Command::Redownload`]).
+    pub async fn redownload(&self, target: Target) -> Result<(), QueueError> {
+        self.send(Command::Redownload(target)).await
+    }
+
+    /// Removes files or games (see [`Command::Remove`]).
+    pub async fn remove(&self, target: Target, delete_files: bool) -> Result<(), QueueError> {
+        self.send(Command::Remove {
+            target,
+            delete_files,
+        })
+        .await
+    }
+
+    /// Changes the download limit (see [`Command::SetMaxConcurrent`]).
+    pub async fn set_max_concurrent(&self, max_concurrent: usize) -> Result<(), QueueError> {
+        self.send(Command::SetMaxConcurrent(max_concurrent)).await
+    }
+
+    /// A copy of everything, taken after every command sent before this one.
+    pub async fn snapshot(&self) -> Result<QueueSnapshot, QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::Snapshot(reply)).await?;
+        answer.await.map_err(|_| QueueError::Stopped)
+    }
+
+    /// Pauses everything, saves, and stops the manager. Returns once the state is on disk.
+    pub async fn shutdown(&self) -> Result<(), QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::Shutdown(reply)).await?;
+        answer.await.map_err(|_| QueueError::Stopped)
+    }
+
+    /// Listens to events from now on. A listener that falls behind gets
+    /// `RecvError::Lagged` and should ask for a fresh [`snapshot`](Self::snapshot).
+    pub fn subscribe(&self) -> broadcast::Receiver<QueueEvent> {
+        self.events.subscribe()
+    }
+}

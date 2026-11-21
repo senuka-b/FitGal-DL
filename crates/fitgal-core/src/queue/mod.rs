@@ -11,6 +11,15 @@ pub mod schedule;
 pub mod state;
 pub mod worker;
 
+mod api;
+mod manager;
+
+pub use api::{
+    AddError, Command, FileProgress, FileView, GameView, QueueConfig, QueueError, QueueEvent,
+    QueueHandle, QueueSnapshot, Target,
+};
+pub use manager::spawn_queue;
+
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -95,7 +104,7 @@ pub struct File {
 /// `Resolving`, `WaitingForUser`, `Downloading`, `Verifying` and `Retrying` are
 /// *active*: the file holds a download slot and has a running task.
 /// The others are *idle*.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum FileStatus {
     /// Waiting for a download slot.
     Queued,

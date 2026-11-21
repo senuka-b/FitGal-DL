@@ -1,0 +1,926 @@
+//! The queue manager: one task that owns every game and file.
+//!
+//! Nothing else touches the data. Other code sends [`Command`]s and listens to
+//! [`QueueEvent`]s (see `api.rs`), so there is no lock anywhere.
+//!
+//! The manager loop waits for five things and handles one at a time:
+//!
+//! 1. a command from a [`QueueHandle`];
+//! 2. a download task that ended (`TaskFinished`);
+//! 3. a "click needed" report from the resolver worker;
+//! 4. a 250 ms tick: copy each running file's progress into the state and publish it;
+//! 5. a 1 s tick: save the state if it changed (the debounce of FR-22).
+//!
+//! After each of them it runs the scheduler, which starts queued files while
+//! there are free slots.
+//!
+//! A running file has a [`Running`] entry. Stopping it only cancels its token
+//! and records *why* ([`StopIntent`]); the file gets its new status when the
+//! task has really ended, so a slot is never freed early.
+
+use std::collections::{HashMap, HashSet};
+use std::io::ErrorKind;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use tokio::sync::{broadcast, mpsc, oneshot, watch};
+use tokio::time::{Instant, MissedTickBehavior, interval_at};
+use tokio_util::sync::CancellationToken;
+
+use super::api::{
+    AddError, Command, FileProgress, FileView, GameView, QueueConfig, QueueEvent, QueueHandle,
+    QueueSnapshot, Target,
+};
+use super::schedule::{pick_next, pick_to_stop};
+use super::state::{FileEvent, apply, game_status};
+use super::worker::{ResolverClient, ResolverHandle, WorkerEvent};
+use super::{FailReason, File, FileId, FileStatus, Game, GameId};
+use crate::download::{
+    Destination, DownloadOutcome, HttpFetcher, Progress, RetryPolicy, download_file,
+};
+use crate::error::{DownloadError, StoreError};
+use crate::store::{
+    STATE_FILE, Settings, encode_state, is_unreadable_link, load_settings, load_state,
+    save_settings, write_atomic,
+};
+
+/// How many commands may wait for the manager.
+const COMMAND_BUFFER: usize = 256;
+
+/// How many events a slow listener may fall behind before it loses some.
+const EVENT_CAPACITY: usize = 1024;
+
+/// How often running files' progress is read and published (FR-20).
+const PROGRESS_TICK: Duration = Duration::from_millis(250);
+
+/// The least time between two saves (FR-22).
+const SAVE_TICK: Duration = Duration::from_secs(1);
+
+/// Loads the saved state and settings, starts the manager task and returns
+/// the handle to talk to it.
+///
+/// Nothing starts downloading: files that were active or queued when the app
+/// last ran come back `Paused` (FR-23).
+pub async fn spawn_queue<F>(config: QueueConfig<F>) -> Result<QueueHandle, StoreError>
+where
+    F: HttpFetcher + Clone + Send + Sync + 'static,
+{
+    let QueueConfig {
+        state_dir,
+        fetcher,
+        retry,
+        resolver,
+        worker_events,
+        save_counter,
+    } = config;
+    let (games, settings) = load_from_disk(state_dir.clone()).await?;
+
+    let (command_sender, commands) = mpsc::channel(COMMAND_BUFFER);
+    let (events, _first_listener) = broadcast::channel(EVENT_CAPACITY);
+    let (finished_sender, finished) = mpsc::unbounded_channel();
+
+    let manager = Manager {
+        games,
+        max_concurrent: settings.max_concurrent,
+        state_dir,
+        fetcher,
+        retry,
+        resolver,
+        running: HashMap::new(),
+        resolver_waiting: None,
+        pending_game_removal: HashSet::new(),
+        events: events.clone(),
+        finished_sender,
+        dirty: false,
+        shutting_down: false,
+        shutdown_replies: Vec::new(),
+        save_counter,
+    };
+    tokio::spawn(manager.run(commands, finished, worker_events));
+    Ok(QueueHandle::new(command_sender, events))
+}
+
+/// Reads both files on a blocking thread (they are plain `std::fs` calls).
+async fn load_from_disk(state_dir: PathBuf) -> Result<(Vec<Game>, Settings), StoreError> {
+    let loaded =
+        tokio::task::spawn_blocking(move || -> Result<(Vec<Game>, Settings), StoreError> {
+            Ok((load_state(&state_dir)?, load_settings(&state_dir)?))
+        })
+        .await;
+    match loaded {
+        Ok(result) => result,
+        Err(join_error) => Err(StoreError::Io(std::io::Error::other(join_error))),
+    }
+}
+
+/// Why a running file is being stopped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum StopIntent {
+    /// The user paused it (or the app is shutting down).
+    Pause,
+    /// The download limit was lowered: back to `Queued`.
+    Requeue,
+    /// The user removed it.
+    Remove { delete_files: bool },
+    /// The user wants it downloaded again from byte 0.
+    Redownload,
+}
+
+/// A file that has a download task.
+struct Running {
+    cancel: CancellationToken,
+    progress: watch::Receiver<Progress>,
+    /// The progress last copied into the state, to publish only changes.
+    last_seen: Progress,
+    stop: Option<StopIntent>,
+}
+
+/// What a download task reports when it ends.
+struct TaskFinished {
+    file: FileId,
+    result: Result<DownloadOutcome, DownloadError>,
+}
+
+struct Manager<F> {
+    games: Vec<Game>,
+    max_concurrent: usize,
+    state_dir: PathBuf,
+    fetcher: F,
+    retry: RetryPolicy,
+    resolver: ResolverClient,
+    running: HashMap<FileId, Running>,
+    /// The file that needs a human click right now.
+    resolver_waiting: Option<FileId>,
+    /// Games to remove as soon as their last running file has stopped.
+    pending_game_removal: HashSet<GameId>,
+    events: broadcast::Sender<QueueEvent>,
+    finished_sender: mpsc::UnboundedSender<TaskFinished>,
+    /// True if the state changed since the last successful save.
+    dirty: bool,
+    shutting_down: bool,
+    shutdown_replies: Vec<oneshot::Sender<()>>,
+    save_counter: Option<Arc<AtomicUsize>>,
+}
+
+impl<F> Manager<F>
+where
+    F: HttpFetcher + Clone + Send + Sync + 'static,
+{
+    /// The manager loop. Returns after a shutdown, once the state is saved.
+    async fn run(
+        mut self,
+        mut commands: mpsc::Receiver<Command>,
+        mut finished: mpsc::UnboundedReceiver<TaskFinished>,
+        mut worker_events: mpsc::UnboundedReceiver<WorkerEvent>,
+    ) {
+        let mut progress_tick = interval_at(Instant::now() + PROGRESS_TICK, PROGRESS_TICK);
+        progress_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut save_tick = interval_at(Instant::now() + SAVE_TICK, SAVE_TICK);
+        save_tick.set_missed_tick_behavior(MissedTickBehavior::Skip);
+        let mut commands_open: bool = true;
+
+        loop {
+            tokio::select! {
+                command = commands.recv(), if commands_open => match command {
+                    Some(command) => self.handle_command(command).await,
+                    None => {
+                        // Every handle was dropped: nobody can ask for anything
+                        // any more, so stop like a shutdown would.
+                        commands_open = false;
+                        self.begin_shutdown(None);
+                    }
+                },
+                Some(done) = finished.recv() => self.handle_finished(done).await,
+                Some(event) = worker_events.recv() => self.handle_worker_event(event),
+                _ = progress_tick.tick() => self.poll_progress(),
+                _ = save_tick.tick() => self.save_if_dirty().await,
+            }
+            self.schedule();
+            if self.shutting_down && self.running.is_empty() {
+                self.finish_shutdown().await;
+                return;
+            }
+        }
+    }
+
+    // ----- commands -----
+
+    async fn handle_command(&mut self, command: Command) {
+        match command {
+            Command::AddGame {
+                name,
+                folder,
+                links,
+                reply,
+            } => {
+                let result: Result<GameId, AddError> = self.add_game(name, folder, links);
+                // The caller may have stopped waiting; nothing to do then.
+                let _ = reply.send(result);
+            }
+            Command::Start(target) => self.start(target),
+            Command::Pause(target) => self.pause(target),
+            Command::Retry(target) => self.retry(target),
+            Command::Redownload(target) => self.redownload(target).await,
+            Command::Remove {
+                target,
+                delete_files,
+            } => self.remove(target, delete_files).await,
+            Command::SetMaxConcurrent(limit) => self.set_max_concurrent(limit).await,
+            Command::Snapshot(reply) => {
+                let _ = reply.send(self.snapshot());
+            }
+            Command::Shutdown(reply) => self.begin_shutdown(Some(reply)),
+        }
+    }
+
+    fn add_game(
+        &mut self,
+        name: String,
+        folder: PathBuf,
+        links: Vec<crate::links::ParsedLink>,
+    ) -> Result<GameId, AddError> {
+        if links.is_empty() {
+            return Err(AddError::NoLinks);
+        }
+        if self.games.iter().any(|game| game.folder == folder) {
+            return Err(AddError::FolderInUse);
+        }
+        let known: HashSet<&str> = self
+            .games
+            .iter()
+            .flat_map(|game| game.files.iter())
+            .map(|file| file.link.file_id())
+            .collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for link in &links {
+            let file_id: &str = link.file_id();
+            if known.contains(file_id) || !seen.insert(file_id) {
+                return Err(AddError::DuplicateLink);
+            }
+        }
+
+        let files: Vec<File> = links
+            .into_iter()
+            .map(|link| File {
+                id: FileId::new(),
+                link,
+                status: FileStatus::Paused,
+                bytes_done: 0,
+                bytes_total: None,
+                attempts: 0,
+                last_error: None,
+            })
+            .collect();
+        let game = Game {
+            id: GameId::new(),
+            name,
+            folder,
+            created_at: unix_seconds(),
+            files,
+        };
+        let id: GameId = game.id;
+        self.emit(QueueEvent::GameAdded(game_view(&game)));
+        self.games.push(game);
+        self.dirty = true;
+        Ok(id)
+    }
+
+    /// `Paused` to `Queued`. For a game or everything, `Failed` files are retried too.
+    fn start(&mut self, target: Target) {
+        let retry_failed: bool = !matches!(target, Target::File(_));
+        for id in self.file_ids(target) {
+            if self.refuse_unreadable(id, "start") {
+                continue;
+            }
+            let started: bool = self.change_status(id, &FileEvent::Start);
+            if !started && retry_failed {
+                self.retry_file(id);
+            }
+        }
+    }
+
+    fn pause(&mut self, target: Target) {
+        for id in self.file_ids(target) {
+            let was_running: bool = self.stop_running(id, StopIntent::Pause);
+            if !was_running {
+                self.change_status(id, &FileEvent::Paused);
+            }
+        }
+    }
+
+    fn retry(&mut self, target: Target) {
+        for id in self.file_ids(target) {
+            self.retry_file(id);
+        }
+    }
+
+    /// `Failed` to `Queued`, with the attempts and the error cleared.
+    fn retry_file(&mut self, id: FileId) {
+        if self.refuse_unreadable(id, "retry") {
+            return;
+        }
+        let Some((_, file)) = self.find_file_mut(id) else {
+            return;
+        };
+        let Some(next) = apply(&file.status, &FileEvent::Retry) else {
+            return;
+        };
+        file.status = next;
+        file.attempts = 0;
+        file.last_error = None;
+        self.file_updated(id);
+    }
+
+    async fn redownload(&mut self, target: Target) {
+        for id in self.file_ids(target) {
+            if self.refuse_unreadable(id, "redownload") {
+                continue;
+            }
+            if !self.stop_running(id, StopIntent::Redownload) {
+                self.redownload_idle(id).await;
+            }
+        }
+    }
+
+    /// Deletes the `.part` and finished files of a file with no task and
+    /// resets it to `Queued` from byte 0.
+    async fn redownload_idle(&mut self, id: FileId) {
+        if let Some(destination) = self.destination_of(id) {
+            delete_downloaded_files(&destination).await;
+        }
+        let Some((_, file)) = self.find_file_mut(id) else {
+            return;
+        };
+        file.status = apply(&file.status, &FileEvent::Reset).unwrap_or(FileStatus::Queued);
+        file.bytes_done = 0;
+        file.bytes_total = None;
+        file.attempts = 0;
+        file.last_error = None;
+        self.file_updated(id);
+    }
+
+    async fn remove(&mut self, target: Target, delete_files: bool) {
+        match target {
+            Target::File(_) => {}
+            Target::Game(game_id) => {
+                self.pending_game_removal.insert(game_id);
+            }
+            Target::All => {
+                let all: Vec<GameId> = self.games.iter().map(|game| game.id).collect();
+                self.pending_game_removal.extend(all);
+            }
+        }
+        for id in self.file_ids(target) {
+            if !self.stop_running(id, StopIntent::Remove { delete_files }) {
+                self.remove_idle(id, delete_files).await;
+            }
+        }
+        self.finish_game_removals();
+    }
+
+    /// Takes a file with no task out of its game, optionally deleting its files.
+    async fn remove_idle(&mut self, id: FileId, delete_files: bool) {
+        if delete_files && let Some(destination) = self.destination_of(id) {
+            delete_downloaded_files(&destination).await;
+        }
+        let mut removed: bool = false;
+        for game in &mut self.games {
+            let before: usize = game.files.len();
+            game.files.retain(|file| file.id != id);
+            removed |= game.files.len() != before;
+        }
+        if removed {
+            self.dirty = true;
+            self.emit(QueueEvent::FileRemoved(id));
+        }
+    }
+
+    /// Removes games marked for removal whose files are all gone.
+    fn finish_game_removals(&mut self) {
+        let removable: Vec<GameId> = self
+            .games
+            .iter()
+            .filter(|game| self.pending_game_removal.contains(&game.id) && game.files.is_empty())
+            .map(|game| game.id)
+            .collect();
+        for id in removable {
+            self.games.retain(|game| game.id != id);
+            self.pending_game_removal.remove(&id);
+            self.dirty = true;
+            self.emit(QueueEvent::GameRemoved(id));
+        }
+        // Forget ids of games that never existed.
+        let known: HashSet<GameId> = self.games.iter().map(|game| game.id).collect();
+        self.pending_game_removal.retain(|id| known.contains(id));
+    }
+
+    /// Sets the limit, saves it, and stops the running files over the new limit.
+    /// Raising the limit needs nothing here: the scheduler fills the free slots.
+    async fn set_max_concurrent(&mut self, requested: usize) {
+        let settings: Settings = Settings {
+            max_concurrent: requested,
+        }
+        .clamped();
+        if settings.max_concurrent != self.max_concurrent {
+            self.max_concurrent = settings.max_concurrent;
+            self.save_settings(settings).await;
+        }
+
+        let stopping: HashSet<FileId> = self
+            .running
+            .iter()
+            .filter(|(_, running)| running.stop.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for id in pick_to_stop(&self.games, &stopping, self.max_concurrent) {
+            self.stop_running(id, StopIntent::Requeue);
+        }
+    }
+
+    fn snapshot(&self) -> QueueSnapshot {
+        QueueSnapshot {
+            games: self.games.iter().map(game_view).collect(),
+            max_concurrent: self.max_concurrent,
+            resolver_waiting: self.resolver_waiting,
+        }
+    }
+
+    // ----- shutdown -----
+
+    /// Pauses everything. The loop ends once every task has stopped.
+    fn begin_shutdown(&mut self, reply: Option<oneshot::Sender<()>>) {
+        self.shutdown_replies.extend(reply);
+        if !self.shutting_down {
+            self.shutting_down = true;
+            self.pause(Target::All);
+        }
+    }
+
+    async fn finish_shutdown(&mut self) {
+        self.save().await;
+        for reply in self.shutdown_replies.drain(..) {
+            let _ = reply.send(());
+        }
+    }
+
+    // ----- stopping and finishing downloads -----
+
+    /// Cancels a running file's task and records why. Returns false if the
+    /// file has no task.
+    ///
+    /// A user's stop replaces a `Requeue` (pause wins over requeue); any other
+    /// intent already recorded is kept, so a second `Redownload` changes nothing.
+    fn stop_running(&mut self, id: FileId, intent: StopIntent) -> bool {
+        let Some(running) = self.running.get_mut(&id) else {
+            return false;
+        };
+        let replace: bool = match running.stop {
+            None => true,
+            Some(StopIntent::Requeue) => intent != StopIntent::Requeue,
+            Some(_) => false,
+        };
+        if replace {
+            running.stop = Some(intent);
+        }
+        running.cancel.cancel();
+        true
+    }
+
+    async fn handle_finished(&mut self, done: TaskFinished) {
+        let id: FileId = done.file;
+        let Some(running) = self.running.remove(&id) else {
+            tracing::warn!("a download task reported twice");
+            return;
+        };
+        let stop: Option<StopIntent> = running.stop;
+        let last: Progress = *running.progress.borrow();
+        self.copy_numbers(id, &last);
+
+        match done.result {
+            Ok(DownloadOutcome::Done { total, .. }) => {
+                // A pause that came too late loses: the file is done.
+                self.mark_done(id, total);
+                if matches!(
+                    stop,
+                    Some(StopIntent::Remove { .. } | StopIntent::Redownload)
+                ) {
+                    self.after_stop(id, stop).await;
+                }
+            }
+            Ok(DownloadOutcome::Cancelled { bytes_done }) => {
+                self.set_bytes_done(id, bytes_done);
+                self.after_stop(id, stop).await;
+            }
+            Err(error) => match stop {
+                Some(StopIntent::Remove { .. } | StopIntent::Redownload) => {
+                    self.after_stop(id, stop).await;
+                }
+                _ => self.mark_failed(id, &error),
+            },
+        }
+        self.finish_game_removals();
+    }
+
+    /// The new state of a file whose task stopped because of `stop`.
+    async fn after_stop(&mut self, id: FileId, stop: Option<StopIntent>) {
+        match stop {
+            Some(StopIntent::Remove { delete_files }) => self.remove_idle(id, delete_files).await,
+            Some(StopIntent::Redownload) => self.redownload_idle(id).await,
+            Some(StopIntent::Requeue) => {
+                self.change_status(id, &FileEvent::Requeued);
+            }
+            Some(StopIntent::Pause) => {
+                self.change_status(id, &FileEvent::Paused);
+            }
+            None => {
+                tracing::warn!("a download was cancelled without a reason; pausing the file");
+                self.change_status(id, &FileEvent::Paused);
+            }
+        }
+    }
+
+    fn mark_done(&mut self, id: FileId, total: u64) {
+        if let Some((_, file)) = self.find_file_mut(id) {
+            file.bytes_done = total;
+            file.bytes_total = Some(total);
+        }
+        self.change_status(id, &FileEvent::Finished);
+    }
+
+    fn mark_failed(&mut self, id: FileId, error: &DownloadError) {
+        let attempts: u32 = match error {
+            DownloadError::RetriesExhausted { attempts, .. } => *attempts,
+            _ => 1,
+        };
+        if let Some((_, file)) = self.find_file_mut(id) {
+            file.attempts = attempts;
+            file.last_error = Some(error.to_string());
+        }
+        let reason: FailReason = FailReason::from_error(error);
+        self.change_status(id, &FileEvent::Failed(reason));
+    }
+
+    // ----- resolver waiting -----
+
+    fn handle_worker_event(&mut self, event: WorkerEvent) {
+        let WorkerEvent::Waiting(file) = event;
+        let previous: Option<FileId> = std::mem::replace(&mut self.resolver_waiting, file);
+        if let Some(previous) = previous
+            && Some(previous) != file
+        {
+            self.change_status(previous, &FileEvent::ResolverDone);
+        }
+        if let Some(file) = file {
+            self.change_status(file, &FileEvent::ResolverWaiting);
+        }
+        self.emit(QueueEvent::ResolverWaiting(file));
+    }
+
+    // ----- progress -----
+
+    /// Copies each running file's progress into the state, updates statuses
+    /// from the engine's phase, and publishes one batch of what changed.
+    fn poll_progress(&mut self) {
+        let ids: Vec<FileId> = self.running.keys().copied().collect();
+        let mut batch: Vec<FileProgress> = Vec::new();
+        for id in ids {
+            let Some(running) = self.running.get_mut(&id) else {
+                continue;
+            };
+            let current: Progress = *running.progress.borrow();
+            if current == running.last_seen {
+                continue;
+            }
+            running.last_seen = current;
+
+            self.copy_numbers(id, &current);
+            self.change_status(id, &FileEvent::PhaseChanged(current.phase));
+            batch.push(FileProgress {
+                id,
+                bytes_done: current.bytes_done,
+                bytes_total: current.bytes_total,
+                bytes_per_second: current.bytes_per_second,
+                seconds_left: current.seconds_left,
+            });
+        }
+        if !batch.is_empty() {
+            self.emit(QueueEvent::Progress(batch));
+        }
+    }
+
+    /// Copies byte counts from a progress report into the file.
+    fn copy_numbers(&mut self, id: FileId, progress: &Progress) {
+        let Some((_, file)) = self.find_file_mut(id) else {
+            return;
+        };
+        let total: Option<u64> = progress.bytes_total.or(file.bytes_total);
+        if file.bytes_done != progress.bytes_done || file.bytes_total != total {
+            file.bytes_done = progress.bytes_done;
+            file.bytes_total = total;
+            self.dirty = true;
+        }
+    }
+
+    fn set_bytes_done(&mut self, id: FileId, bytes_done: u64) {
+        if let Some((_, file)) = self.find_file_mut(id) {
+            file.bytes_done = bytes_done;
+        }
+    }
+
+    // ----- scheduling -----
+
+    /// Starts queued files while there are free slots (and no click is awaited).
+    fn schedule(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        let picked: Vec<FileId> = pick_next(
+            &self.games,
+            self.running.len(),
+            self.max_concurrent,
+            self.resolver_waiting.is_some(),
+        );
+        for id in picked {
+            self.start_file(id);
+        }
+    }
+
+    /// Gives a queued file its slot (status `Resolving`, C1) and spawns its task.
+    fn start_file(&mut self, id: FileId) {
+        let Some(destination) = self.destination_of(id) else {
+            return;
+        };
+        let Some((_, file)) = self.find_file(id) else {
+            return;
+        };
+        let link = file.link.clone();
+        let initial = Progress {
+            bytes_done: file.bytes_done,
+            bytes_total: file.bytes_total,
+            ..Progress::default()
+        };
+        if !self.change_status(id, &FileEvent::Scheduled) {
+            return;
+        }
+
+        let cancel = CancellationToken::new();
+        let (progress_sender, progress) = watch::channel(initial);
+        let handle: ResolverHandle = self.resolver.handle(id, cancel.clone());
+        self.running.insert(
+            id,
+            Running {
+                cancel: cancel.clone(),
+                progress,
+                last_seen: initial,
+                stop: None,
+            },
+        );
+
+        let fetcher: F = self.fetcher.clone();
+        let policy: RetryPolicy = self.retry.clone();
+        let finished: mpsc::UnboundedSender<TaskFinished> = self.finished_sender.clone();
+        tokio::spawn(async move {
+            let result = run_download(
+                handle,
+                fetcher,
+                link,
+                destination,
+                policy,
+                cancel,
+                progress_sender,
+            )
+            .await;
+            // The manager only stops after every task has reported.
+            let _ = finished.send(TaskFinished { file: id, result });
+        });
+    }
+
+    // ----- saving -----
+
+    async fn save_if_dirty(&mut self) {
+        if self.dirty {
+            self.save().await;
+        }
+    }
+
+    /// Writes `state.json`. The state is serialized here, and the blocking
+    /// task owns its bytes. The state counts as saved only if the write worked.
+    async fn save(&mut self) {
+        let bytes: Vec<u8> = match encode_state(&self.games) {
+            Ok(bytes) => bytes,
+            Err(error) => {
+                tracing::error!(%error, "could not encode the queue state");
+                return;
+            }
+        };
+        let dir: PathBuf = self.state_dir.clone();
+        let written = tokio::task::spawn_blocking(move || -> std::io::Result<()> {
+            std::fs::create_dir_all(&dir)?;
+            write_atomic(&dir.join(STATE_FILE), &bytes)
+        })
+        .await;
+        match written {
+            Ok(Ok(())) => {
+                self.dirty = false;
+                if let Some(counter) = &self.save_counter {
+                    counter.fetch_add(1, Ordering::SeqCst);
+                }
+            }
+            Ok(Err(error)) => tracing::error!(%error, "could not save the queue state"),
+            Err(error) => tracing::error!(%error, "the save task failed"),
+        }
+    }
+
+    async fn save_settings(&self, settings: Settings) {
+        let dir: PathBuf = self.state_dir.clone();
+        let saved = tokio::task::spawn_blocking(move || save_settings(&dir, &settings)).await;
+        match saved {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => tracing::error!(%error, "could not save the settings"),
+            Err(error) => tracing::error!(%error, "the settings save task failed"),
+        }
+    }
+
+    // ----- lookups and small helpers -----
+
+    fn emit(&self, event: QueueEvent) {
+        // `Err` only means nobody is listening.
+        let _ = self.events.send(event);
+    }
+
+    /// The ids of the files a command applies to, in queue order.
+    fn file_ids(&self, target: Target) -> Vec<FileId> {
+        let all_files = self.games.iter().flat_map(|game| game.files.iter());
+        match target {
+            Target::File(id) => all_files
+                .filter(|file| file.id == id)
+                .map(|file| file.id)
+                .collect(),
+            Target::Game(game_id) => self
+                .games
+                .iter()
+                .filter(|game| game.id == game_id)
+                .flat_map(|game| game.files.iter())
+                .map(|file| file.id)
+                .collect(),
+            Target::All => all_files.map(|file| file.id).collect(),
+        }
+    }
+
+    fn find_file(&self, id: FileId) -> Option<(&Game, &File)> {
+        self.games.iter().find_map(|game| {
+            game.files
+                .iter()
+                .find(|file| file.id == id)
+                .map(|file| (game, file))
+        })
+    }
+
+    fn find_file_mut(&mut self, id: FileId) -> Option<(GameId, &mut File)> {
+        for game in &mut self.games {
+            let game_id: GameId = game.id;
+            if let Some(file) = game.files.iter_mut().find(|file| file.id == id) {
+                return Some((game_id, file));
+            }
+        }
+        None
+    }
+
+    /// Where a file goes, with the total we already know.
+    fn destination_of(&self, id: FileId) -> Option<Destination> {
+        let (game, file) = self.find_file(id)?;
+        Some(Destination {
+            folder: game.folder.clone(),
+            filename: file.link.filename().to_string(),
+            known_total: file.bytes_total,
+        })
+    }
+
+    /// True (and a warning) if the file's saved link could not be read: such a
+    /// file must never be started, retried or downloaded again.
+    fn refuse_unreadable(&self, id: FileId, action: &str) -> bool {
+        let unreadable: bool = self
+            .find_file(id)
+            .is_some_and(|(_, file)| is_unreadable_link(&file.link));
+        if unreadable {
+            tracing::warn!(action, "ignored: the file's saved link could not be read");
+        }
+        unreadable
+    }
+
+    /// Applies a state-machine event. Returns true if the status changed.
+    fn change_status(&mut self, id: FileId, event: &FileEvent) -> bool {
+        let Some((_, file)) = self.find_file_mut(id) else {
+            return false;
+        };
+        let Some(next) = apply(&file.status, event) else {
+            tracing::debug!(?event, status = ?file.status, "event ignored");
+            return false;
+        };
+        if next == file.status {
+            return false;
+        }
+        file.status = next;
+        self.file_updated(id);
+        true
+    }
+
+    /// A file changed: mark the state dirty and tell the listeners.
+    fn file_updated(&mut self, id: FileId) {
+        self.dirty = true;
+        if let Some((game, file)) = self.find_file(id) {
+            self.emit(QueueEvent::FileChanged(file_view(game.id, file)));
+        }
+    }
+}
+
+/// The body of a download task: adopt an existing final file, then download.
+async fn run_download<F: HttpFetcher>(
+    mut handle: ResolverHandle,
+    fetcher: F,
+    link: crate::links::ParsedLink,
+    destination: Destination,
+    policy: RetryPolicy,
+    cancel: CancellationToken,
+    progress: watch::Sender<Progress>,
+) -> Result<DownloadOutcome, DownloadError> {
+    adopt_final_file(&destination).await?;
+    download_file(
+        &mut handle,
+        &fetcher,
+        &link,
+        &destination,
+        &policy,
+        &cancel,
+        &progress,
+    )
+    .await
+}
+
+/// C8: if the final file exists and its `.part` does not, rename it to
+/// `.part`. The engine then asks the server for the bytes after it: a `416`
+/// whose total matches verifies it, a shorter file resumes, a longer one is a
+/// size mismatch. If both exist, the final file is left alone and the engine
+/// reports `DestinationExists`.
+async fn adopt_final_file(destination: &Destination) -> Result<(), DownloadError> {
+    let final_path: PathBuf = destination.final_path();
+    let part_path: PathBuf = destination.part_path();
+    if tokio::fs::try_exists(&final_path).await? && !tokio::fs::try_exists(&part_path).await? {
+        tokio::fs::rename(&final_path, &part_path).await?;
+    }
+    Ok(())
+}
+
+/// Deletes the `.part` and finished files. A missing file is not an error.
+async fn delete_downloaded_files(destination: &Destination) {
+    for path in [destination.part_path(), destination.final_path()] {
+        match tokio::fs::remove_file(&path).await {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => {
+                tracing::warn!(path = %path.display(), %error, "could not delete a file");
+            }
+        }
+    }
+}
+
+fn unix_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default()
+}
+
+fn file_view(game_id: GameId, file: &File) -> FileView {
+    FileView {
+        id: file.id,
+        game_id,
+        filename: file.link.filename().to_string(),
+        status: file.status,
+        bytes_done: file.bytes_done,
+        bytes_total: file.bytes_total,
+        attempts: file.attempts,
+        last_error: file.last_error.clone(),
+    }
+}
+
+fn game_view(game: &Game) -> GameView {
+    let bytes_done: u64 = game.files.iter().map(|file| file.bytes_done).sum();
+    let totals: Option<Vec<u64>> = game.files.iter().map(|file| file.bytes_total).collect();
+    GameView {
+        id: game.id,
+        name: game.name.clone(),
+        folder: game.folder.clone(),
+        created_at: game.created_at,
+        status: game_status(&game.files),
+        bytes_done,
+        bytes_total: totals.map(|totals| totals.iter().sum()),
+        files: game
+            .files
+            .iter()
+            .map(|file| file_view(game.id, file))
+            .collect(),
+    }
+}
