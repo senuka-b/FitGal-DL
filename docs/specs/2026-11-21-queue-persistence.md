@@ -231,7 +231,9 @@ The fetcher is shared by clone (`F: HttpFetcher + Clone + Send + Sync + 'static`
 | `Err(e)` | none | `Failed(FailReason::from_error(&e))`, `last_error = e.to_string()`, `attempts` from `RetriesExhausted` or 1 |
 | `Ok(Cancelled)` | none | `Paused` (should not happen; logged) |
 
-Remove and redownload on an idle file do the deletion straight away, without a task. File deletion ignores "not found". Deleting is done with `tokio::fs` inside the manager; it is quick and runs only on user actions. The game's folder is never deleted (it may hold the user's own files); a game with no files left is removed only by a game-level remove.
+Remove and redownload on an idle file need no download task to stop first. File deletion ignores "not found". **Deleting never runs inside the manager loop:** unlinking a multi-GB file can take a noticeable time, and while the loop waits, no pause, progress or save is handled (FR-19). The manager updates its state first and hands the deletion to a spawned task. A redownloaded file does not become schedulable until its delete task reports back, so a restart can never race its own delete. The game's folder is never deleted (it may hold the user's own files); a game with no files left is removed only by a game-level remove.
+
+Other rules from the concurrency review: a `Start` on a running file whose stop intent is `Pause` turns the intent into `Requeue` (the last request wins). While shutting down, every command except `Snapshot` and `Shutdown` answers `Stopped`. A failed final save makes `shutdown()` return `QueueError::SaveFailed`. A resolve cancelled in the worker returns `ResolveError::Cancelled`, not `WorkerGone`.
 
 ## Commands and events
 
