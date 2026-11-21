@@ -1,0 +1,11 @@
+//! `fitgal-core` is the engine of FitGal-DL, kept free of any GUI code.
+//!
+//! It turns pasted `fuckingfast.co` links into validated [`links::ParsedLink`]s
+//! and, later, into downloads. The Tauri app is a thin shell over this crate,
+//! so everything here can be tested and run from the command line.
+
+pub mod error;
+pub mod links;
+pub mod resolve;
+
+pub use error::{LinkError, ResolveError};

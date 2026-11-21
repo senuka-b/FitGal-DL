@@ -1,0 +1,25 @@
+[package]
+name = "fitgal-core"
+version = "0.1.0"
+edition = "2024"
+description = "FitGal-DL's engine: link parsing, resolving and downloading, with no GUI dependency."
+publish = false
+
+[dependencies]
+chromiumoxide = { version = "0.9", default-features = false }
+directories = "6"
+futures = "0.3"
+percent-encoding = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt", "time"] }
+tracing = "0.1"
+url = "2"
+
+# Used only by examples/resolve_probe.rs for now. reqwest moves to
+# [dependencies] when the downloader is built. rustls is reqwest 0.13's default TLS.
+[dev-dependencies]
+reqwest = { version = "0.13", features = ["cookies"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
