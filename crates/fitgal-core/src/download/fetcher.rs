@@ -24,7 +24,9 @@ use crate::resolve::BrowserCookie;
 /// timeout: a large file legitimately takes hours.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
 
-/// An [`HttpFetcher`] backed by `reqwest`.
+/// An [`HttpFetcher`] backed by `reqwest`. Cloning is cheap: the clones share
+/// one connection pool, so the queue gives each download its own clone.
+#[derive(Clone)]
 pub struct ReqwestFetcher {
     client: reqwest::Client,
 }

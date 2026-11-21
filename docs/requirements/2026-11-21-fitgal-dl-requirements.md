@@ -101,6 +101,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
           Downloading --network error--> Retrying(backoff) → Resolving
 ```
 
+- The engine reports a `Phase` (`Resolving`, `Downloading`, `Verifying`, `Retrying { attempt }`); the queue turns it into the active states above. `WaitingForUser` is the one active state that does not come from the engine: the resolver signals it while it waits for a click.
 - `WaitingForUser` means Cloudflare needs a click. It is **not** a failure and does not time out into `Failed`.
 - Failure reasons are typed: `FileRemoved`, `HttpStatus(code)`, `SizeMismatch`, `Incomplete` (the file ended short of its total), `Network`, `UnexpectedBody` (an HTML page instead of the file), `Io`, `ResolverUnavailable` (no browser found), and `RetriesExhausted`.
 
@@ -162,10 +163,12 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
   - Per-file actions: start, pause, retry, redownload, remove, open folder, copy error.
   - Per-game actions: the same, applied to all of its files.
   - Global actions: pause all and resume all.
-- **FR-22.** State is stored in one JSON file in the OS app-data folder (`directories` crate). Settings are stored in a separate JSON file there **(builder call)**.
+  - **New games start with every file `Paused`** until a start is sent, so adding never starts a surprise download **(builder call)**.
+- **FR-22.** State is stored in one JSON file (`state.json`) in the OS app-data folder (`directories` crate: `data_local_dir()/FitGal-DL/`). Settings are stored in a separate JSON file there (`settings.json`) **(builder call)**.
+  - Active states are never written: a file that is downloading is saved as `paused`, so the restart rule (FR-23) holds even if the app dies right after a save.
   - Writes are atomic: write a temp file, fsync it, then rename it over the old one.
   - Writes are debounced to at most once per second, and flushed on exit.
-- **FR-23.** On startup, any file that was in an active state becomes `Paused`. Nothing starts downloading without the user asking.
+- **FR-23.** On startup, any file that was in an active state, or `Queued`, becomes `Paused`. Nothing starts downloading without the user asking.
 - **FR-24.** Only one instance of the app may run (Tauri single-instance plugin). A second launch focuses the first.
 
 ### 5.5 Settings (Phase 1)
