@@ -314,7 +314,7 @@ Saving runs on the manager task with `tokio::task::spawn_blocking` for the file 
 2. Unparseable JSON: rename it to `state.json.corrupt-<unix seconds>`, log an error, start empty. The user's files on disk are untouched.
 3. `schema_version` greater than ours: refuse to start (`StoreError::NewerSchema`), so an older build never overwrites a newer file.
 4. A stored link that no longer parses: the file is kept as `Failed(Io)` with `last_error` saying so (builder call; it should not happen because links were valid when saved).
-5. FR-23: every active status becomes `Paused`.
+5. FR-23: every active status, and `Queued`, becomes `Paused`. `Queued` is included because the scheduler would otherwise start it on its own after a restart. `Queued` is still written as `queued`, so the file says what the user asked for; only loading changes it.
 6. C8 crash recovery: for a non-`Done` file whose final file exists with size equal to its `bytes_total`, and no `.part`, mark it `Done`. If a `.part` exists, set `bytes_done` to its length (the `.part` is the truth for resume).
 
 ## The CLI example (`examples/queue.rs`)
