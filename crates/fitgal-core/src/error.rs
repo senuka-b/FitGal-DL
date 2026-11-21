@@ -86,6 +86,30 @@ pub enum ResolveError {
     WorkerGone,
 }
 
+/// Why the queue's files could not be read or written.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    /// A file-system error (reading, writing, renaming).
+    #[error("file system error: {0}")]
+    Io(#[from] std::io::Error),
+
+    /// The JSON could not be written (a path that is not valid text, for example).
+    #[error("could not encode or decode JSON: {0}")]
+    Json(#[from] serde_json::Error),
+
+    /// The file was written by a newer version of the app. It is left alone,
+    /// so an older build never overwrites it.
+    #[error("the saved data uses format version {found}, which this version cannot read")]
+    NewerSchema {
+        /// The `schema_version` found in the file.
+        found: u32,
+    },
+
+    /// The OS did not report an app-data folder.
+    #[error("could not find the app-data folder")]
+    NoAppDataDir,
+}
+
 /// Why a download did not produce a finished file.
 ///
 /// The variants follow the failure reasons in the requirements (§4).

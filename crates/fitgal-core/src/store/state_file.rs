@@ -1,0 +1,560 @@
+//! The state file (`state.json`): every game and file, as pretty JSON.
+//!
+//! The JSON shape is described by the `Stored*` structs below, kept apart from
+//! the in-memory types in `queue/`, so the file format can stay stable while
+//! the program's types change.
+//!
+//! Rules applied when saving and loading:
+//!
+//! - Active statuses are never written; they are saved as `paused`.
+//! - Only the page link is written, never a direct URL or a cookie.
+//! - Loading refuses a newer `schema_version`, moves an unreadable file aside,
+//!   and repairs each file from what is on disk (see [`recover_from_disk`]).
+
+use std::io::ErrorKind;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use super::{SCHEMA_VERSION, read_schema_version, refuse_newer};
+use crate::download::Destination;
+use crate::error::StoreError;
+use crate::links::{ParsedLink, parse_link};
+use crate::queue::state::status_after_restart;
+use crate::queue::{FailReason, File, FileId, FileStatus, Game, GameId};
+
+/// The state file's name inside the app-data folder.
+pub const STATE_FILE: &str = "state.json";
+
+/// Stands in for a saved link that no longer parses, so the file can still be
+/// listed (as failed) and removed. It is never downloaded: the file is `Failed`.
+const UNREADABLE_LINK: &str = "https://fuckingfast.co/unreadable#unreadable-link";
+
+/// The whole file.
+#[derive(Serialize, Deserialize)]
+struct StoredState {
+    schema_version: u32,
+    games: Vec<StoredGame>,
+}
+
+/// One game. Unknown fields (for example a later `install_dir`) are ignored on load.
+#[derive(Serialize, Deserialize)]
+struct StoredGame {
+    id: GameId,
+    name: String,
+    folder: PathBuf,
+    created_at: u64,
+    files: Vec<StoredFile>,
+}
+
+/// One file. `link` is the page link as text; the status is flattened in, so
+/// the JSON reads `"status": "paused"` next to the other fields.
+#[derive(Serialize, Deserialize)]
+struct StoredFile {
+    id: FileId,
+    link: String,
+    #[serde(flatten)]
+    status: StoredStatus,
+    bytes_done: u64,
+    bytes_total: Option<u64>,
+    attempts: u32,
+    last_error: Option<String>,
+}
+
+/// The saved status: a lowercase `status` tag, plus `reason` for `failed`.
+///
+/// The active variants exist only so that an older file that contains them
+/// still loads; saving never produces them (see [`StoredStatus::for_saving`]).
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "status", rename_all = "snake_case")]
+enum StoredStatus {
+    Queued,
+    Resolving,
+    WaitingForUser,
+    Downloading,
+    Verifying,
+    Retrying { attempt: u32 },
+    Paused,
+    Failed { reason: FailReason },
+    Done,
+}
+
+impl StoredStatus {
+    /// The status to write: active statuses become `Paused`.
+    fn for_saving(status: &FileStatus) -> StoredStatus {
+        match status_after_restart(status) {
+            FileStatus::Queued => StoredStatus::Queued,
+            FileStatus::Failed(reason) => StoredStatus::Failed { reason },
+            FileStatus::Done => StoredStatus::Done,
+            // `status_after_restart` leaves only `Paused` among the rest.
+            _ => StoredStatus::Paused,
+        }
+    }
+
+    /// The in-memory status, exactly as stored (before the restart rule).
+    fn into_status(self) -> FileStatus {
+        match self {
+            StoredStatus::Queued => FileStatus::Queued,
+            StoredStatus::Resolving => FileStatus::Resolving,
+            StoredStatus::WaitingForUser => FileStatus::WaitingForUser,
+            StoredStatus::Downloading => FileStatus::Downloading,
+            StoredStatus::Verifying => FileStatus::Verifying,
+            StoredStatus::Retrying { attempt } => FileStatus::Retrying { attempt },
+            StoredStatus::Paused => FileStatus::Paused,
+            StoredStatus::Failed { reason } => FileStatus::Failed(reason),
+            StoredStatus::Done => FileStatus::Done,
+        }
+    }
+}
+
+/// The JSON text for `games`. Active files are written as `paused`.
+pub fn encode_state(games: &[Game]) -> Result<Vec<u8>, StoreError> {
+    let stored = StoredState {
+        schema_version: SCHEMA_VERSION,
+        games: games.iter().map(store_game).collect(),
+    };
+    Ok(serde_json::to_vec_pretty(&stored)?)
+}
+
+fn store_game(game: &Game) -> StoredGame {
+    StoredGame {
+        id: game.id,
+        name: game.name.clone(),
+        folder: game.folder.clone(),
+        created_at: game.created_at,
+        files: game.files.iter().map(store_file).collect(),
+    }
+}
+
+fn store_file(file: &File) -> StoredFile {
+    StoredFile {
+        id: file.id,
+        link: file.link.url().to_string(),
+        status: StoredStatus::for_saving(&file.status),
+        bytes_done: file.bytes_done,
+        bytes_total: file.bytes_total,
+        attempts: file.attempts,
+        last_error: file.last_error.clone(),
+    }
+}
+
+/// Reads `<dir>/state.json` and repairs it for a fresh start.
+///
+/// - No file: an empty queue.
+/// - Not valid state JSON: the file is renamed to `state.json.corrupt-<unix seconds>`,
+///   an error is logged and the queue starts empty. The user's downloaded files are untouched.
+/// - A `schema_version` newer than ours: [`StoreError::NewerSchema`], and the file is left as it is.
+/// - Each file is repaired as described on [`restore_file`].
+pub fn load_state(dir: &Path) -> Result<Vec<Game>, StoreError> {
+    let path: PathBuf = dir.join(STATE_FILE);
+    let bytes: Vec<u8> = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.into()),
+    };
+
+    let Some(version) = read_schema_version(&bytes) else {
+        return start_empty_after_corruption(&path);
+    };
+    refuse_newer(version)?;
+    let stored: StoredState = match serde_json::from_slice(&bytes) {
+        Ok(stored) => stored,
+        Err(error) => {
+            tracing::error!(%error, "the state file does not have the expected shape");
+            return start_empty_after_corruption(&path);
+        }
+    };
+    Ok(stored.games.into_iter().map(restore_game).collect())
+}
+
+/// Moves the unreadable state file out of the way and returns an empty queue.
+fn start_empty_after_corruption(path: &Path) -> Result<Vec<Game>, StoreError> {
+    let seconds: u64 = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or_default();
+    let mut aside_name = path.as_os_str().to_owned();
+    aside_name.push(format!(".corrupt-{seconds}"));
+    let aside: PathBuf = PathBuf::from(aside_name);
+
+    std::fs::rename(path, &aside)?;
+    tracing::error!(
+        moved_to = %aside.display(),
+        "the state file could not be read; it was moved aside and the queue starts empty"
+    );
+    Ok(Vec::new())
+}
+
+fn restore_game(stored: StoredGame) -> Game {
+    let files: Vec<File> = stored
+        .files
+        .into_iter()
+        .filter_map(|file| restore_file(file, &stored.folder))
+        .collect();
+    Game {
+        id: stored.id,
+        name: stored.name,
+        folder: stored.folder,
+        created_at: stored.created_at,
+        files,
+    }
+}
+
+/// Turns a stored file into a live one:
+///
+/// - a link that no longer parses gives a `Failed(Io)` file saying so
+///   (this should not happen: links were valid when saved);
+/// - an active status becomes `Paused` (FR-23);
+/// - the disk is consulted by [`recover_from_disk`].
+///
+/// Returns `None` only if even the placeholder link cannot be built, which
+/// would be a bug; the file is then dropped with an error log.
+fn restore_file(stored: StoredFile, folder: &Path) -> Option<File> {
+    let (link, link_error): (ParsedLink, Option<String>) = match parse_link(&stored.link) {
+        Ok(link) => (link, None),
+        Err(error) => match parse_link(UNREADABLE_LINK) {
+            Ok(placeholder) => (placeholder, Some(error.to_string())),
+            Err(placeholder_error) => {
+                tracing::error!(%placeholder_error, "dropping a file with an unreadable link");
+                return None;
+            }
+        },
+    };
+    let mut file = File {
+        id: stored.id,
+        link,
+        status: status_after_restart(&stored.status.into_status()),
+        bytes_done: stored.bytes_done,
+        bytes_total: stored.bytes_total,
+        attempts: stored.attempts,
+        last_error: stored.last_error,
+    };
+    match link_error {
+        Some(error) => {
+            file.status = FileStatus::Failed(FailReason::Io);
+            file.last_error = Some(format!("the saved link could not be read: {error}"));
+        }
+        None => recover_from_disk(&mut file, folder),
+    }
+    Some(file)
+}
+
+/// Crash recovery for a file that is not `Done` (requirements C8):
+///
+/// - If a `.part` file exists, it is the truth for resuming: `bytes_done` is its length.
+/// - Otherwise, if the final file exists and its size equals `bytes_total`, the
+///   download finished but the app died before saving: the file is `Done`.
+fn recover_from_disk(file: &mut File, folder: &Path) {
+    if file.status == FileStatus::Done {
+        return;
+    }
+    let destination = Destination {
+        folder: folder.to_path_buf(),
+        filename: file.link.filename().to_string(),
+        known_total: None,
+    };
+    if let Some(part_length) = file_length(&destination.part_path()) {
+        file.bytes_done = part_length;
+        return;
+    }
+    let final_length: Option<u64> = file_length(&destination.final_path());
+    if let Some(total) = file.bytes_total
+        && final_length == Some(total)
+    {
+        file.status = FileStatus::Done;
+        file.bytes_done = total;
+        file.last_error = None;
+    }
+}
+
+/// The size of a file, or `None` if it cannot be read (usually: it is not there).
+fn file_length(path: &Path) -> Option<u64> {
+    std::fs::metadata(path).ok().map(|metadata| metadata.len())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::queue::test_support::{file, game};
+    use tempfile::TempDir;
+
+    fn link(name: &str) -> ParsedLink {
+        parse_link(&format!("https://fuckingfast.co/id{name}#{name}.rar")).unwrap()
+    }
+
+    /// One game in `folder` holding one file with the given status and sizes.
+    fn game_with_file(
+        folder: &Path,
+        status: FileStatus,
+        bytes_done: u64,
+        bytes_total: Option<u64>,
+    ) -> Game {
+        let mut stored_file = file(status);
+        stored_file.link = link("a");
+        stored_file.bytes_done = bytes_done;
+        stored_file.bytes_total = bytes_total;
+        let mut stored_game = game(vec![stored_file]);
+        stored_game.folder = folder.to_path_buf();
+        stored_game
+    }
+
+    fn write_state(dir: &Path, games: &[Game]) {
+        std::fs::write(dir.join(STATE_FILE), encode_state(games).unwrap()).unwrap();
+    }
+
+    fn only_file(games: &[Game]) -> &File {
+        &games[0].files[0]
+    }
+
+    #[test]
+    fn state_round_trips() {
+        let dir = TempDir::new().unwrap();
+        let mut first = game_with_file(
+            &dir.path().join("one"),
+            FileStatus::Failed(FailReason::HttpStatus(503)),
+            10,
+            Some(100),
+        );
+        first.files[0].attempts = 5;
+        first.files[0].last_error = Some("gave up".to_string());
+        let mut second = game_with_file(&dir.path().join("two"), FileStatus::Queued, 0, None);
+        second.files.push({
+            let mut done = file(FileStatus::Paused);
+            done.link = link("b");
+            done.bytes_done = 7;
+            done
+        });
+        second.created_at = 1_795_000_000;
+        let games = vec![first, second];
+        write_state(dir.path(), &games);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded, games);
+    }
+
+    #[test]
+    fn active_status_is_saved_as_paused() {
+        let dir = TempDir::new().unwrap();
+        let active = [
+            FileStatus::Resolving,
+            FileStatus::WaitingForUser,
+            FileStatus::Downloading,
+            FileStatus::Verifying,
+            FileStatus::Retrying { attempt: 3 },
+        ];
+        for status in active {
+            let games = vec![game_with_file(dir.path(), status, 0, None)];
+            let text = String::from_utf8(encode_state(&games).unwrap()).unwrap();
+
+            assert!(text.contains(r#""status": "paused""#), "{status:?}: {text}");
+        }
+    }
+
+    #[test]
+    fn older_files_with_active_statuses_load_as_paused() {
+        let dir = TempDir::new().unwrap();
+        let json = format!(
+            r#"{{ "schema_version": 1, "games": [{{
+                "id": "{}", "name": "G", "folder": "{}", "created_at": 1,
+                "files": [{{ "id": "{}", "link": "https://fuckingfast.co/abc#a.rar",
+                    "status": "downloading", "bytes_done": 0, "bytes_total": null,
+                    "attempts": 0, "last_error": null }}] }}] }}"#,
+            uuid::Uuid::new_v4(),
+            dir.path().display(),
+            uuid::Uuid::new_v4(),
+        );
+        std::fs::write(dir.path().join(STATE_FILE), json).unwrap();
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::Paused);
+    }
+
+    #[test]
+    fn unknown_fields_are_ignored() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(dir.path(), FileStatus::Paused, 0, None)];
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&encode_state(&games).unwrap()).unwrap();
+        value["future_top_level"] = serde_json::json!(true);
+        value["games"][0]["install_dir"] = serde_json::json!("/somewhere");
+        value["games"][0]["files"][0]["executable"] = serde_json::json!("run.exe");
+        std::fs::write(dir.path().join(STATE_FILE), value.to_string()).unwrap();
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded, games);
+    }
+
+    #[test]
+    fn newer_schema_is_refused_and_file_kept() {
+        let dir = TempDir::new().unwrap();
+        let text = r#"{ "schema_version": 99, "games": "a shape this build cannot read" }"#;
+        std::fs::write(dir.path().join(STATE_FILE), text).unwrap();
+
+        let result = load_state(dir.path());
+
+        assert!(matches!(result, Err(StoreError::NewerSchema { found: 99 })));
+        let after = std::fs::read_to_string(dir.path().join(STATE_FILE)).unwrap();
+        assert_eq!(after, text);
+    }
+
+    #[test]
+    fn corrupt_state_is_moved_aside_and_queue_starts_empty() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join(STATE_FILE), b"{ this is not json").unwrap();
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert!(loaded.is_empty());
+        assert!(!dir.path().join(STATE_FILE).exists());
+        let aside: Vec<String> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|name| name.starts_with("state.json.corrupt-"))
+            .collect();
+        assert_eq!(aside.len(), 1, "{aside:?}");
+    }
+
+    #[test]
+    fn missing_state_gives_empty_queue() {
+        let dir = TempDir::new().unwrap();
+
+        assert!(load_state(dir.path()).unwrap().is_empty());
+    }
+
+    #[test]
+    fn final_file_with_matching_size_and_no_part_loads_as_done() {
+        // The app died after renaming `.part` to the final name, before saving.
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.rar"), [0u8; 100]).unwrap();
+        write_state(
+            dir.path(),
+            &[game_with_file(
+                dir.path(),
+                FileStatus::Downloading,
+                60,
+                Some(100),
+            )],
+        );
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::Done);
+        assert_eq!(only_file(&loaded).bytes_done, 100);
+    }
+
+    #[test]
+    fn final_file_with_another_size_stays_paused() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.rar"), [0u8; 40]).unwrap();
+        write_state(
+            dir.path(),
+            &[game_with_file(
+                dir.path(),
+                FileStatus::Downloading,
+                40,
+                Some(100),
+            )],
+        );
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::Paused);
+    }
+
+    #[test]
+    fn part_length_becomes_bytes_done_on_load() {
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.rar.part"), [0u8; 70]).unwrap();
+        write_state(
+            dir.path(),
+            &[game_with_file(
+                dir.path(),
+                FileStatus::Downloading,
+                10,
+                Some(100),
+            )],
+        );
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::Paused);
+        assert_eq!(only_file(&loaded).bytes_done, 70);
+    }
+
+    #[test]
+    fn unparseable_link_loads_as_failed() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(dir.path(), FileStatus::Paused, 0, None)];
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&encode_state(&games).unwrap()).unwrap();
+        value["games"][0]["files"][0]["link"] = serde_json::json!("not a link");
+        std::fs::write(dir.path().join(STATE_FILE), value.to_string()).unwrap();
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        let loaded_file = only_file(&loaded);
+        assert_eq!(loaded_file.status, FileStatus::Failed(FailReason::Io));
+        assert!(
+            loaded_file
+                .last_error
+                .as_deref()
+                .unwrap()
+                .contains("saved link")
+        );
+        assert_eq!(loaded_file.id, games[0].files[0].id);
+    }
+
+    #[test]
+    fn stored_json_has_no_direct_url_fields() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(
+            dir.path(),
+            FileStatus::Downloading,
+            5,
+            Some(9),
+        )];
+        let value: serde_json::Value =
+            serde_json::from_slice(&encode_state(&games).unwrap()).unwrap();
+
+        let mut urls: Vec<String> = Vec::new();
+        let mut keys: Vec<String> = Vec::new();
+        collect_urls_and_keys(&value, &mut urls, &mut keys);
+
+        let page_link: String = games[0].files[0].link.url().to_string();
+        assert_eq!(urls, vec![page_link]);
+        assert!(
+            keys.iter()
+                .all(|key| !key.contains("url") && !key.contains("cookie")),
+            "{keys:?}"
+        );
+    }
+
+    /// Gathers every string that starts with `http`, and every object key.
+    fn collect_urls_and_keys(
+        value: &serde_json::Value,
+        urls: &mut Vec<String>,
+        keys: &mut Vec<String>,
+    ) {
+        match value {
+            serde_json::Value::String(text) if text.starts_with("http") => {
+                urls.push(text.clone());
+            }
+            serde_json::Value::Array(items) => {
+                for item in items {
+                    collect_urls_and_keys(item, urls, keys);
+                }
+            }
+            serde_json::Value::Object(map) => {
+                for (key, item) in map {
+                    keys.push(key.clone());
+                    collect_urls_and_keys(item, urls, keys);
+                }
+            }
+            _ => {}
+        }
+    }
+}

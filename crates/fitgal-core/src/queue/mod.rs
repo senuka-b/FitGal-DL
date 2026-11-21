@@ -54,7 +54,7 @@ impl Default for FileId {
 }
 
 /// One game: a folder and the files that go into it.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
     /// Stable id, saved to disk.
     pub id: GameId,
@@ -71,7 +71,7 @@ pub struct Game {
 /// One file of a game and everything the queue knows about it.
 ///
 /// The file's name and link id come from `link`, so they are not stored twice.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct File {
     /// Stable id, saved to disk.
     pub id: FileId,
