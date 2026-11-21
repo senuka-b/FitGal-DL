@@ -52,6 +52,10 @@ pub enum ResolveError {
     #[error("file system error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// chromiumoxide rejected the browser launch settings (the value is its message).
+    #[error("invalid browser launch settings: {0}")]
+    BadConfig(String),
+
     /// The browser connection failed or a DevTools command returned an error.
     #[error("browser error: {0}")]
     Cdp(#[from] chromiumoxide::error::CdpError),
@@ -70,7 +74,8 @@ pub enum ResolveError {
         body: String,
     },
 
-    /// The `Hx-Redirect` header was present but not a valid URL.
-    #[error("the host returned an invalid download URL: {0}")]
-    BadRedirect(String),
+    /// The `Hx-Redirect` header was present but not a valid URL. The value is
+    /// left out on purpose: it would contain the secret download path.
+    #[error("the host returned an invalid download URL")]
+    BadRedirect,
 }

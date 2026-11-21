@@ -29,7 +29,10 @@ pub trait LinkResolver {
 }
 
 /// Everything the downloader needs to fetch the file (requirements §15 C3).
-#[derive(Debug, Clone)]
+///
+/// `Debug` is written by hand below, so printing a `Resolved` never shows the
+/// secret part of the URL or any cookie value.
+#[derive(Clone)]
 pub struct Resolved {
     /// The direct file URL from the `Hx-Redirect` header. Short-lived; never saved to disk.
     pub direct_url: Url,
@@ -41,8 +44,8 @@ pub struct Resolved {
     pub click_needed: bool,
 }
 
-/// One cookie copied out of the browser.
-#[derive(Debug, Clone)]
+/// One cookie copied out of the browser. `Debug` (below) hides the value.
+#[derive(Clone)]
 pub struct BrowserCookie {
     /// Cookie name, e.g. `cf_clearance`.
     pub name: String,
@@ -52,4 +55,65 @@ pub struct BrowserCookie {
     pub domain: String,
     /// URL path prefix the cookie applies to, usually `/`.
     pub path: String,
+}
+
+impl std::fmt::Debug for Resolved {
+    /// Shows only the host of the direct URL; its path is the secret.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Resolved")
+            .field("direct_url_host", &self.direct_url.host_str())
+            .field("cookies", &self.cookies)
+            .field("user_agent", &self.user_agent)
+            .field("click_needed", &self.click_needed)
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for BrowserCookie {
+    /// Shows everything except the value.
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("BrowserCookie")
+            .field("name", &self.name)
+            .field("value", &"<redacted>")
+            .field("domain", &self.domain)
+            .field("path", &self.path)
+            .finish()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cookie() -> BrowserCookie {
+        BrowserCookie {
+            name: "cf_clearance".to_string(),
+            value: "cookie-secret".to_string(),
+            domain: ".fuckingfast.co".to_string(),
+            path: "/".to_string(),
+        }
+    }
+
+    #[test]
+    fn cookie_debug_hides_the_value() {
+        let printed: String = format!("{:?}", cookie());
+        assert!(printed.contains("cf_clearance"));
+        assert!(!printed.contains("cookie-secret"));
+    }
+
+    #[test]
+    fn resolved_debug_hides_the_url_path_and_cookie_values() {
+        let resolved = Resolved {
+            direct_url: Url::parse("https://dl.fuckingfast.co/dl/url-secret").unwrap(),
+            cookies: vec![cookie()],
+            user_agent: "Mozilla/5.0".to_string(),
+            click_needed: false,
+        };
+        let printed: String = format!("{resolved:?}");
+        assert!(printed.contains("dl.fuckingfast.co"));
+        assert!(!printed.contains("url-secret"));
+        assert!(!printed.contains("cookie-secret"));
+    }
 }

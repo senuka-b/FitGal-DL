@@ -35,12 +35,16 @@ use crate::links::ParsedLink;
 pub const BROWSER_ENV_VAR: &str = "FITGAL_BROWSER";
 
 /// Browser program names searched on `PATH`, in order of preference.
-const BROWSER_NAMES: [&str; 5] = [
+/// Distributions name the same browser differently, so each has its variants.
+const BROWSER_NAMES: [&str; 8] = [
     "chromium",
+    "chromium-browser",
     "google-chrome",
     "google-chrome-stable",
     "brave",
+    "brave-browser",
     "microsoft-edge",
+    "microsoft-edge-stable",
 ];
 
 /// Default time to wait for the invisible Turnstile check (requirements FR-10).
@@ -48,6 +52,10 @@ const DEFAULT_TOKEN_WAIT: Duration = Duration::from_secs(15);
 
 /// How often the page is checked for a token.
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
+
+/// How many failed probes in a row mean the browser is broken rather than
+/// just reloading the page (10 × 500 ms = 5 s).
+const MAX_PROBE_FAILURES: u32 = 10;
 
 /// Where the window goes when it should be out of sight: far off the top-left of the screen.
 const OFFSCREEN_POSITION: i64 = -2400;
@@ -148,11 +156,12 @@ struct TokenProbe {
 }
 
 impl TokenProbe {
-    /// True when there is nothing left to wait for: a token arrived, or the
-    /// page shows neither a Turnstile widget nor a Cloudflare challenge.
+    /// True when there is nothing left to wait for. A Cloudflare challenge page
+    /// must go away first (a token seen on the challenge page itself is not
+    /// enough). Otherwise: a token arrived, or there is no widget to wait for.
     /// Today's download page has no widget, so it is settled at once.
     fn is_settled(&self) -> bool {
-        !self.token.is_empty() || (!self.has_widget && !self.challenge)
+        !self.challenge && (!self.token.is_empty() || !self.has_widget)
     }
 }
 
@@ -177,10 +186,14 @@ struct GoResponse {
 /// Order: the `FITGAL_BROWSER` variable, then [`BROWSER_NAMES`] on `PATH`,
 /// then (Windows only) the standard install folders.
 pub fn find_browser() -> Option<PathBuf> {
-    if let Some(path) = std::env::var_os(BROWSER_ENV_VAR).map(PathBuf::from)
-        && path.is_file()
-    {
-        return Some(path);
+    if let Some(path) = std::env::var_os(BROWSER_ENV_VAR).map(PathBuf::from) {
+        if path.is_file() {
+            return Some(path);
+        }
+        tracing::warn!(
+            path = %path.display(),
+            "{BROWSER_ENV_VAR} is not a file; searching for a browser instead"
+        );
     }
     if let Some(path) = find_on_path() {
         return Some(path);
@@ -285,14 +298,32 @@ impl ChromeResolver {
 
     /// Closes the browser and waits for it to exit.
     pub async fn close(mut self) -> Result<(), ResolveError> {
-        self.browser.close().await?;
-        self.browser.wait().await?;
+        let result: Result<(), ResolveError> = async {
+            self.browser.close().await?;
+            self.browser.wait().await?;
+            Ok(())
+        }
+        .await;
+        // Stop the CDP pump whatever happened. It must run until here, because
+        // it carries the close command; dropping the handle alone would not stop it.
         self.handler_task.abort();
-        Ok(())
+        result
     }
 
     /// The whole resolution of one link (FR-10, without the cookie reset).
+    /// Whatever happens, the tab goes back to `about:blank` afterwards, so the
+    /// next link starts clean. A failed cleanup is only logged, so the caller
+    /// still sees the real error.
     async fn resolve_link(&mut self, link: &ParsedLink) -> Result<Resolved, ResolveError> {
+        let result: Result<Resolved, ResolveError> = self.resolve_on_page(link).await;
+        if let Err(error) = self.page.goto("about:blank").await {
+            tracing::warn!(%error, "could not reset the tab to about:blank");
+        }
+        result
+    }
+
+    /// The steps of [`Self::resolve_link`] that run on the link's page.
+    async fn resolve_on_page(&mut self, link: &ParsedLink) -> Result<Resolved, ResolveError> {
         self.page.goto(link.url().as_str()).await?;
         let info: PageInfo = self.page.evaluate(PAGE_INFO_JS).await?.into_value()?;
         tracing::info!(
@@ -302,25 +333,24 @@ impl ChromeResolver {
             "page loaded"
         );
 
-        let mut probe: TokenProbe = wait_for_token(&self.page, self.options.token_wait).await?;
         let mut click_needed = false;
-        if !probe.is_settled() {
-            click_needed = true;
-            tracing::warn!("click needed: solve the Cloudflare check in the browser window");
-            raise_window(&self.page).await;
-            probe = wait_for_human(&self.page).await?;
-            if !self.options.show_window {
-                send_window_offscreen(&self.page).await;
+        let probe: TokenProbe = match wait_for_token(&self.page, self.options.token_wait).await? {
+            Some(probe) => probe,
+            None => {
+                click_needed = true;
+                tracing::warn!("click needed: solve the Cloudflare check in the browser window");
+                raise_window(&self.page).await;
+                let probe: TokenProbe = wait_for_human(&self.page).await?;
+                if !self.options.show_window {
+                    send_window_offscreen(&self.page).await;
+                }
+                probe
             }
-        }
+        };
         if probe.token.is_empty() {
             tracing::info!("no Turnstile token on the page; posting /go without one");
         }
-
-        let post_result = post_go(&self.page, link, &probe.token).await;
-        // Leave the page whatever happened, so the next link starts clean.
-        self.page.goto("about:blank").await?;
-        let direct_url: Url = post_result?;
+        let direct_url: Url = post_go(&self.page, link, &probe.token).await?;
 
         let cookies: Vec<BrowserCookie> = self
             .browser
@@ -367,6 +397,21 @@ fn build_config(
     browser_path: &Path,
     profile_dir: &Path,
 ) -> Result<BrowserConfig, ResolveError> {
+    BrowserConfig::builder()
+        .chrome_executable(browser_path)
+        .with_head()
+        .disable_default_args()
+        .respect_https_errors()
+        .viewport(None)
+        .window_size(WINDOW_WIDTH, WINDOW_HEIGHT)
+        .user_data_dir(profile_dir)
+        .args(browser_args(options))
+        .build()
+        .map_err(ResolveError::BadConfig)
+}
+
+/// Our browser flags, without the leading `--`.
+fn browser_args(options: &ChromeOptions) -> Vec<String> {
     let mut args: Vec<String> = vec![
         "no-first-run".to_string(),
         "no-default-browser-check".to_string(),
@@ -385,18 +430,7 @@ fn build_config(
         ));
     }
     args.extend(options.extra_args.iter().cloned());
-
-    BrowserConfig::builder()
-        .chrome_executable(browser_path)
-        .with_head()
-        .disable_default_args()
-        .respect_https_errors()
-        .viewport(None)
-        .window_size(WINDOW_WIDTH, WINDOW_HEIGHT)
-        .user_data_dir(profile_dir)
-        .args(args)
-        .build()
-        .map_err(|message| ResolveError::Io(std::io::Error::other(message)))
+    args
 }
 
 /// Writes the browser's PID to `<app_data>/browser.pid` (requirements C7).
@@ -413,14 +447,41 @@ async fn probe_token(page: &Page) -> Result<TokenProbe, ResolveError> {
     Ok(page.evaluate(TOKEN_PROBE_JS).await?.into_value()?)
 }
 
-/// Polls until the page is settled (see [`TokenProbe::is_settled`]) or `wait`
-/// runs out. Returns the last probe.
-async fn wait_for_token(page: &Page, wait: Duration) -> Result<TokenProbe, ResolveError> {
+/// Runs [`TOKEN_PROBE_JS`] once and says whether the page is settled.
+///
+/// A failed probe usually means the page is reloading (for example right after
+/// a solved challenge), so it counts as "not settled yet". Only
+/// [`MAX_PROBE_FAILURES`] failures in a row are returned as an error.
+async fn poll_once(page: &Page, failures: &mut u32) -> Result<Option<TokenProbe>, ResolveError> {
+    match probe_token(page).await {
+        Ok(probe) => {
+            *failures = 0;
+            if probe.is_settled() {
+                Ok(Some(probe))
+            } else {
+                Ok(None)
+            }
+        }
+        Err(error) if *failures + 1 < MAX_PROBE_FAILURES => {
+            *failures += 1;
+            tracing::debug!(%error, "token probe failed; the page may be reloading");
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Polls until the page is settled (see [`TokenProbe::is_settled`]).
+/// Returns `None` if `wait` runs out first, which means a human is needed.
+async fn wait_for_token(page: &Page, wait: Duration) -> Result<Option<TokenProbe>, ResolveError> {
     let deadline: Instant = Instant::now() + wait;
+    let mut failures: u32 = 0;
     loop {
-        let probe: TokenProbe = probe_token(page).await?;
-        if probe.is_settled() || Instant::now() >= deadline {
-            return Ok(probe);
+        if let Some(probe) = poll_once(page, &mut failures).await? {
+            return Ok(Some(probe));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
         }
         sleep(POLL_INTERVAL).await;
     }
@@ -430,9 +491,9 @@ async fn wait_for_token(page: &Page, wait: Duration) -> Result<TokenProbe, Resol
 /// appears or the challenge page is replaced by the download page.
 /// The caller cancels by dropping the future (Ctrl-C in the probe).
 async fn wait_for_human(page: &Page) -> Result<TokenProbe, ResolveError> {
+    let mut failures: u32 = 0;
     loop {
-        let probe: TokenProbe = probe_token(page).await?;
-        if probe.is_settled() {
+        if let Some(probe) = poll_once(page, &mut failures).await? {
             return Ok(probe);
         }
         sleep(POLL_INTERVAL).await;
@@ -452,13 +513,21 @@ async fn post_go(page: &Page, link: &ParsedLink, token: &str) -> Result<Url, Res
 
     match response.redirect {
         Some(redirect) if response.status == 200 && !redirect.is_empty() => {
-            Url::parse(&redirect).map_err(|_| ResolveError::BadRedirect(redirect))
+            direct_url_from(link, &redirect)
         }
         _ => Err(ResolveError::GoRejected {
             status: response.status,
             body: response.body,
         }),
     }
+}
+
+/// Turns the `Hx-Redirect` value into a URL. htmx allows a redirect relative to
+/// the page, so it is joined onto the link (an absolute value stays as it is).
+fn direct_url_from(link: &ParsedLink, redirect: &str) -> Result<Url, ResolveError> {
+    link.url()
+        .join(redirect)
+        .map_err(|_| ResolveError::BadRedirect)
 }
 
 /// Wraps a JSON value as a CDP call argument.
@@ -529,7 +598,71 @@ mod tests {
     }
 
     #[test]
-    fn token_ends_the_wait_even_on_a_challenge_page() {
-        assert!(probe("tok", true, true).is_settled());
+    fn token_on_a_challenge_page_keeps_waiting_until_the_challenge_clears() {
+        assert!(!probe("tok", true, true).is_settled());
+    }
+
+    #[test]
+    fn token_on_the_download_page_ends_the_wait() {
+        assert!(probe("tok", true, false).is_settled());
+    }
+
+    fn options(show_window: bool) -> ChromeOptions {
+        ChromeOptions {
+            browser_path: None,
+            app_data_dir: PathBuf::from("/tmp/fitgal-test"),
+            show_window,
+            token_wait: DEFAULT_TOKEN_WAIT,
+            extra_args: vec!["ozone-platform=x11".to_string()],
+        }
+    }
+
+    #[test]
+    fn launch_flags_hide_navigator_webdriver() {
+        let args: Vec<String> = browser_args(&options(false));
+        assert!(args.contains(&"disable-blink-features=AutomationControlled".to_string()));
+    }
+
+    #[test]
+    fn launch_flags_never_enable_automation() {
+        let args: Vec<String> = browser_args(&options(false));
+        assert!(!args.iter().any(|arg| arg.contains("enable-automation")));
+    }
+
+    #[test]
+    fn hidden_window_starts_off_screen_and_shown_window_does_not() {
+        let off_screen = "window-position=-2400,-2400".to_string();
+        assert!(browser_args(&options(false)).contains(&off_screen));
+        assert!(!browser_args(&options(true)).contains(&off_screen));
+    }
+
+    #[test]
+    fn extra_args_are_passed_through() {
+        let args: Vec<String> = browser_args(&options(false));
+        assert!(args.contains(&"ozone-platform=x11".to_string()));
+    }
+
+    fn link() -> ParsedLink {
+        crate::links::parse_link("https://fuckingfast.co/abc123def456#x.bin")
+            .expect("test link parses")
+    }
+
+    #[test]
+    fn absolute_redirect_is_used_as_is() {
+        let url: Url = direct_url_from(&link(), "https://dl.fuckingfast.co/dl/secret").unwrap();
+        assert_eq!(url.as_str(), "https://dl.fuckingfast.co/dl/secret");
+    }
+
+    #[test]
+    fn relative_redirect_is_joined_to_the_link() {
+        let url: Url = direct_url_from(&link(), "/dl/secret").unwrap();
+        assert_eq!(url.as_str(), "https://fuckingfast.co/dl/secret");
+    }
+
+    #[test]
+    fn bad_redirect_error_does_not_repeat_the_redirect() {
+        let error = direct_url_from(&link(), "https://[::1/secret").unwrap_err();
+        assert!(matches!(error, ResolveError::BadRedirect));
+        assert!(!error.to_string().contains("secret"));
     }
 }

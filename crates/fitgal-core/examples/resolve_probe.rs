@@ -161,7 +161,13 @@ async fn probe_one(resolver: &mut ChromeResolver, raw: &str) -> Option<ExpiryTar
     let resolved_at = Instant::now();
     print_report_resolution(&resolved, started.elapsed());
 
-    let clients: Clients = build_clients(&resolved);
+    let clients: Clients = match build_clients(&resolved) {
+        Ok(clients) => clients,
+        Err(error) => {
+            println!("could not build the HTTP clients: {}", error.without_url());
+            return None;
+        }
+    };
     let best: Option<Client> = q3_q4_variants(&clients, &resolved.direct_url).await;
     let Some(best) = best else {
         println!("no client variant could download; skipping Q6 and the 1 MiB test");
@@ -205,7 +211,7 @@ fn print_report_resolution(resolved: &Resolved, took: Duration) {
 }
 
 /// Builds the three Q3 clients from the browser's cookies and User-Agent.
-fn build_clients(resolved: &Resolved) -> Clients {
+fn build_clients(resolved: &Resolved) -> reqwest::Result<Clients> {
     let jar = Arc::new(Jar::default());
     for cookie in &resolved.cookies {
         let host: &str = cookie.domain.trim_start_matches('.');
@@ -226,18 +232,16 @@ fn build_clients(resolved: &Resolved) -> Clients {
         jar.add_cookie_str(&cookie_line, &origin);
     }
 
-    Clients {
-        bare: Client::builder().build().expect("bare client"),
+    Ok(Clients {
+        bare: Client::builder().build()?,
         cookies: Client::builder()
             .cookie_provider(Arc::clone(&jar))
-            .build()
-            .expect("cookie client"),
+            .build()?,
         cookies_and_ua: Client::builder()
             .cookie_provider(jar)
             .user_agent(resolved.user_agent.clone())
-            .build()
-            .expect("cookie + UA client"),
-    }
+            .build()?,
+    })
 }
 
 /// Q3/Q4: one `Range: bytes=0-0` request per client. Returns the simplest working client.
@@ -268,7 +272,7 @@ async fn q3_q4_variants(clients: &Clients, url: &Url) -> Option<Client> {
                 statuses.push(result.status);
             }
             Err(error) => {
-                println!("Q3 {name:<11} request failed: {error}");
+                println!("Q3 {name:<11} request failed: {}", error.without_url());
                 statuses.push(0);
             }
         }
@@ -285,6 +289,8 @@ async fn q3_q4_variants(clients: &Clients, url: &Url) -> Option<Client> {
 }
 
 /// Sends one GET with a `Range` header and reads the (small) body.
+/// The host sends exactly the requested bytes, even though its `Content-Range`
+/// header claims the range runs to the end of the file.
 async fn range_get(client: &Client, url: &Url, range: &str) -> reqwest::Result<RangeResult> {
     let response = client.get(url.clone()).header(RANGE, range).send().await?;
     let status: u16 = response.status().as_u16();
@@ -322,7 +328,7 @@ async fn first_mib(client: &Client, url: &Url) {
                 head.join(" ")
             );
         }
-        Err(error) => println!("1 MiB:    failed: {error}"),
+        Err(error) => println!("1 MiB:    failed: {}", error.without_url()),
     }
 }
 
@@ -352,11 +358,11 @@ async fn range_resume_check(client: &Client, url: &Url) {
                 result.status, result.content_range
             );
         }
-        Err(error) => println!("Q6 resume: {range} failed: {error}"),
+        Err(error) => println!("Q6 resume: {range} failed: {}", error.without_url()),
     }
     match range_get(client, url, "bytes=0-0").await {
         Ok(result) => println!("Q6 reuse:  bytes=0-0 again -> status {}", result.status),
-        Err(error) => println!("Q6 reuse:  failed: {error}"),
+        Err(error) => println!("Q6 reuse:  failed: {}", error.without_url()),
     }
 }
 
@@ -368,12 +374,18 @@ async fn expiry_checks(target: &ExpiryTarget) {
     );
     for minutes in EXPIRY_CHECK_MINUTES {
         sleep_until(target.resolved_at + Duration::from_secs(minutes * 60)).await;
+        // `sleep_until` returns at once if the moment already passed, so the
+        // real age of the URL is printed next to the label.
+        let age_minutes: f64 = target.resolved_at.elapsed().as_secs_f64() / 60.0;
         match range_get(&target.client, &target.url, "bytes=0-0").await {
             Ok(result) => println!(
-                "Q5 +{minutes:>2} min: status {} content-range {:?}",
+                "Q5 +{minutes:>2} min (actual {age_minutes:.1}): status {} content-range {:?}",
                 result.status, result.content_range
             ),
-            Err(error) => println!("Q5 +{minutes:>2} min: failed: {error}"),
+            Err(error) => println!(
+                "Q5 +{minutes:>2} min (actual {age_minutes:.1}): failed: {}",
+                error.without_url()
+            ),
         }
     }
 }
@@ -395,17 +407,13 @@ fn total_from_content_range(value: &str) -> Option<u64> {
     value.rsplit('/').next()?.parse().ok()
 }
 
-/// `https://host/dl/<secret>?q` → `https://host/dl/<redacted>`.
-/// The direct URL's secret is its path after the first segment, plus any query.
+/// `https://host/dl/<secret>` → `https://host/<redacted>`.
+/// The direct URL's secret is in its path, so the whole path is hidden.
 fn redact_url(url: &Url) -> String {
-    let first_segment: &str = url
-        .path_segments()
-        .and_then(|mut segments| segments.next())
-        .unwrap_or("");
     format!(
-        "{}://{}/{first_segment}/<redacted>",
+        "{}://{}/<redacted>",
         url.scheme(),
-        url.host_str().unwrap_or("?"),
+        url.host_str().unwrap_or("?")
     )
 }
 
