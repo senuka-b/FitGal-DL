@@ -1,0 +1,383 @@
+# FitGal-DL — Project Requirements
+
+Status: draft for approval · Date: 2026-11-21 · Owner: Senuka
+
+Decisions marked **(owner)** were made by the project owner. Decisions marked **(builder call)** are defaults proposed during planning; they may be changed in a spec without reopening this document.
+
+---
+
+## 1. Intent
+
+FitGal-DL is a desktop download manager for **one file host: `fuckingfast.co`**. The user pastes the links for a game (typically a FitGirl repack split into many `.partNN.rar` files), and the app downloads them into one folder. It can pause, resume and retry them, and it survives restarts. It is meant to run unattended once started.
+
+The project has two purposes, and both count equally:
+
+1. **A working tool** that the owner uses for real downloads.
+2. **A Rust learning vehicle.** The owner is learning Rust by building this. Every piece of code must be readable, and a living HTML guide (§9) explains every file, type, function and decision.
+
+Long-term direction (not in scope now): the app becomes a **game launcher**, where the user can download, extract, install and run games from the app. Phase 1 decisions must not block that (see §11).
+
+## 2. Goals, non-goals, anti-goals
+
+**Goals (Phase 1)**
+- G1. The user pastes N fuckingfast links, gets one named game, and those files download into one folder.
+- G2. Pass Cloudflare Turnstile with at most one human click per session in the normal case, then run unattended.
+- G3. **Parallel downloads:** several files download at the same time (FR-15).
+- G3a. **Retry:** failed downloads retry automatically with backoff, and the user can retry manually (FR-18).
+- G3b. **Pause and resume:** a single file, a whole game, or everything can be paused and resumed. Resume continues from the bytes already on disk, including after an app restart or a crash (FR-16, FR-19, FR-21, FR-23).
+- G4. Use a dark, game-launcher look (§8) that does not read as AI-generated.
+- G5. Run on **Windows 10/11 and Linux** (owner's machine: CachyOS) **(owner)**.
+- G6. Keep the code clean and idiomatic, with a guide that always matches the current code.
+
+**Non-goals (Phase 1)**
+- Other hosts (datanodes, bzzhr, filekeeper, generic URLs). Only `fuckingfast.co` and `www.fuckingfast.co` are accepted. `.com` is rejected **(owner)**.
+- Archive extraction, installation and launching games. These are later phases.
+- Bandwidth limits, off-peak scheduling, auto-update, a CLI and macOS support.
+- Multi-connection (segmented) downloads per file. These may come later as an experiment (§10).
+
+**Anti-goals (a failure even if it "works")**
+- A UI that looks AI-made: purple gradients, glassmorphism, eyebrow labels above every heading, emoji icons, generic dashboard cards.
+- A file that looks finished but isn't: a truncated download under its final name.
+- Code copied wholesale from a reference implementation. Prior art is studied privately and compared against, never used as a template **(owner)**.
+- Any mention of the private reference implementation in source code, comments, commit messages, or committed docs **(owner)**. The agent's own instruction files and tooling may reference it freely, because they are gitignored (§12).
+- A guide that falls behind the code.
+- Downloads silently stalling forever with no visible reason.
+
+## 3. Host protocol (observed)
+
+This is the protocol as observed from prior art that was studied privately. Its details and comparison notes are in gitignored files only (§9, §12). E1 (§10) verifies all of it against the live site.
+
+- **Link format.** Links look like `https://fuckingfast.co/<id>#<filename>`. The filename is the URL fragment, percent-decoded.
+- **Resolving a link.**
+  1. A real Chromium page loads the link.
+  2. A Turnstile token (`window.turnstileToken` or `[name="cf-turnstile-response"]`) appears.
+  3. The page runs `POST /f/<id>/go` with `HX-Request: true` and the form field `cf-turnstile-response=<token>`.
+  4. The **direct URL is the `Hx-Redirect` response header** (status 200).
+- **Downloading.** The download must reuse the browser's **cookies and User-Agent**. A Chrome-like TLS fingerprint may be needed (E2).
+- **Cookie persistence.** A persistent browser profile keeps Cloudflare's trust cookies across restarts.
+- **Pitfalls to design against:**
+  - Writing straight to the final filename with no size check at the end.
+  - Retrying with no backoff.
+  - Not detecting removed files.
+  - Building JavaScript by string concatenation.
+  - Parsing the file id by splitting strings.
+
+## 4. Domain model
+
+```
+Game 1──* File
+```
+
+**Game** — one pasted batch **(owner)**.
+- `id` — a UUID.
+- `name` — suggested from the filenames, editable at add time.
+- `folder` — absolute path, default `<download root>/<name>`.
+- `files` — ordered.
+- `created_at`.
+- Reserved for later phases: `install_dir`, `executable`. They are not stored yet, but nothing may assume they don't exist.
+- Its status, progress, speed and time left are **derived** from its files, never stored.
+
+**File** — one link.
+- `id`
+- `link` — original URL.
+- `file_id` — parsed from the path.
+- `filename` — from the fragment.
+- `status`
+- `bytes_done`
+- `bytes_total` — optional until known.
+- `attempts`
+- `last_error` — optional.
+
+**File status (state machine)**
+
+```
+Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Verifying → Done
+          any active state → Paused (user)            Paused → Queued (resume)
+          any active state → Failed(reason)           Failed → Queued (retry)
+          Downloading --network error--> Retrying(backoff) → Resolving
+```
+
+- `WaitingForUser` means Cloudflare needs a click. It is **not** a failure and does not time out into `Failed`.
+- Failure reasons are typed: `FileRemoved`, `HttpStatus(code)`, `SizeMismatch`, `Io`, `ResolverUnavailable` (no browser found), and `RetriesExhausted`.
+
+## 5. Functional requirements
+
+### 5.1 Adding links
+- **FR-1.** A paste box accepts plain text with one link per line. Leading `- ` bullets and blank lines are tolerated. HTML pasted from a web page is also accepted, with links taken from `href` attributes.
+- **FR-2.** Only `https://fuckingfast.co/…` and `https://www.fuckingfast.co/…` links are accepted. Each other line is listed as rejected, with a reason. Duplicates within the batch, or links already in the queue, are flagged.
+- **FR-3.** `file_id` is parsed with a URL parser (the `url` crate): the first path segment, ignoring any query string or trailing slash. The filename is the percent-decoded fragment, with characters illegal on Windows (`<>:"/\|?*` and control characters) replaced by `_`. A link with no fragment is rejected in Phase 1 **(builder call)**.
+- **FR-4.** The game name is suggested from the first filename. The app strips `.partNN.rar` / `.rar`, `_--_fitgirl-repacks.site_--_`, and replaces `_` with a space. The user can edit the name and the folder before confirming.
+- **FR-5.** Text files of links can also be imported, with the same rules.
+
+### 5.2 Resolving (Cloudflare)
+- **FR-6.** Resolution sits behind a `LinkResolver` trait. Phase 1 implements `ChromeResolver`, which drives an installed Chromium-family browser over the Chrome DevTools Protocol (`chromiumoxide`) **(owner)**.
+- **FR-7.** Browser discovery:
+  - **Windows:** Chrome, then Edge (Edge is always present), then Brave.
+  - **Linux:** `google-chrome`, `chromium`, `brave` on PATH.
+  - A path set by the user in Settings overrides discovery.
+  - If no browser is found, files fail with `ResolverUnavailable` and a message saying what to install.
+- **FR-8.** The browser uses a **persistent profile** in the app-data folder, so Cloudflare trust survives restarts. It is launched headful but positioned off-screen. It is not minimized, because minimized pages stall Turnstile. It is shown only when a human is needed.
+- **FR-9.** One browser and one resolution run at a time. Downloads that are already running continue while another file resolves. A file only takes a download slot once it has a direct URL.
+- **FR-10.** Steps for each file:
+  1. Navigate to the link.
+  2. Wait up to N seconds (default 15) for the invisible check to produce a token.
+  3. If none appears, bring the window to the front, set the file to `WaitingForUser`, and send an OS notification. Wait without a time limit until the user solves the check or pauses or cancels the file.
+  4. `POST /f/<id>/go` from inside the page, with **all values passed as JSON-encoded arguments, never string-concatenated into JavaScript**.
+  5. Read `Hx-Redirect`.
+  6. Read cookies and User-Agent from the browser.
+  7. Send the window off-screen again.
+- **FR-11.** A "preflight" runs when the user starts a game: the first file resolves immediately, so any needed click happens while the user is present.
+- **FR-12.** Direct URLs are resolved just in time, right before each download or resume, and are never persisted.
+- **FR-13.** Error classification for `/go`:
+  - 200 with `Hx-Redirect` means success.
+  - 404, 410, or a body indicating removal, means `FileRemoved`. The exact markers are to be found during the spike (§10).
+  - Anything else is retryable.
+  - If the browser crashes or disconnects, it is relaunched once per resolution.
+
+### 5.3 Downloading
+- **FR-14.** The HTTP client sits behind a trait. Phase 1 uses `reqwest` (rustls TLS, streaming body) **(owner)**. Every request carries the resolver's cookies and User-Agent.
+- **FR-15.** Each file uses one connection. At most `max_concurrent` files download at once. The default is 3, with a range of 1–8, adjustable live **(builder call)**.
+- **FR-16.** Downloads are written to `<folder>/<filename>.part`. The `.part` file's length is the resume point.
+  - On resume, the client sends `Range: bytes=<len>-`.
+  - A `206` response with a matching `Content-Range` start appends to the file.
+  - A `200` response truncates the file and starts over.
+  - A `416` response whose total equals the length goes straight to verification.
+- **FR-17.** Verification: the `.part` length must equal the total size, taken from `Content-Length` or the `/total` part of `Content-Range`. If it matches, the `.part` file is renamed to the final name. A mismatch gives `SizeMismatch`, keeps the `.part` file, and offers a retry.
+- **FR-18.** Retry: network, timeout and 5xx errors retry automatically, up to 5 attempts, with exponential backoff of 2, 4, 8, 16, 32 seconds capped at 60 seconds, plus jitter. Each retry re-resolves the link. `FileRemoved` is never retried automatically. A manual retry resets `attempts` to 0.
+- **FR-19.** Pause and cancel use cancellation tokens (`tokio_util::sync::CancellationToken`), not polled flags, and must take effect within 1 second.
+  - **Pause** keeps the `.part` file.
+  - **Remove** asks whether to also delete files on disk.
+  - **Redownload** deletes the `.part` file and starts again.
+- **FR-20.** Speed is a rolling average over 3 seconds. Time remaining is derived from the speed. Progress events go to the UI at most 4 times a second per file.
+
+### 5.4 Queue control and persistence
+- **FR-21.**
+  - Per-file actions: start, pause, retry, redownload, remove, open folder, copy error.
+  - Per-game actions: the same, applied to all of its files.
+  - Global actions: pause all and resume all.
+- **FR-22.** State is stored in one JSON file in the OS app-data folder (`directories` crate). Settings are stored in a separate JSON file there **(builder call)**.
+  - Writes are atomic: write a temp file, fsync it, then rename it over the old one.
+  - Writes are debounced to at most once per second, and flushed on exit.
+- **FR-23.** On startup, any file that was in an active state becomes `Paused`. Nothing starts downloading without the user asking.
+- **FR-24.** Only one instance of the app may run (Tauri single-instance plugin). A second launch focuses the first.
+
+### 5.5 Settings (Phase 1)
+- Download root folder.
+- Concurrent downloads.
+- Invisible-check wait time in seconds.
+- Browser path override.
+- Show the solver browser (for debugging).
+- Desktop notifications on or off.
+
+## 6. Non-functional requirements
+
+- **NFR-1 Platforms.** Windows 10/11 x64 and Linux x64 (WebKitGTK 4.1). The code builds on both from day one, and paths use `std::path`.
+- **NFR-2 Robustness.** A crash or power loss at any point loses at most about 1 second of state and never corrupts the state file or produces a false "Done".
+- **NFR-3 Responsiveness.** The UI stays interactive with 50 games and 1,500 files in the queue. The backend sends small, coalesced events.
+- **NFR-4 Code quality.**
+  - `cargo fmt` is clean, and `cargo clippy -- -D warnings` passes.
+  - No `unwrap()` or `expect()` outside tests and the startup code, where a panic is acceptable.
+  - Errors use `thiserror` in library code and are converted to user-facing messages in one place.
+  - Logging uses `tracing`, with logs written to the app-data folder.
+- **NFR-5 Readability first.** Code is written for a Rust learner:
+  - Explicit types where they help.
+  - Small functions.
+  - Module-level `//!` doc comments that say what the module is for.
+  - No clever macros.
+  - A crate is not added when a few lines of std would do.
+- **NFR-6 Testing.**
+  - Pure logic (link parsing, name suggestion, state machine, Range/resume decisions, backoff) has unit tests.
+  - The download engine is tested against a local mock HTTP server (`wiremock`) for: resume with 206, server ignoring Range (200), 416, mid-stream disconnect, and size mismatch.
+  - The resolver is tested manually against the real site, with the results recorded in the guide.
+- **NFR-7 Privacy.** No telemetry. The only network traffic goes to `fuckingfast.co` and its download hosts.
+
+## 7. Architecture and stack
+
+**Stack (owner-approved):** Rust (stable), Tauri 2, Svelte 5 + TypeScript (Vite), `tokio`, `chromiumoxide`, `reqwest`.
+
+```
+┌──────────── Svelte UI (src/) ────────────┐
+│  stores ← Tauri events   invoke() → cmds │
+└───────────────┬──────────────────────────┘
+                │ Tauri IPC (commands + events)
+┌───────────────▼──── src-tauri/ ──────────┐
+│ commands.rs   thin layer: validate, call │
+│ queue/        Game, File, state machine, │
+│               scheduler (slots, retries) │
+│ resolve/      LinkResolver trait,        │
+│               ChromeResolver (CDP)       │
+│ download/     HttpFetcher trait, reqwest │
+│               impl, .part/resume/verify  │
+│ store/        JSON persistence, settings │
+│ links.rs      parse/validate/name suggest│
+│ error.rs      typed errors               │
+└──────────────────────────────────────────┘
+```
+
+- **Concurrency model.**
+  - One `QueueManager` task owns all state, receives commands over an `mpsc` channel, and emits events.
+  - Each download runs as its own tokio task.
+  - One `ResolverWorker` task serializes resolutions.
+  - There are no shared `Mutex`es across the app. This is deliberate: it is the easiest model to reason about and to explain in the guide.
+- **Traits** (`LinkResolver`, `HttpFetcher`) exist so that the experiments in §10 can swap implementations without touching the queue.
+- **Indicative crates:**
+  - `tauri` 2 with plugins `single-instance`, `notification`, `dialog`, `opener`.
+  - `tokio`, `tokio-util`, `chromiumoxide`, `reqwest` (`rustls-tls`, `stream`, `cookies`).
+  - `serde`, `serde_json`, `url`, `percent-encoding`, `uuid`.
+  - `directories`, `thiserror`, `tracing`, `tracing-subscriber`, `tracing-appender`.
+  - Dev only: `wiremock`.
+  - Each crate is justified in the guide when it is added.
+
+**Repo layout:**
+- `src-tauri/` — the Rust code.
+- `src/` — the Svelte code.
+- `docs/requirements/`, `docs/specs/`, `docs/plans/`.
+- `CLAUDE.md`
+- `guide.html` — gitignored.
+
+## 8. UI requirements
+
+The visual direction is locked: **"A + B" mockup (owner)**. The mockups are kept in `.superpowers/brainstorm/` (gitignored).
+
+- **Layout.** A left sidebar lists the games. Each entry shows a small cover tile, the name, a one-line status and a 2px progress bar. A dashed "+ Paste links" button sits at the bottom of the sidebar.
+- **Main panel, for the selected game:**
+  - Cover art fades in behind a large condensed title, in uppercase.
+  - A thick progress bar shows `done / total GB`, time left and percentage.
+  - Primary buttons: Pause/Resume, Open Folder, Remove.
+  - The file list below shows each file's name, a thin bar, and its percentage or status.
+- **Header.** The top-right shows global download speed and Settings.
+- **Palette:**
+  - Background: near-black `#0a0c0d`, with a sidebar of `#07080a`.
+  - Accent: one teal, `#7fd6c2`.
+  - Amber `#e0a84a` is reserved for "waiting for you".
+  - A muted red is used for errors only.
+  - No gradients, except the cover-art fade and a single subtle radial glow.
+- **Type.**
+  - A condensed display face for titles and buttons, for example Rajdhani or Barlow Condensed.
+  - A neutral sans for body text, for example Inter.
+  - Tabular numbers for all figures.
+  - Fonts are bundled locally, with no CDN.
+- **Cover art in Phase 1** is a generated pattern based on the game's name. Real art is a later phase.
+- **"Waiting for you" state:**
+  - The sidebar entry turns amber.
+  - The main panel shows one sentence and a "Show browser" button.
+  - An OS notification is sent.
+- **Motion.** Short (≤150 ms) and functional only. `prefers-reduced-motion` is respected.
+- **Keyboard:**
+  - `Ctrl+V` opens the paste dialog.
+  - `Space` pauses or resumes the selected game.
+  - `R` retries, and `Delete` removes.
+  - Arrow keys move through the sidebar.
+- **Accessibility.** WCAG AA contrast. Visible focus rings.
+- **Design skill.** Each UI change is checked with the installed anti-slop design skill (§12) before it is committed.
+
+## 9. The learning guide (mandatory)
+
+- **File.** `guide.html` at the repo root, **gitignored, never committed (owner)**. It is self-contained (inline CSS, no CDN), dark, and readable in any browser.
+- **Updated after every change.** Any change to code, config, dependencies or structure updates the guide in the same work step. A change is not "done" until the guide reflects it.
+- **Audience.** An experienced programmer who is new to Rust.
+- **Contents:**
+  1. **Overview.** What the app does, the architecture diagram, and how a link becomes a file on disk (a step-by-step sequence).
+  2. **Project map.** Every file and folder: what it is for and what it depends on.
+  3. **Code reference.** For each module: every struct, enum, trait, function and method, and every notable field, constant and variable. For each, it covers what it is, why it exists, and its signature explained in plain words, including ownership, borrowing, lifetimes, `Result`/`?`, `async`, traits and generics as they appear.
+  4. **Rust concepts.** A glossary that grows as concepts are first used, with each concept linked from the code that uses it.
+  5. **Crates.** Every dependency: what it does, why it was chosen, and the alternatives considered.
+  6. **Prior art vs FitGal-DL.** How the privately studied reference implementation does each part (resolving, Cloudflare, download, resume, retry, persistence), and what we do and why. This includes the experiments in §10 and their results. Since the guide is gitignored, naming the reference here is allowed.
+  7. **Decision log.** Dated entries.
+  8. **Changelog.** Dated entries, each linking to the sections it touched.
+- **Layout.** A sticky table of contents, collapsible sections, syntax-highlighted code snippets, and cross-links. No code should be needed to read it.
+
+## 10. Experiments (decided by building, not upfront)
+
+These are deliberately left open. Each is a time-boxed spike, and its result goes into the guide and the decision log **(owner)**.
+
+- **E1 — Resolver spike (first task of implementation).**
+  - Run `ChromeResolver` against real links.
+  - Confirm the `/go` + `Hx-Redirect` flow.
+  - Find out how long the direct URL stays valid.
+  - Find out whether cookies are needed on the download host, and whether the persistent profile avoids repeat clicks.
+  - Find the markers for a removed file.
+- **E2 — HTTP client fingerprint.** If `reqwest` downloads get 403 or a Cloudflare challenge, try `wreq` (Chrome TLS impersonation) behind `HttpFetcher`.
+- **E3 — Embedded webview resolver.** Implement `LinkResolver` with a hidden Tauri window. This removes the need for an external browser on Windows (WebView2). It is unknown whether it works on Linux with WebKitGTK.
+- **E4 — Segmented downloads.** Find out whether the download host allows multiple Range connections per file without being throttled.
+
+## 11. Phases (roadmap)
+
+| Phase | Scope |
+|---|---|
+| **1 — Downloader** (this document) | Everything in §5–§9 |
+| 2 — Extraction | 7-Zip/unrar detection, auto-extract a game when all of its parts are done, progress, cleanup option |
+| 3 — Library and install | Install folder, executable detection, cover art, play time |
+| 4 — Launcher | Run games. On Linux, run Windows games through Wine/Proton |
+
+Phase 1 must keep `Game` as the central entity, so later phases add fields and modules rather than migrations of concept. The state file carries a `schema_version`.
+
+## 12. Development process and tooling
+
+- **Loop.** Requirements (this doc) → specs (`docs/specs/`, one per feature slice) → plan → implement with TDD → review → update the guide → commit. Repeat.
+- **Instruction files (all gitignored, never in the repo) (owner).**
+  - `CLAUDE.md` holds the project rules, the guide-update obligation, code-style rules, commands, and the location of the private reference and its notes.
+  - `AGENTS.md` is a symlink to `CLAUDE.md`.
+  - `.claude/`, plus the per-agent folders and files that graft, graphify and the skills add (for example `.trail/`, `.mcp.json`, `graphify-out/`).
+- **Tools to install (after approval):**
+  - **graft** (`@trailhq/trail-code`, `trail init`, solo mode): a code map for the agent.
+  - **graphify** (`uv tool install graphifyy` + `graphify install`): a knowledge graph of the code and docs.
+  - **Token-saving:** the `caveman` skill for terse agent chat. The guide, docs and code comments are exempt and keep full prose.
+  - **Anti-slop UI:** `impeccable` (pbakaus), chosen because it targets app UI with critique/audit and a slop detector. `hallmark` is landing-page oriented, so it was not picked **(builder call)**.
+- **System prerequisites.**
+  - **Linux:** `webkit2gtk-4.1`, `libappindicator-gtk3`, `librsvg`, plus Chrome or Chromium for the resolver.
+  - **Windows:** WebView2 (preinstalled), MSVC build tools.
+- **Git.** Conventional commit messages. The following are never committed:
+  - all agent instruction files and tool folders listed above
+  - `guide.html`
+  - `.superpowers/`
+  - anything from the private reference
+
+  A pre-commit hook rejects any staged change that names the reference.
+
+## 13. Phase 1 acceptance
+
+1. Paste 14 real FitGirl part links, and they become one named game whose folder holds 14 correctly sized files with no `.part` leftovers.
+2. After at most one Cloudflare click at the start, the whole game finishes with the user away from the machine.
+3. Kill the app mid-download (`kill -9` or Task Manager), restart, and press Resume. Every file continues from its `.part` length, and the final sizes are correct.
+4. Pull the network for 30 seconds mid-download. Files go to `Retrying`, recover on their own, and none are marked `Done` early.
+5. A removed or invalid link shows `Failed: file removed` and does not block the rest of the game.
+6. All of the above works on Windows 11 and on CachyOS.
+7. `cargo fmt --check`, `cargo clippy -D warnings`, `cargo test` and `pnpm check` all pass.
+8. `guide.html` documents every Rust item in `src-tauri/src`.
+
+## 14. Risks
+
+| Risk | Mitigation |
+|---|---|
+| fuckingfast changes its flow (endpoint, headers) | The resolver is isolated behind a trait. E1 records the observed protocol in the guide, so a change can be diffed against it. |
+| Cloudflare flags the user's IP or VPN, so clicks are needed often | The `WaitingForUser` state shows a clear message and a notification. The guide notes that VPNs make this worse. |
+| `chromiumoxide` lags behind Chrome versions | Pin the version. E3 is a fallback. |
+| WebKitGTK quirks in the Tauri UI on Linux | Test on CachyOS every milestone. Keep CSS simple. |
+| The learning goal slows delivery | Accepted. Readability beats speed in this project. |
+
+## 15. Clarifications from the builder review (all builder calls)
+
+- **C1 — Slot before resolve.** The scheduler reserves a download slot first, then asks the resolver for that file's URL, then downloads immediately. Resolved URLs never sit waiting for a slot. If E1 shows that resolving is slow compared with downloading, a look-ahead of one file may be added as a spec change.
+- **C2 — A click blocks all resolving, by design.** Cloudflare challenges the browser session, not a single link, so skipping to the next link would not help. While the resolver is in `WaitingForUser`, other queued files stay `Queued`. Files already downloading continue. The game shows "Waiting for you". Pausing or removing the waiting file releases the resolver.
+- **C3 — Download fallback ladder.**
+  1. `reqwest` with cookies taken from the browser via CDP `Network.getAllCookies` (all domains, including `cf_clearance`), sent per host, plus the browser's User-Agent.
+  2. `wreq` (E2).
+  3. **E5:** let the browser download the file itself (CDP `Browser.setDownloadBehavior`). If all three fail, this goes back to the owner.
+- **C4 — Window placement on Wayland.** The off-screen position is set with `--window-position` / CDP `Browser.setWindowBounds`. If the compositor ignores it, the solver window stays visible but small and behind the app window. "Show browser" raises it. This is checked during E1 on CachyOS.
+- **C5 — Size rules.**
+  - A known total size is required to mark a file `Done`. The first response that reports a total stores it in `bytes_total`, and later responses must agree with it, otherwise `SizeMismatch`.
+  - If no total is ever reported, the file is marked `Done` on a clean end of stream, with a warning in the log. This is not expected for this host.
+  - Corruption inside a file with the correct size can't be detected in Phase 1. Phase 2 extraction will surface it (`7z t`).
+- **C6 — Game status precedence.** Shown from highest precedence: `WaitingForUser`, then `Downloading`/`Resolving`, then `Retrying`, then `Failed`, then `Paused`, then `Queued`, then `Done` (all files done).
+  - Example: if some files have failed and none are active, the game shows "N failed".
+  - The game's Resume button queues every `Paused` and `Failed` file, which counts as a retry for the `Failed` ones.
+- **C7 — Browser lifecycle.**
+  - The profile is a dedicated FitGal-DL profile, never the user's own Chrome profile.
+  - The browser runs on a random debugging port. The app saves its PID to `browser.pid` in app-data.
+  - On startup, if that PID is still alive and is a Chromium-family process, it is killed before launching. A leftover `SingletonLock` is removed.
+  - The browser is closed when the app quits.
+- **C8 — Collisions.**
+  - Two games may not share a folder: the add dialog rejects a folder that's already in use.
+  - If a file's final name already exists on disk at add time, the file is marked "exists". It is verified against the server's total when its turn comes: a matching size means `Done` without downloading; otherwise the user is asked to redownload or skip.
+  - If the app crashes after the `.part` rename but before the state save, startup finds the final file, sees its size equals `bytes_total`, and marks it `Done`.

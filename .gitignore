@@ -1,0 +1,39 @@
+# --- Agent instruction files and tool state (never committed) ---
+CLAUDE.md
+CLAUDE.local.md
+AGENTS.md
+GEMINI.md
+.claude/
+.agents/
+.cursor/
+.codex/
+.mcp.json
+.trail/
+graft/
+graphify-out/
+.graphify/
+.superpowers/
+.impeccable/
+
+# --- Personal learning guide ---
+guide.html
+
+# --- Rust / Tauri ---
+/target/
+src-tauri/target/
+src-tauri/gen/schemas/
+
+# --- Node / Svelte ---
+node_modules/
+dist/
+build/
+.svelte-kit/
+.vite/
+
+# --- OS / editor ---
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+*.log

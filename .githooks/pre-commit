@@ -1,0 +1,9 @@
+#!/usr/bin/env sh
+# Rejects commits whose staged changes mention names listed in .git/info/forbidden-words
+# (one per line, case-insensitive). The word list lives inside .git/, so it is never committed.
+list="$(git rev-parse --git-dir)/info/forbidden-words"
+[ -f "$list" ] || exit 0
+if git diff --cached -U0 | grep '^+' | grep -i -F -f "$list" >/dev/null; then
+  echo "pre-commit: staged changes contain a forbidden word (see $list)." >&2
+  exit 1
+fi

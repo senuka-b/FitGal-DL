@@ -1,0 +1,8 @@
+#!/usr/bin/env sh
+# Rejects commit messages that mention names listed in .git/info/forbidden-words.
+list="$(git rev-parse --git-dir)/info/forbidden-words"
+[ -f "$list" ] || exit 0
+if grep -i -F -f "$list" "$1" >/dev/null; then
+  echo "commit-msg: message contains a forbidden word (see $list)." >&2
+  exit 1
+fi
