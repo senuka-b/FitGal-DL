@@ -45,15 +45,19 @@ Long-term direction (not in scope now): the app becomes a **game launcher**, whe
 
 ## 3. Host protocol (observed)
 
-This is the protocol as observed from prior art that was studied privately. Its details and comparison notes are in gitignored files only (§9, §12). E1 (§10) verifies all of it against the live site.
+This protocol was first taken from prior art that was studied privately. Its details and comparison notes are in gitignored files only (§9, §12). E1 (§10) checked it against the live site on 2026-11-21, and the bullets below describe what E1 observed.
 
 - **Link format.** Links look like `https://fuckingfast.co/<id>#<filename>`. The filename is the URL fragment, percent-decoded.
-- **Resolving a link.**
-  1. A real Chromium page loads the link.
-  2. A Turnstile token (`window.turnstileToken` or `[name="cf-turnstile-response"]`) appears.
-  3. The page runs `POST /f/<id>/go` with `HX-Request: true` and the form field `cf-turnstile-response=<token>`.
-  4. The **direct URL is the `Hx-Redirect` response header** (status 200).
-- **Downloading.** The download must reuse the browser's **cookies and User-Agent**. A Chrome-like TLS fingerprint may be needed (E2).
+- **Resolving a link** (as observed live in E1, 2026-11-21).
+  1. A real Chromium page loads the link. The download page has **no Turnstile widget** today; its DOWNLOAD button is an htmx `POST /f/<id>/go`.
+  2. If a Turnstile token (`window.turnstileToken` or `[name="cf-turnstile-response"]`) ever appears, it is sent; today the field is sent empty and that works.
+  3. The page runs `POST /f/<id>/go` with `HX-Request: true` and the form field `cf-turnstile-response=<token or empty>`.
+  4. The **direct URL is the `Hx-Redirect` response header** (status 200). Its secret is in the URL **path** (`https://dl.fuckingfast.co/dl/<secret>`), so logs must redact the path.
+  5. A removed or unknown id answers the page with **404 "Not Found"** and `/go` with **404** (tested with a synthetic id only).
+- **Automation signals.** Cloudflare refuses `/go` (403 "Just a moment..." challenge) when `navigator.webdriver` is `true`. The browser must launch with `--disable-blink-features=AutomationControlled` and without `--enable-automation`.
+- **Poisoned clearance.** A `cf_clearance` cookie (and `cf_chl_rc_ni`) issued while the browser looked automated stays bad: every later page load in that profile gets a 403 challenge that loops even after a human solves it. Deleting the `fuckingfast.co` and `cloudflare.com` cookies (including partitioned ones) clears it at once. A good `cf_clearance` lasts **one year**.
+- **Downloading.** A plain `reqwest` request with **no cookies and no special User-Agent** gets `206` from the direct URL; cookies and User-Agent are still kept as a fallback. No Chrome-like TLS fingerprint was needed (E2 not triggered).
+- **Ranges.** The download host honours a range's **start** but ignores its **end**: `Range: bytes=a-b` returns `a` to end of file with `Content-Range: bytes a-<last>/<total>`. A downloader that wants a segment must stop reading at its end itself.
 - **Cookie persistence.** A persistent browser profile keeps Cloudflare's trust cookies across restarts.
 - **Pitfalls to design against:**
   - Writing straight to the final filename with no size check at the end.
@@ -116,16 +120,17 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
   - **Linux:** `google-chrome`, `chromium`, `brave` on PATH.
   - A path set by the user in Settings overrides discovery.
   - If no browser is found, files fail with `ResolverUnavailable` and a message saying what to install.
-- **FR-8.** The browser uses a **persistent profile** in the app-data folder, so Cloudflare trust survives restarts. It is launched headful but positioned off-screen. It is not minimized, because minimized pages stall Turnstile. It is shown only when a human is needed.
+- **FR-8.** The browser uses a **persistent profile** in the app-data folder, so Cloudflare trust survives restarts. It is launched headful and asked to sit off-screen; tiling compositors ignore that (see C4). It is not minimized, because minimized pages stall Turnstile. It is shown only when a human is needed.
 - **FR-9.** One browser and one resolution run at a time. Downloads that are already running continue while another file resolves. A file only takes a download slot once it has a direct URL.
 - **FR-10.** Steps for each file:
   1. Navigate to the link.
-  2. Wait up to N seconds (default 15) for the invisible check to produce a token.
-  3. If none appears, bring the window to the front, set the file to `WaitingForUser`, and send an OS notification. Wait without a time limit until the user solves the check or pauses or cancels the file.
-  4. `POST /f/<id>/go` from inside the page, with **all values passed as JSON-encoded arguments, never string-concatenated into JavaScript**.
-  5. Read `Hx-Redirect`.
-  6. Read cookies and User-Agent from the browser.
-  7. Send the window off-screen again.
+  2. Wait up to N seconds (default 15) while the page shows a Turnstile widget or a Cloudflare challenge (navigation status 403/503) and has no token. A page with neither (today's normal case) needs no wait.
+  3. If the page is a challenge and the profile may hold a poisoned clearance (see §3), delete the site's Cloudflare cookies once and reload before involving the user.
+  4. If it is still not ready, bring the window to the front, set the file to `WaitingForUser`, and send an OS notification. Wait without a time limit until a token appears, the challenge page is replaced by the download page, or the user pauses or cancels the file.
+  5. `POST /f/<id>/go` from inside the page, with **all values passed as JSON-encoded arguments, never string-concatenated into JavaScript**.
+  6. Read `Hx-Redirect`.
+  7. Read cookies and User-Agent from the browser.
+  8. Send the window off-screen again.
 - **FR-11.** A "preflight" runs when the user starts a game: the first file resolves immediately, so any needed click happens while the user is present.
 - **FR-12.** Direct URLs are resolved just in time, right before each download or resume, and are never persisted.
 - **FR-13.** Error classification for `/go`:
@@ -297,9 +302,9 @@ These are deliberately left open. Each is a time-boxed spike, and its result goe
   - Find out how long the direct URL stays valid.
   - Find out whether cookies are needed on the download host, and whether the persistent profile avoids repeat clicks.
   - Find the markers for a removed file.
-- **E2 — HTTP client fingerprint.** If `reqwest` downloads get 403 or a Cloudflare challenge, try `wreq` (Chrome TLS impersonation) behind `HttpFetcher`.
+- **E2 — HTTP client fingerprint.** If `reqwest` downloads get 403 or a Cloudflare challenge, try `wreq` (Chrome TLS impersonation) behind `HttpFetcher`. **Not triggered by E1:** plain `reqwest` got `206` with no cookies and no User-Agent. Re-open it only if downloads start failing.
 - **E3 — Embedded webview resolver.** Implement `LinkResolver` with a hidden Tauri window. This removes the need for an external browser on Windows (WebView2). It is unknown whether it works on Linux with WebKitGTK.
-- **E4 — Segmented downloads.** Find out whether the download host allows multiple Range connections per file without being throttled.
+- **E4 — Segmented downloads.** Find out whether the download host allows multiple Range connections per file without being throttled. E1 input: one connection gave 0.25–0.55 MiB/s, and the host ignores a range's end (§3 "Ranges"), so each segment must close its connection itself.
 
 ## 11. Phases (roadmap)
 
@@ -364,7 +369,7 @@ Phase 1 must keep `Game` as the central entity, so later phases add fields and m
   1. `reqwest` with cookies taken from the browser via CDP `Network.getAllCookies` (all domains, including `cf_clearance`), sent per host, plus the browser's User-Agent.
   2. `wreq` (E2).
   3. **E5:** let the browser download the file itself (CDP `Browser.setDownloadBehavior`). If all three fail, this goes back to the owner.
-- **C4 — Window placement on Wayland.** The off-screen position is set with `--window-position` / CDP `Browser.setWindowBounds`. If the compositor ignores it, the solver window stays visible but small and behind the app window. "Show browser" raises it. This is checked during E1 on CachyOS.
+- **C4 — Window placement on Wayland.** The off-screen position is set with `--window-position` / CDP `Browser.setWindowBounds`. If the compositor ignores it, the solver window stays visible but small and behind the app window. "Show browser" raises it. **E1 result (CachyOS, Hyprland):** the compositor tiles the window on-screen under both native Wayland and XWayland, so off-screen placement does not work there; raising works. On tiling compositors the app should expect the window to be visible and say why it is there.
 - **C5 — Size rules.**
   - A known total size is required to mark a file `Done`. The first response that reports a total stores it in `bytes_total`, and later responses must agree with it, otherwise `SizeMismatch`.
   - If no total is ever reported, the file is marked `Done` on a clean end of stream, with a warning in the log. This is not expected for this host.
