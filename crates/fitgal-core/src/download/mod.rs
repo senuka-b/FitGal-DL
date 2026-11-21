@@ -34,7 +34,11 @@ use crate::resolve::BrowserCookie;
 
 // The download engine (Task 5) uses these; until it exists only the tests do.
 #[cfg_attr(not(test), allow(dead_code))]
+mod backoff;
+#[cfg_attr(not(test), allow(dead_code))]
 mod range;
+#[cfg_attr(not(test), allow(dead_code))]
+mod speed;
 
 /// A stream of body chunks. Boxed and pinned so every fetcher can return the
 /// same type, and `Send` so a download can run inside a spawned task.
