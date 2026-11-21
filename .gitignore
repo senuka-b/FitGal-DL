@@ -15,8 +15,9 @@ graphify-out/
 .superpowers/
 .impeccable/
 
-# --- Personal learning guide ---
+# --- Personal learning guide (and its locally vendored Mermaid) ---
 guide.html
+guide-assets/
 
 # --- Rust / Tauri ---
 /target/
