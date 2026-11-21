@@ -13,7 +13,9 @@ use tokio_util::sync::CancellationToken;
 use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-use crate::support::{CONTENT, FakeResolver, destination, link, no_range, tiny_policy};
+use crate::support::{
+    CONTENT, FakeResolver, FlakyFetcher, destination, link, no_range, tiny_policy,
+};
 
 /// Runs `download_file` with a real fetcher, a fresh token and a fresh channel.
 async fn run(
@@ -167,22 +169,55 @@ async fn missing_browser_is_not_retried() {
     assert_eq!(resolver.calls, 1);
 }
 
-#[tokio::test]
+#[tokio::test(start_paused = true)]
 async fn two_server_errors_then_success_after_two_backoffs() {
+    // The server only supplies a URL for the resolver; the fake fetcher
+    // answers, so the paused clock cannot trip the engine's stall timeout.
+    let server = MockServer::start().await;
+    let mut resolver = FakeResolver::pointing_at(&server);
+    let fetcher = FlakyFetcher::failing_first(2);
+    let dir = TempDir::new().unwrap();
+    let policy = RetryPolicy {
+        max_attempts: 5,
+        base: Duration::from_secs(1),
+        cap: Duration::from_secs(60),
+    };
+    let (sender, _receiver) = watch::channel(Progress::default());
+
+    let started = tokio::time::Instant::now();
+    let result = download_file(
+        &mut resolver,
+        &fetcher,
+        &link(),
+        &destination(&dir),
+        &policy,
+        &CancellationToken::new(),
+        &sender,
+    )
+    .await;
+
+    assert!(
+        matches!(result, Ok(DownloadOutcome::Done { .. })),
+        "{result:?}"
+    );
+    assert_eq!(resolver.calls, 3);
+    // Waits of 1 s and 2 s on the paused clock; jitter only adds to them.
+    assert!(started.elapsed() >= Duration::from_secs(3));
+}
+
+#[tokio::test]
+async fn retryable_resolve_error_is_retried() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
-        .respond_with(ResponseTemplate::new(503))
-        .up_to_n_times(2)
-        .with_priority(1)
-        .mount(&server)
-        .await;
-    Mock::given(method("GET"))
         .respond_with(ResponseTemplate::new(200).set_body_bytes(CONTENT.to_vec()))
-        .with_priority(2)
         .mount(&server)
         .await;
     let dir = TempDir::new().unwrap();
-    let mut resolver = FakeResolver::pointing_at(&server);
+    let refused = ResolveError::GoRejected {
+        status: 403,
+        body: "Forbidden".to_string(),
+    };
+    let mut resolver = FakeResolver::failing_first_with(refused, &server);
 
     let result = run(&mut resolver, &dir, &tiny_policy()).await;
 
@@ -190,7 +225,7 @@ async fn two_server_errors_then_success_after_two_backoffs() {
         matches!(result, Ok(DownloadOutcome::Done { .. })),
         "{result:?}"
     );
-    assert_eq!(resolver.calls, 3);
+    assert_eq!(resolver.calls, 2);
 }
 
 #[tokio::test]

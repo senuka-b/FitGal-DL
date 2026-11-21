@@ -1,6 +1,7 @@
 //! Helpers shared by the download tests.
 
 use std::collections::VecDeque;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -66,6 +67,43 @@ impl HttpFetcher for StallingFetcher {
             content_range: Some("bytes 0-9/10".to_string()),
             content_type: None,
             body: Box::pin(body),
+        })
+    }
+}
+
+/// Answers 503 to the first `failures` requests, then 200 with `CONTENT`.
+///
+/// It never touches the network, so tests can run on tokio's paused clock
+/// (real sockets and a paused clock trigger the engine's 30 s stall timeout).
+pub struct FlakyFetcher {
+    pub failures: u32,
+    requests: AtomicU32,
+}
+
+impl FlakyFetcher {
+    pub fn failing_first(failures: u32) -> FlakyFetcher {
+        FlakyFetcher {
+            failures,
+            requests: AtomicU32::new(0),
+        }
+    }
+}
+
+impl HttpFetcher for FlakyFetcher {
+    async fn fetch(&self, _request: FetchRequest<'_>) -> Result<FetchResponse, DownloadError> {
+        let seen: u32 = self.requests.fetch_add(1, Ordering::SeqCst);
+        let (status, body): (u16, &'static [u8]) = if seen < self.failures {
+            (503, b"")
+        } else {
+            (200, CONTENT)
+        };
+        let chunk: Result<Bytes, DownloadError> = Ok(Bytes::from_static(body));
+        Ok(FetchResponse {
+            status,
+            content_length: Some(body.len() as u64),
+            content_range: None,
+            content_type: None,
+            body: Box::pin(stream::iter([chunk])),
         })
     }
 }

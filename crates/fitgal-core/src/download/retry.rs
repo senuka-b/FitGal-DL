@@ -22,7 +22,7 @@ use crate::resolve::{LinkResolver, Resolved};
 /// How many times to try, and how long to wait in between.
 #[derive(Debug, Clone)]
 pub struct RetryPolicy {
-    /// Failed attempts allowed before giving up (the last failure is reported).
+    /// Total attempts, including the first (at least one attempt always runs).
     pub max_attempts: u32,
     /// The wait after the first failure; it doubles after each further one.
     pub base: Duration,
@@ -62,41 +62,65 @@ pub async fn download_file<R: LinkResolver, F: HttpFetcher>(
     let mut dest: Destination = dest.clone();
     let mut failures: u32 = 0;
     loop {
-        let resolved: Resolved = tokio::select! {
+        // A resolve failure is sorted exactly like a download failure.
+        let resolved: Result<Resolved, DownloadError> = tokio::select! {
             biased;
             _ = cancel.cancelled() => return cancelled(&dest).await,
-            result = resolver.resolve(link) => result?,
+            result = resolver.resolve(link) => result.map_err(DownloadError::from),
+        };
+        let result: Result<DownloadOutcome, DownloadError> = match resolved {
+            Ok(resolved) => download_once(fetcher, &resolved, &dest, cancel, progress).await,
+            Err(error) => Err(error),
+        };
+        let error: DownloadError = match result {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) if !error.is_retryable() => return Err(error),
+            Err(error) => error,
         };
 
-        let error: DownloadError =
-            match download_once(fetcher, &resolved, &dest, cancel, progress).await {
-                Ok(outcome) => return Ok(outcome),
-                Err(error) if !error.is_retryable() => return Err(error),
-                Err(error) => error,
-            };
-
         failures += 1;
-        if failures >= policy.max_attempts {
-            return Err(DownloadError::RetriesExhausted {
-                attempts: failures,
-                last: Box::new(error),
-            });
-        }
-
-        if dest.known_total.is_none() {
-            dest.known_total = progress.borrow().bytes_total;
-        }
-        let delay: Duration = backoff_delay(failures, policy.base, policy.cap, jitter_from_clock());
-        tracing::warn!("attempt {failures} failed ({error}); retrying in {delay:?}");
-        tokio::select! {
-            biased;
-            _ = cancel.cancelled() => return cancelled(&dest).await,
-            _ = sleep(delay) => {}
+        if let Some(outcome) =
+            wait_to_retry(error, failures, policy, &mut dest, cancel, progress).await?
+        {
+            return Ok(outcome);
         }
     }
 }
 
+/// Handles one retryable failure: gives up if the attempts are used up,
+/// otherwise remembers the total and sleeps the backoff delay.
+///
+/// `Ok(None)` means "go round again"; `Ok(Some(..))` is a cancel during the wait.
+async fn wait_to_retry(
+    error: DownloadError,
+    failures: u32,
+    policy: &RetryPolicy,
+    dest: &mut Destination,
+    cancel: &CancellationToken,
+    progress: &watch::Sender<Progress>,
+) -> Result<Option<DownloadOutcome>, DownloadError> {
+    if failures >= policy.max_attempts {
+        return Err(DownloadError::RetriesExhausted {
+            attempts: failures,
+            last: Box::new(error),
+        });
+    }
+
+    if dest.known_total.is_none() {
+        dest.known_total = progress.borrow().bytes_total;
+    }
+    let delay: Duration = backoff_delay(failures, policy.base, policy.cap, jitter_from_clock());
+    tracing::warn!("attempt {failures} failed ({error}); retrying in {delay:?}");
+    tokio::select! {
+        biased;
+        _ = cancel.cancelled() => cancelled(dest).await.map(Some),
+        _ = sleep(delay) => Ok(None),
+    }
+}
+
 /// The result for a cancel outside `download_once`: how much is on disk.
+///
+/// If measuring the `.part` file fails, the cancel becomes `Err(Io)`.
 async fn cancelled(dest: &Destination) -> Result<DownloadOutcome, DownloadError> {
     let bytes_done: u64 = part_length(&dest.part_path()).await?;
     Ok(DownloadOutcome::Cancelled { bytes_done })
