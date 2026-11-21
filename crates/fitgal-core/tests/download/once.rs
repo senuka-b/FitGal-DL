@@ -1,0 +1,488 @@
+//! Tests for `download_once`: one attempt, start to finish.
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use fitgal_core::DownloadError;
+use fitgal_core::download::{
+    Destination, DownloadOutcome, Progress, ReqwestFetcher, download_once,
+};
+use fitgal_core::resolve::Resolved;
+use tempfile::TempDir;
+use tokio::sync::watch;
+use tokio_util::sync::CancellationToken;
+use wiremock::matchers::{header, method};
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::support::{
+    CONTENT, FinalFileAppearsFetcher, HangingFetcher, StallingFetcher, destination, fake_resolved,
+    no_range, resolved_for,
+};
+
+/// Runs one real attempt against the mock server, with a fresh token and channel.
+/// Returns the result and the last progress report.
+async fn attempt(
+    server: &MockServer,
+    destination: &Destination,
+) -> (Result<DownloadOutcome, DownloadError>, Progress) {
+    let fetcher = ReqwestFetcher::new().unwrap();
+    let (sender, receiver) = watch::channel(Progress::default());
+    let result = download_once(
+        &fetcher,
+        &resolved_for(server),
+        destination,
+        &CancellationToken::new(),
+        &sender,
+    )
+    .await;
+    let progress: Progress = *receiver.borrow();
+    (result, progress)
+}
+
+/// Creates the folder and writes `<filename>.part` with `bytes`.
+fn write_part(destination: &Destination, bytes: &[u8]) {
+    std::fs::create_dir_all(&destination.folder).unwrap();
+    std::fs::write(destination.part_path(), bytes).unwrap();
+}
+
+fn read(path: PathBuf) -> Vec<u8> {
+    std::fs::read(path).unwrap()
+}
+
+/// A 206 reply for a resume from byte 4.
+fn partial(content_range: &str, body: &[u8]) -> ResponseTemplate {
+    ResponseTemplate::new(206)
+        .insert_header("content-range", content_range)
+        .set_body_bytes(body.to_vec())
+}
+
+#[tokio::test]
+async fn fresh_download_writes_verifies_and_renames() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(no_range())
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(CONTENT.to_vec()))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+
+    let (result, progress) = attempt(&server, &destination).await;
+
+    assert_eq!(
+        result.unwrap(),
+        DownloadOutcome::Done {
+            path: destination.final_path(),
+            total: 10
+        }
+    );
+    assert_eq!(read(destination.final_path()), CONTENT);
+    assert!(!destination.part_path().exists());
+    assert_eq!(progress.bytes_done, 10);
+    assert_eq!(progress.bytes_total, Some(10));
+}
+
+#[tokio::test]
+async fn resume_sends_an_open_range_and_appends() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header("range", "bytes=4-"))
+        .respond_with(partial("bytes 4-9/10", b"456789"))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"0123");
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(
+        result,
+        Ok(DownloadOutcome::Done { total: 10, .. })
+    ));
+    assert_eq!(read(destination.final_path()), CONTENT);
+}
+
+#[tokio::test]
+async fn resume_ignores_a_wrong_content_range_end() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header("range", "bytes=4-"))
+        .respond_with(partial("bytes 4-99999/10", b"456789"))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"0123");
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(result, Ok(DownloadOutcome::Done { .. })));
+    assert_eq!(read(destination.final_path()), CONTENT);
+}
+
+#[tokio::test]
+async fn server_ignoring_range_restarts_from_zero() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(CONTENT.to_vec()))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"XXXX");
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(result, Ok(DownloadOutcome::Done { .. })));
+    assert_eq!(read(destination.final_path()), CONTENT);
+}
+
+#[tokio::test]
+async fn unsatisfiable_range_with_our_length_verifies_without_a_body() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(416).insert_header("content-range", "bytes */10"))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, CONTENT);
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(
+        result,
+        Ok(DownloadOutcome::Done { total: 10, .. })
+    ));
+    assert_eq!(read(destination.final_path()), CONTENT);
+}
+
+#[tokio::test]
+async fn unsatisfiable_range_with_another_total_restarts_from_zero() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(header("range", "bytes=12-"))
+        .respond_with(ResponseTemplate::new(416).insert_header("content-range", "bytes */10"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(no_range())
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(CONTENT.to_vec()))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"0123456789AB");
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(result, Ok(DownloadOutcome::Done { .. })));
+    assert_eq!(read(destination.final_path()), CONTENT);
+}
+
+#[tokio::test]
+async fn body_ending_before_the_total_is_incomplete_and_keeps_the_part() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(no_range())
+        .respond_with(partial("bytes 0-9/10", b"0123"))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(
+        result,
+        Err(DownloadError::Incomplete {
+            expected: 10,
+            actual: 4
+        })
+    ));
+    assert_eq!(read(destination.part_path()), b"0123");
+    assert!(!destination.final_path().exists());
+}
+
+#[tokio::test]
+async fn total_different_from_the_known_total_is_size_mismatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'x'; 12]))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let mut destination = destination(&dir);
+    destination.known_total = Some(10);
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(
+        result,
+        Err(DownloadError::SizeMismatch {
+            expected: 10,
+            actual: 12
+        })
+    ));
+    assert!(!destination.final_path().exists());
+}
+
+#[tokio::test]
+async fn body_longer_than_total_is_size_mismatch() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(partial("bytes 0-4/5", CONTENT))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(
+        result,
+        Err(DownloadError::SizeMismatch {
+            expected: 5,
+            actual: 10
+        })
+    ));
+    assert!(!destination.final_path().exists());
+    assert!(read(destination.part_path()).len() <= 5);
+}
+
+#[tokio::test]
+async fn not_found_is_file_removed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+
+    let (result, _) = attempt(&server, &destination(&dir)).await;
+
+    assert!(matches!(result, Err(DownloadError::FileRemoved)));
+}
+
+#[tokio::test]
+async fn html_body_is_unexpected_and_not_written() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .insert_header("content-type", "text/html; charset=utf-8")
+                .set_body_bytes(b"<html>".to_vec()),
+        )
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(result, Err(DownloadError::UnexpectedBody)));
+    assert!(!destination.part_path().exists());
+}
+
+#[tokio::test]
+async fn existing_final_file_without_part_is_destination_exists() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    std::fs::create_dir_all(&destination.folder).unwrap();
+    std::fs::write(destination.final_path(), b"old").unwrap();
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(
+        matches!(result, Err(DownloadError::DestinationExists(path)) if path == destination.final_path())
+    );
+    assert_eq!(read(destination.final_path()), b"old");
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn wrong_start_twice_fails_after_one_restart() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(partial("bytes 7-9/10", b"789"))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"0123");
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(result, Err(DownloadError::HttpStatus(206))));
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 2);
+    assert!(!requests[1].headers.contains_key("range"));
+}
+
+/// Runs `download_once` with the stalling fetcher; the caller picks the token.
+async fn stalled_attempt(
+    destination: &Destination,
+    cancel: &CancellationToken,
+) -> Result<DownloadOutcome, DownloadError> {
+    let resolved: Resolved = fake_resolved();
+    let (sender, _receiver) = watch::channel(Progress::default());
+    let fetcher = StallingFetcher {
+        first_chunk: b"0123",
+    };
+    download_once(&fetcher, &resolved, destination, cancel, &sender).await
+}
+
+#[tokio::test]
+async fn cancel_during_the_body_returns_cancelled_within_one_second_and_keeps_the_part() {
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    let cancel = CancellationToken::new();
+    let canceller = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        canceller.cancel();
+    });
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        stalled_attempt(&destination, &cancel),
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Ok(Ok(DownloadOutcome::Cancelled { bytes_done: 4 }))
+    ));
+    assert_eq!(read(destination.part_path()), b"0123");
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_body_is_a_network_error() {
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+
+    let result = stalled_attempt(&destination, &CancellationToken::new()).await;
+
+    assert!(matches!(result, Err(DownloadError::Network(_))));
+    assert_eq!(read(destination.part_path()), b"0123");
+}
+
+#[tokio::test]
+async fn final_file_appearing_mid_download_is_not_overwritten() {
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"0123");
+    let fetcher = FinalFileAppearsFetcher {
+        final_path: destination.final_path(),
+    };
+    let (sender, _receiver) = watch::channel(Progress::default());
+
+    let result = download_once(
+        &fetcher,
+        &fake_resolved(),
+        &destination,
+        &CancellationToken::new(),
+        &sender,
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(DownloadError::DestinationExists(path)) if path == destination.final_path())
+    );
+    assert_eq!(read(destination.final_path()), b"old");
+    assert_eq!(read(destination.part_path()), CONTENT);
+}
+
+#[tokio::test]
+async fn existing_final_file_with_a_part_is_refused_before_any_request() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"0123");
+    std::fs::write(destination.final_path(), b"old").unwrap();
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(result, Err(DownloadError::DestinationExists(_))));
+    assert_eq!(read(destination.part_path()), b"0123");
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
+/// Runs `download_once` with the hanging fetcher; the caller picks the token.
+async fn hanging_attempt(
+    destination: &Destination,
+    cancel: &CancellationToken,
+) -> Result<DownloadOutcome, DownloadError> {
+    let (sender, _receiver) = watch::channel(Progress::default());
+    download_once(
+        &HangingFetcher,
+        &fake_resolved(),
+        destination,
+        cancel,
+        &sender,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_for_the_headers_returns_cancelled_within_one_second() {
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    let cancel = CancellationToken::new();
+    let canceller = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        canceller.cancel();
+    });
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        hanging_attempt(&destination, &cancel),
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Ok(Ok(DownloadOutcome::Cancelled { bytes_done: 0 }))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_headers_are_a_network_error() {
+    let dir = TempDir::new().unwrap();
+
+    let result = hanging_attempt(&destination(&dir), &CancellationToken::new()).await;
+
+    assert!(matches!(result, Err(DownloadError::Network(_))));
+}
+
+#[tokio::test]
+async fn redirect_does_not_send_a_referer() {
+    let target = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(CONTENT.to_vec()))
+        .mount(&target)
+        .await;
+    let origin = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/elsewhere", target.uri()).as_str()),
+        )
+        .mount(&origin)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+
+    let (result, _) = attempt(&origin, &destination).await;
+
+    assert!(
+        matches!(result, Ok(DownloadOutcome::Done { .. })),
+        "{result:?}"
+    );
+    let requests = target.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].headers.contains_key("referer"));
+}
