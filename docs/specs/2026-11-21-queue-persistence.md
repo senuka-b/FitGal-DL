@@ -186,7 +186,7 @@ UI / CLI ───────────────────────�
 
 After every command or finished task the manager runs `schedule`, then marks the state dirty if anything changed.
 
-Each running file has a `Running { cancel: CancellationToken, progress: watch::Receiver<Progress>, stop: Option<StopIntent> }` entry in a `HashMap<FileId, Running>` that only the manager touches. `StopIntent` is `Pause`, `Requeue` (a limit cut), `Remove { delete_files: bool }` or `Redownload`. A stop **cancels the token and records the intent**; the file's new state is set when `TaskFinished` arrives, so a slot is freed only once the task has really stopped. A later user stop replaces a `Requeue` intent (pause wins over requeue); any other existing intent is kept.
+Each running file has a `Running { cancel: CancellationToken, progress: watch::Receiver<Progress>, stop: Option<StopIntent> }` entry in a `HashMap<FileId, Running>` that only the manager touches. `StopIntent` is `Pause`, `Requeue` (a limit cut), `Remove { delete_files: bool }` or `Redownload`. A stop **cancels the token and records the intent**; the file's new state is set when `TaskFinished` arrives, so a slot is freed only once the task has really stopped. When a second stop arrives before the task ends, the stronger intent wins: `Remove` > `Redownload` > `Pause` > `Requeue`. Two `Remove`s keep `delete_files = true` if either asked for it. So "pause, then remove" removes, and a pending limit cut never hides a user's pause.
 
 ### Scheduling (`schedule.rs`, pure)
 
@@ -222,7 +222,8 @@ The fetcher is shared by clone (`F: HttpFetcher + Clone + Send + Sync + 'static`
 
 | Result | Stop intent | New state |
 |---|---|---|
-| `Ok(Done { total })` | any | `Done`, `bytes_done = bytes_total = total` (a pause that came too late loses: the file is done) |
+| `Ok(Done { total })` | none, `Pause` or `Requeue` | `Done`, `bytes_done = bytes_total = total` (a pause that came too late loses: the file is done) |
+| `Ok(Done { total })` | `Remove` / `Redownload` | the intent is honoured as in the rows below (the user asked for the file to go or to start over) |
 | `Ok(Cancelled { bytes_done })` | `Pause` | `Paused` |
 | `Ok(Cancelled { bytes_done })` | `Requeue` | `Queued` |
 | `Ok(Cancelled)` or `Err` | `Remove { delete_files }` | removed from its game; if `delete_files`, delete `.part` and the final file |
