@@ -40,6 +40,9 @@ mod range;
 #[cfg_attr(not(test), allow(dead_code))]
 mod speed;
 
+pub mod fetcher;
+pub use fetcher::ReqwestFetcher;
+
 /// A stream of body chunks. Boxed and pinned so every fetcher can return the
 /// same type, and `Send` so a download can run inside a spawned task.
 pub type BodyStream = Pin<Box<dyn Stream<Item = Result<Bytes, DownloadError>> + Send>>;
