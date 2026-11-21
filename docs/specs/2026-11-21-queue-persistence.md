@@ -12,7 +12,7 @@ A CLI example (`examples/queue.rs`) drives the queue end to end, so the owner ca
 
 1. One `QueueManager` task owns every `Game` and `File`. Other code talks to it only through an `mpsc` command channel and listens to a `broadcast` event channel. There is no shared `Mutex` (requirements §7).
 2. The file state machine of §4 is a set of pure functions with unit tests.
-3. At most `max_concurrent` files hold a download slot (default 3, range 1–8, changeable live). A file takes its slot **before** it resolves (C1).
+3. At most `max_concurrent` files hold a download slot (default 3, range 1–8, changeable live). A file takes its slot **before** it resolves (C1). Lowering the limit stops the extra running files at once (see "Lowering `max_concurrent`").
 4. While the resolver waits for a human click, no queued file starts. Files that are already downloading keep going (C2).
 5. Per-file, per-game and global actions from FR-21 work, including pause (within 1 s, FR-19), retry, redownload and remove.
 6. State is saved to one JSON file with atomic writes, at most once per second, and flushed on shutdown (FR-22). A crash loses at most about 1 s of state and never produces a false `Done` (NFR-2).
@@ -136,6 +136,7 @@ pub enum FailReason {
 | active | task ends `Done` | `Done` |
 | active | task ends with an error | `Failed(reason)` |
 | active | task ends `Cancelled` after a pause | `Paused` |
+| active | task ends `Cancelled` after a limit cut | `Queued` (the `.part` file stays; `attempts` unchanged) |
 | `Queued` | pause | `Paused` (no task to stop) |
 | `Paused` | start / resume | `Queued` |
 | `Failed` | retry | `Queued`, `attempts = 0`, `last_error = None` |
@@ -185,7 +186,7 @@ UI / CLI ───────────────────────�
 
 After every command or finished task the manager runs `schedule`, then marks the state dirty if anything changed.
 
-Each running file has a `Running { cancel: CancellationToken, progress: watch::Receiver<Progress>, stop: Option<StopIntent> }` entry in a `HashMap<FileId, Running>` that only the manager touches. `StopIntent` is `Pause`, `Remove { delete_files: bool }` or `Redownload`. A stop **cancels the token and records the intent**; the file's new state is set when `TaskFinished` arrives, so a slot is freed only once the task has really stopped.
+Each running file has a `Running { cancel: CancellationToken, progress: watch::Receiver<Progress>, stop: Option<StopIntent> }` entry in a `HashMap<FileId, Running>` that only the manager touches. `StopIntent` is `Pause`, `Requeue` (a limit cut), `Remove { delete_files: bool }` or `Redownload`. A stop **cancels the token and records the intent**; the file's new state is set when `TaskFinished` arrives, so a slot is freed only once the task has really stopped. A later user stop replaces a `Requeue` intent (pause wins over requeue); any other existing intent is kept.
 
 ### Scheduling (`schedule.rs`, pure)
 
@@ -194,7 +195,18 @@ Each running file has a `Running { cancel: CancellationToken, progress: watch::R
 - returns nothing while `resolver_waiting` is true (C2);
 - otherwise returns up to `max_concurrent - running` `Queued` files, games in add order and files in paste order.
 
-Lowering `max_concurrent` below the running count stops nothing; no new file starts until the count drops (builder call: never interrupt running work).
+### Lowering `max_concurrent`
+
+`SetMaxConcurrent(n)` with `n` below the number of running files stops the extra ones straight away. They go back to `Queued`, not `Paused`: the user did not pause them, so they start again on their own when a slot frees, resuming from their `.part` files.
+
+`fn pick_to_stop(games: &[Game], stopping: &HashSet<FileId>, max_concurrent: usize) -> Vec<FileId>` (pure, in `schedule.rs`) picks which. Files that already have a stop intent (`stopping`) don't count as running and aren't picked again. It stops `running - max_concurrent` files, choosing in this order:
+
+1. **Files that are not moving bytes first:** `Retrying`, `WaitingForUser`, `Resolving`. Stopping them throws nothing away: no connection is open and no bytes are in flight. Stopping a `WaitingForUser` file also frees the resolver (C2).
+2. **Then `Downloading` files.** Stopping one closes its connection; its bytes stay in the `.part` file, so the cost is one re-resolve and one new request later.
+3. **Within each group, the file that comes last in queue order first** (the latest game, then the latest file in it). That is exactly the reverse of `pick_next`, so the files left running are the earliest ones in the queue, and when slots free up later, the scheduler restarts the stopped files in the same order. Choosing by "least progress" instead would fight the scheduler: it would stop a file that `pick_next` restarts first.
+4. **`Verifying` files are never stopped.** They are a moment from `Done`, and stopping one would only repeat the size check. If only `Verifying` files are over the limit, the queue runs over it briefly, until they finish.
+
+Raising the limit just runs `pick_next` again.
 
 ### Download tasks
 
@@ -212,6 +224,7 @@ The fetcher is shared by clone (`F: HttpFetcher + Clone + Send + Sync + 'static`
 |---|---|---|
 | `Ok(Done { total })` | any | `Done`, `bytes_done = bytes_total = total` (a pause that came too late loses: the file is done) |
 | `Ok(Cancelled { bytes_done })` | `Pause` | `Paused` |
+| `Ok(Cancelled { bytes_done })` | `Requeue` | `Queued` |
 | `Ok(Cancelled)` or `Err` | `Remove { delete_files }` | removed from its game; if `delete_files`, delete `.part` and the final file |
 | `Ok(Cancelled)` or `Err` | `Redownload` | delete `.part` and the final file, reset, `Queued` |
 | `Err(e)` | none | `Failed(FailReason::from_error(&e))`, `last_error = e.to_string()`, `attempts` from `RetriesExhausted` or 1 |
@@ -332,6 +345,7 @@ Unit (pure):
 
 Manager (tokio tests with a fake `LinkResolver` and a fake `HttpFetcher` that streams a chunk and can hang, like the engine tests; each test in a `tempfile` folder):
 - with 5 queued files and `max_concurrent = 2`, never more than 2 are active, and all 5 finish `Done`;
+- lowering `max_concurrent` from 3 to 1 stops two running files within 1 s, they end `Queued` with their `.part` files kept, the earliest file keeps downloading, and the stopped ones restart (resuming) after it finishes;
 - a slot is taken before resolving (C1): with `max_concurrent = 1`, the second file is not even resolved until the first ends;
 - while the fake resolver reports waiting, no new file starts, a running download keeps progressing, and `ResolverWaiting` is sent (C2);
 - pausing the waiting file releases the resolver, and the next file resolves (C2);
@@ -362,7 +376,7 @@ Engine additions: `Progress.phase` goes `Resolving → Downloading → Verifying
 - Active states are saved as `paused`.
 - A corrupt state file is moved aside, not deleted, and the queue starts empty.
 - C8 "exists" is handled by adopting the final file as `.part`, so the engine's own 416/resume rules verify it. A shorter existing file resumes instead of asking.
-- Lowering `max_concurrent` never stops running downloads.
+- Lowering `max_concurrent` stops the extra running files and requeues them (not pauses), idle ones first, then the latest in queue order; `Verifying` files are never stopped.
 - Events go over `broadcast`; a lagging listener re-reads a snapshot.
 - `created_at` is Unix seconds from `SystemTime`, no date crate.
 - The game folder is never deleted by the app.
