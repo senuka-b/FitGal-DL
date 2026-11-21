@@ -1,10 +1,11 @@
 //! `ChromeResolver`: resolves links by driving an installed Chromium-family
 //! browser over the Chrome DevTools Protocol (CDP), using `chromiumoxide`.
 //!
-//! The flow per link (requirements FR-10):
+//! The flow per link (requirements FR-10, without its cookie-reset step):
 //! 1. open the link in the browser's one tab;
-//! 2. wait for Cloudflare Turnstile to produce a token (invisible check);
-//! 3. if none appears, raise the window and wait for a human click;
+//! 2. if the page shows a Turnstile widget or a Cloudflare challenge, wait a
+//!    little for it to clear by itself (today's download page shows neither);
+//! 3. if it doesn't clear, raise the window and wait for a human click;
 //! 4. `POST /f/<id>/go` from inside the page and read the `Hx-Redirect` header;
 //! 5. copy the browser's cookies and User-Agent for the downloader.
 //!
@@ -290,7 +291,7 @@ impl ChromeResolver {
         Ok(())
     }
 
-    /// The whole resolution of one link (FR-10, steps 1–7).
+    /// The whole resolution of one link (FR-10, without the cookie reset).
     async fn resolve_link(&mut self, link: &ParsedLink) -> Result<Resolved, ResolveError> {
         self.page.goto(link.url().as_str()).await?;
         let info: PageInfo = self.page.evaluate(PAGE_INFO_JS).await?.into_value()?;
