@@ -15,7 +15,8 @@ use wiremock::matchers::{header, method};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::support::{
-    CONTENT, StallingFetcher, destination, fake_resolved, no_range, resolved_for,
+    CONTENT, FinalFileAppearsFetcher, HangingFetcher, StallingFetcher, destination, fake_resolved,
+    no_range, resolved_for,
 };
 
 /// Runs one real attempt against the mock server, with a fresh token and channel.
@@ -366,4 +367,122 @@ async fn stalled_body_is_a_network_error() {
 
     assert!(matches!(result, Err(DownloadError::Network(_))));
     assert_eq!(read(destination.part_path()), b"0123");
+}
+
+#[tokio::test]
+async fn final_file_appearing_mid_download_is_not_overwritten() {
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"0123");
+    let fetcher = FinalFileAppearsFetcher {
+        final_path: destination.final_path(),
+    };
+    let (sender, _receiver) = watch::channel(Progress::default());
+
+    let result = download_once(
+        &fetcher,
+        &fake_resolved(),
+        &destination,
+        &CancellationToken::new(),
+        &sender,
+    )
+    .await;
+
+    assert!(
+        matches!(result, Err(DownloadError::DestinationExists(path)) if path == destination.final_path())
+    );
+    assert_eq!(read(destination.final_path()), b"old");
+    assert_eq!(read(destination.part_path()), CONTENT);
+}
+
+#[tokio::test]
+async fn existing_final_file_with_a_part_is_refused_before_any_request() {
+    let server = MockServer::start().await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    write_part(&destination, b"0123");
+    std::fs::write(destination.final_path(), b"old").unwrap();
+
+    let (result, _) = attempt(&server, &destination).await;
+
+    assert!(matches!(result, Err(DownloadError::DestinationExists(_))));
+    assert_eq!(read(destination.part_path()), b"0123");
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
+/// Runs `download_once` with the hanging fetcher; the caller picks the token.
+async fn hanging_attempt(
+    destination: &Destination,
+    cancel: &CancellationToken,
+) -> Result<DownloadOutcome, DownloadError> {
+    let (sender, _receiver) = watch::channel(Progress::default());
+    download_once(
+        &HangingFetcher,
+        &fake_resolved(),
+        destination,
+        cancel,
+        &sender,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn cancel_while_waiting_for_the_headers_returns_cancelled_within_one_second() {
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+    let cancel = CancellationToken::new();
+    let canceller = cancel.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        canceller.cancel();
+    });
+
+    let result = tokio::time::timeout(
+        Duration::from_secs(1),
+        hanging_attempt(&destination, &cancel),
+    )
+    .await;
+
+    assert!(matches!(
+        result,
+        Ok(Ok(DownloadOutcome::Cancelled { bytes_done: 0 }))
+    ));
+}
+
+#[tokio::test(start_paused = true)]
+async fn stalled_headers_are_a_network_error() {
+    let dir = TempDir::new().unwrap();
+
+    let result = hanging_attempt(&destination(&dir), &CancellationToken::new()).await;
+
+    assert!(matches!(result, Err(DownloadError::Network(_))));
+}
+
+#[tokio::test]
+async fn redirect_does_not_send_a_referer() {
+    let target = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(CONTENT.to_vec()))
+        .mount(&target)
+        .await;
+    let origin = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(302)
+                .insert_header("location", format!("{}/elsewhere", target.uri()).as_str()),
+        )
+        .mount(&origin)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let destination = destination(&dir);
+
+    let (result, _) = attempt(&origin, &destination).await;
+
+    assert!(
+        matches!(result, Ok(DownloadOutcome::Done { .. })),
+        "{result:?}"
+    );
+    let requests = target.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 1);
+    assert!(!requests[0].headers.contains_key("referer"));
 }

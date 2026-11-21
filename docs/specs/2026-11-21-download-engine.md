@@ -149,7 +149,7 @@ The variants map onto the requirements' failure reasons (§4):
 
 ### One attempt (`download_once`)
 
-1. If `<filename>` exists and `<filename>.part` does not, return `DestinationExists`. Never overwrite a finished file.
+1. If `<filename>` exists, return `DestinationExists` before any request, and leave any `.part` file alone. Never overwrite a finished file.
 2. `len` = length of `.part` (0 if it doesn't exist). Create the folder if needed.
 3. Send the request with `start = None` if `len == 0`, else `Some(len)`.
 4. Decide from the response (a pure function in `range.rs`, unit-tested):

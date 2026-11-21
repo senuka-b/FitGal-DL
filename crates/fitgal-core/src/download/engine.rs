@@ -91,12 +91,10 @@ pub(crate) async fn part_length(path: &Path) -> Result<u64, DownloadError> {
     }
 }
 
-/// Refuses to start if a finished file is already there (and no `.part` file
-/// says we are resuming), then creates the folder.
+/// Refuses to start if a finished file is already there (any `.part` file is
+/// kept), then creates the folder.
 async fn prepare_destination(dest: &Destination) -> Result<(), DownloadError> {
-    let final_exists: bool = tokio::fs::try_exists(dest.final_path()).await?;
-    let part_exists: bool = tokio::fs::try_exists(dest.part_path()).await?;
-    if final_exists && !part_exists {
+    if tokio::fs::try_exists(dest.final_path()).await? {
         return Err(DownloadError::DestinationExists(dest.final_path()));
     }
     tokio::fs::create_dir_all(&dest.folder).await?;
@@ -190,6 +188,7 @@ async fn fetch_or_cancel<F: HttpFetcher>(
         user_agent: &resolved.user_agent,
         start: (part_len > 0).then_some(part_len),
     };
+    tracing::debug!(start = ?request.start, "requesting the file");
     // `biased` checks the branches in order, so a cancel always wins.
     tokio::select! {
         biased;
@@ -301,7 +300,8 @@ async fn finish_file(
     if total.is_none() {
         tracing::warn!("the server reported no total size, so the size could not be verified");
     }
-    // `rename` silently replaces an existing file on Linux, so look first (decision 7).
+    // `rename` silently replaces an existing file on Linux, so look first
+    // (decision 7). Best effort: a file created after this check is still replaced.
     if tokio::fs::try_exists(dest.final_path()).await? {
         return Err(DownloadError::DestinationExists(dest.final_path()));
     }

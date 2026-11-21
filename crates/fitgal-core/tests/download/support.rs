@@ -1,6 +1,7 @@
 //! Helpers shared by the download tests.
 
 use std::collections::VecDeque;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::Duration;
 
@@ -67,6 +68,35 @@ impl HttpFetcher for StallingFetcher {
             content_range: Some("bytes 0-9/10".to_string()),
             content_type: None,
             body: Box::pin(body),
+        })
+    }
+}
+
+/// Never answers the request, like a host that accepts the connection and goes silent.
+pub struct HangingFetcher;
+
+impl HttpFetcher for HangingFetcher {
+    async fn fetch(&self, _request: FetchRequest<'_>) -> Result<FetchResponse, DownloadError> {
+        std::future::pending().await
+    }
+}
+
+/// Creates `final_path` while the request is in flight, then answers 206 "bytes 4-9/10".
+/// Stands in for another process finishing the same file mid-download.
+pub struct FinalFileAppearsFetcher {
+    pub final_path: PathBuf,
+}
+
+impl HttpFetcher for FinalFileAppearsFetcher {
+    async fn fetch(&self, _request: FetchRequest<'_>) -> Result<FetchResponse, DownloadError> {
+        std::fs::write(&self.final_path, b"old").unwrap();
+        let chunk: Result<Bytes, DownloadError> = Ok(Bytes::from_static(b"456789"));
+        Ok(FetchResponse {
+            status: 206,
+            content_length: None,
+            content_range: Some("bytes 4-9/10".to_string()),
+            content_type: None,
+            body: Box::pin(stream::iter([chunk])),
         })
     }
 }
