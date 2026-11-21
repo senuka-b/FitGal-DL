@@ -102,7 +102,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
 ```
 
 - `WaitingForUser` means Cloudflare needs a click. It is **not** a failure and does not time out into `Failed`.
-- Failure reasons are typed: `FileRemoved`, `HttpStatus(code)`, `SizeMismatch`, `Io`, `ResolverUnavailable` (no browser found), and `RetriesExhausted`.
+- Failure reasons are typed: `FileRemoved`, `HttpStatus(code)`, `SizeMismatch`, `Incomplete` (the file ended short of its total), `Network`, `UnexpectedBody` (an HTML page instead of the file), `Io`, `ResolverUnavailable` (no browser found), and `RetriesExhausted`.
 
 ## 5. Functional requirements
 
@@ -147,8 +147,10 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
   - A `206` response whose `Content-Range` start matches appends to the file; the range end is ignored (the host reports it wrong, §3).
   - A `200` response truncates the file and starts over.
   - A `416` response whose total equals the length goes straight to verification.
-- **FR-17.** Verification: the `.part` length must equal the total size, taken from `Content-Length` or the `/total` part of `Content-Range`. If it matches, the `.part` file is renamed to the final name. A mismatch gives `SizeMismatch`, keeps the `.part` file, and offers a retry.
-- **FR-18.** Retry: network, timeout and 5xx errors retry automatically, up to 5 attempts, with exponential backoff of 2, 4, 8, 16, 32 seconds capped at 60 seconds, plus jitter. Each retry re-resolves the link. `FileRemoved` is never retried automatically. A manual retry resets `attempts` to 0.
+- **FR-17.** Verification: the `.part` length must equal the total size, taken from `Content-Length` or the `/total` part of `Content-Range`. If it matches, the `.part` file is renamed to the final name. The `.part` file is kept on every failure.
+  - A file shorter than the total gives `Incomplete`, which is retried automatically (FR-18).
+  - A file longer than the total, or a total that disagrees between responses, gives `SizeMismatch`, which offers a manual retry.
+- **FR-18.** Retry: network, timeout, 5xx and `Incomplete` errors retry automatically, up to 5 attempts in total, with exponential backoff of 2, 4, 8 and 16 seconds (capped at 60 seconds), plus jitter. Each retry re-resolves the link. `FileRemoved` is never retried automatically. A manual retry resets `attempts` to 0.
 - **FR-19.** Pause and cancel use cancellation tokens (`tokio_util::sync::CancellationToken`), not polled flags, and must take effect within 1 second.
   - **Pause** keeps the `.part` file.
   - **Remove** asks whether to also delete files on disk.
