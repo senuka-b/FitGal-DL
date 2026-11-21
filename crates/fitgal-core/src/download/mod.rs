@@ -19,8 +19,8 @@
 //! be swappable (experiment E2 tries `wreq`, E5 lets the browser download the
 //! file), and tests use a fake fetcher that can pause in the middle of a body.
 //!
-//! This file holds the public types; the functions named above are added in
-//! later files of this module.
+//! `download_file` lives in `retry.rs`, `download_once` in `engine.rs`, and
+//! `ReqwestFetcher` in `fetcher.rs`. This file holds the public types.
 
 use std::path::PathBuf;
 use std::pin::Pin;

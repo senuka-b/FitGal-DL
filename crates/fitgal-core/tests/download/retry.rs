@@ -317,3 +317,31 @@ async fn cancel_while_resolving_returns_cancelled() {
         "{result:?}"
     );
 }
+
+fn assert_send<T: Send>(_value: &T) {}
+
+/// The queue will `tokio::spawn` downloads, so the future must be `Send`.
+/// This only has to compile; the future is never awaited.
+#[test]
+fn download_file_future_is_send() {
+    let dir = TempDir::new().unwrap();
+    let mut resolver = FakeResolver::hanging();
+    let fetcher = ReqwestFetcher::new().unwrap();
+    let (sender, _receiver) = watch::channel(Progress::default());
+    let destination = destination(&dir);
+    let link = link();
+    let policy = tiny_policy();
+    let cancel = CancellationToken::new();
+
+    let future = download_file(
+        &mut resolver,
+        &fetcher,
+        &link,
+        &destination,
+        &policy,
+        &cancel,
+        &sender,
+    );
+
+    assert_send(&future);
+}
