@@ -27,6 +27,9 @@ pub enum FileEvent {
     Start,
     /// The user retries a failed file.
     Retry,
+    /// The task was stopped because `max_concurrent` was lowered; the file
+    /// waits for a slot again instead of pausing.
+    Requeued,
     /// Redownload: the files are deleted and the file starts from scratch.
     Reset,
 }
@@ -60,6 +63,7 @@ pub fn apply(status: &FileStatus, event: &FileEvent) -> Option<FileStatus> {
 
         (FileStatus::Paused, FileEvent::Start) => Some(FileStatus::Queued),
         (FileStatus::Failed(_), FileEvent::Retry) => Some(FileStatus::Queued),
+        (current, FileEvent::Requeued) if current.is_active() => Some(FileStatus::Queued),
 
         (_, FileEvent::Reset) => Some(FileStatus::Queued),
 
@@ -363,6 +367,29 @@ mod tests {
             .chain(&[FileStatus::Queued, FileStatus::Paused])
         {
             assert_eq!(apply(status, &FileEvent::Retry), None, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn every_active_file_goes_back_to_queued_when_requeued() {
+        for status in ACTIVE {
+            assert_eq!(
+                apply(&status, &FileEvent::Requeued),
+                Some(FileStatus::Queued),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn idle_files_ignore_requeued() {
+        for status in [
+            FileStatus::Queued,
+            FileStatus::Paused,
+            failed(),
+            FileStatus::Done,
+        ] {
+            assert_eq!(apply(&status, &FileEvent::Requeued), None, "{status:?}");
         }
     }
 
