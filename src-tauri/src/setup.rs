@@ -1,0 +1,117 @@
+//! Startup, in the order the app needs it: app-data folder, logging,
+//! settings, resolver, queue, settings owner, shared state.
+//!
+//! This is startup code, so it may fail loudly. A bad settings file or
+//! queue file is reported to the user in a dialog and the app then exits,
+//! rather than running with data it does not understand.
+
+use std::error::Error;
+use std::path::{Path, PathBuf};
+
+use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+use fitgal_core::queue::worker::{WindowControl, spawn_resolver_worker};
+use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
+use fitgal_core::resolve::LazyResolver;
+use fitgal_core::store::{Settings, app_data_dir, load_settings};
+use tauri::{App, Manager};
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tokio::sync::{mpsc, watch};
+use tokio::task::JoinHandle;
+
+use crate::logging::init_logging;
+use crate::settings::{SettingsHandle, spawn_settings_owner};
+use crate::state::{AppState, LogGuard};
+
+/// What starting the resolver worker and the queue produced.
+struct Core {
+    queue: QueueHandle,
+    window: WindowControl,
+    /// The resolver worker. It ends once the queue lets go of its client, and
+    /// then hands back the resolver so the browser can be closed.
+    worker: JoinHandle<LazyResolver>,
+}
+
+/// Tauri's `setup` hook.
+pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
+    let data_dir: PathBuf = app_data_dir()?;
+    std::fs::create_dir_all(&data_dir)?;
+    app.manage(LogGuard(init_logging(&data_dir)));
+    tracing::info!(data_dir = %data_dir.display(), "starting");
+
+    let settings: Settings = match load_settings(&data_dir) {
+        Ok(settings) => settings,
+        Err(error) => {
+            abort_startup(app, &format!("The settings could not be read: {error}."));
+            return Ok(());
+        }
+    };
+    let (settings_sender, settings_receiver) = watch::channel(settings.clone());
+
+    let core: Core = match start_core(&data_dir, &settings, settings_receiver) {
+        Ok(core) => core,
+        Err(error) => {
+            abort_startup(app, &format!("The app could not start: {error}."));
+            return Ok(());
+        }
+    };
+    // The worker runs detached until a later step takes over its handle to
+    // close the browser at shutdown.
+    let _worker: JoinHandle<LazyResolver> = core.worker;
+    let settings_handle: SettingsHandle =
+        spawn_settings_owner(data_dir.clone(), settings_sender, core.queue.clone());
+    app.manage(AppState {
+        queue: core.queue,
+        settings: settings_handle,
+        window: core.window,
+        data_dir,
+    });
+    Ok(())
+}
+
+/// Starts the resolver worker and the queue. Both spawn tasks, so this runs
+/// inside Tauri's async runtime. The browser is not launched here: the lazy
+/// resolver starts it at the first resolve.
+fn start_core(
+    data_dir: &Path,
+    settings: &Settings,
+    settings_receiver: watch::Receiver<Settings>,
+) -> Result<Core, Box<dyn Error>> {
+    tauri::async_runtime::block_on(async {
+        let (events, worker_events) = mpsc::unbounded_channel();
+        let resolver = LazyResolver::new(settings_receiver, data_dir.to_path_buf());
+        let (client, worker) = spawn_resolver_worker(resolver, events);
+        let window: WindowControl = client.window_control();
+        let queue: QueueHandle = spawn_queue(QueueConfig {
+            state_dir: data_dir.to_path_buf(),
+            max_concurrent: settings.max_concurrent,
+            fetcher: ReqwestFetcher::new()?,
+            retry: RetryPolicy::default(),
+            resolver: client,
+            worker_events,
+            save_counter: None,
+        })
+        .await?;
+        Ok(Core {
+            queue,
+            window,
+            worker,
+        })
+    })
+}
+
+/// Tells the user why the app cannot start, hides the window, and exits
+/// once the dialog is closed.
+fn abort_startup(app: &App, message: &str) {
+    tracing::error!(message, "startup failed");
+    if let Some(window) = app.get_webview_window("main")
+        && let Err(error) = window.hide()
+    {
+        tracing::warn!(%error, "could not hide the main window");
+    }
+    let handle = app.handle().clone();
+    app.dialog()
+        .message(message)
+        .title("FitGal-DL")
+        .kind(MessageDialogKind::Error)
+        .show(move |_| handle.exit(1));
+}

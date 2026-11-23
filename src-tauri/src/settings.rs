@@ -1,0 +1,253 @@
+//! The settings owner: the one task that writes `settings.json`.
+//!
+//! Settings are written by one task only, so two saves can never race. A
+//! change request goes to the owner through a channel. The owner clamps the
+//! values, saves them atomically (on a blocking thread, as it is file I/O),
+//! publishes them on a `watch` channel for readers such as the lazy resolver,
+//! and tells the queue when the download limit changed. A failed save changes
+//! nothing: nothing is published and the old settings stay in force.
+
+// The commands that read and change the settings are added in the next step
+// of the app shell; until they exist, most of this module is only exercised by tests.
+#![allow(dead_code, reason = "wired to commands in the commands step")]
+
+use std::path::{Path, PathBuf};
+
+use directories::{BaseDirs, UserDirs};
+use fitgal_core::queue::QueueHandle;
+use fitgal_core::store::{Settings, save_settings};
+use tokio::sync::{mpsc, oneshot, watch};
+
+use crate::error::AppError;
+
+/// The folder inside the OS downloads folder where new games are suggested.
+const DOWNLOAD_FOLDER_NAME: &str = "FitGal-DL";
+
+/// How many change requests may wait for the owner. Requests come from one
+/// settings form, so a small buffer is plenty.
+const REQUEST_BUFFER: usize = 4;
+
+/// One request to the owner: the wanted settings and where to send the result.
+struct ChangeRequest {
+    wanted: Settings,
+    reply: oneshot::Sender<Result<Settings, AppError>>,
+}
+
+/// How the rest of the app reads and changes the settings. Cheap to clone.
+#[derive(Clone)]
+pub struct SettingsHandle {
+    current: watch::Receiver<Settings>,
+    requests: mpsc::Sender<ChangeRequest>,
+}
+
+impl SettingsHandle {
+    /// The settings in force right now.
+    pub fn get(&self) -> Settings {
+        self.current.borrow().clone()
+    }
+
+    /// A receiver that sees every published change of the settings.
+    pub fn subscribe(&self) -> watch::Receiver<Settings> {
+        self.current.clone()
+    }
+
+    /// Asks the owner to clamp, save and apply `wanted`. Returns the settings
+    /// that are now in force, or why they could not be saved.
+    pub async fn set(&self, wanted: Settings) -> Result<Settings, AppError> {
+        let (reply, answer) = oneshot::channel();
+        self.requests
+            .send(ChangeRequest { wanted, reply })
+            .await
+            .map_err(|_| app_stopping())?;
+        answer.await.map_err(|_| app_stopping())?
+    }
+}
+
+/// The error for a request that reaches a settings owner that has ended.
+fn app_stopping() -> AppError {
+    AppError::new("app_stopping", "The app is closing.")
+}
+
+/// Starts the owner task. `current` already holds the settings loaded at
+/// startup; the owner is the only one that sends on it from now on. `dir` is
+/// the app-data folder that holds `settings.json`.
+pub fn spawn_settings_owner(
+    dir: PathBuf,
+    current: watch::Sender<Settings>,
+    queue: QueueHandle,
+) -> SettingsHandle {
+    let (requests, receiver) = mpsc::channel(REQUEST_BUFFER);
+    let handle = SettingsHandle {
+        current: current.subscribe(),
+        requests,
+    };
+    tauri::async_runtime::spawn(run_owner(dir, current, queue, receiver));
+    handle
+}
+
+/// Handles change requests one at a time until every handle is dropped.
+async fn run_owner(
+    dir: PathBuf,
+    current: watch::Sender<Settings>,
+    queue: QueueHandle,
+    mut requests: mpsc::Receiver<ChangeRequest>,
+) {
+    while let Some(request) = requests.recv().await {
+        let result = apply_change(&dir, &current, &queue, request.wanted).await;
+        // The caller may have given up waiting; nothing to do then.
+        let _ = request.reply.send(result);
+    }
+}
+
+/// Clamps and saves `wanted`; only after the save succeeds is it published
+/// and, if the limit changed, sent to the queue.
+async fn apply_change(
+    dir: &Path,
+    current: &watch::Sender<Settings>,
+    queue: &QueueHandle,
+    wanted: Settings,
+) -> Result<Settings, AppError> {
+    let clamped: Settings = wanted.clamped();
+    save_off_thread(dir.to_path_buf(), clamped.clone()).await?;
+
+    let old_limit: usize = current.borrow().max_concurrent;
+    current.send_replace(clamped.clone());
+    if clamped.max_concurrent != old_limit
+        && let Err(error) = queue.set_max_concurrent(clamped.max_concurrent).await
+    {
+        tracing::warn!(%error, "could not tell the queue the new download limit");
+    }
+    Ok(clamped)
+}
+
+/// Runs `save_settings` on a blocking thread so file I/O never stalls the runtime.
+async fn save_off_thread(dir: PathBuf, settings: Settings) -> Result<(), AppError> {
+    let joined = tauri::async_runtime::spawn_blocking(move || save_settings(&dir, &settings)).await;
+    match joined {
+        Ok(saved) => Ok(saved?),
+        Err(error) => {
+            tracing::error!(%error, "the settings save task failed");
+            Err(AppError::new(
+                "settings_save_failed",
+                "The settings could not be saved.",
+            ))
+        }
+    }
+}
+
+/// The OS downloads folder plus `FitGal-DL`, or `None` if no home folder is known.
+pub fn default_download_root() -> Option<PathBuf> {
+    let downloads: PathBuf =
+        match UserDirs::new().and_then(|dirs| dirs.download_dir().map(PathBuf::from)) {
+            Some(dir) => dir,
+            None => BaseDirs::new()?.home_dir().join("Downloads"),
+        };
+    Some(downloads.join(DOWNLOAD_FOLDER_NAME))
+}
+
+/// Where new games are suggested: the setting, else the default.
+pub fn download_root(settings: &Settings) -> Option<PathBuf> {
+    settings
+        .download_root
+        .clone()
+        .or_else(default_download_root)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+    use fitgal_core::queue::worker::spawn_resolver_worker;
+    use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
+    use fitgal_core::resolve::LazyResolver;
+    use fitgal_core::store::{Settings, load_settings};
+    use std::path::{Path, PathBuf};
+    use tempfile::TempDir;
+    use tokio::sync::{mpsc, watch};
+
+    /// A real queue and settings owner in `dir`. The browser is never launched.
+    async fn start(dir: &Path, initial: Settings) -> (QueueHandle, SettingsHandle) {
+        let (sender, receiver) = watch::channel(initial.clone());
+        let (events, worker_events) = mpsc::unbounded_channel();
+        let resolver = LazyResolver::new(receiver, dir.to_path_buf());
+        let (client, _worker) = spawn_resolver_worker(resolver, events);
+        let queue = spawn_queue(QueueConfig {
+            state_dir: dir.to_path_buf(),
+            max_concurrent: initial.max_concurrent,
+            fetcher: ReqwestFetcher::new().unwrap(),
+            retry: RetryPolicy::default(),
+            resolver: client,
+            worker_events,
+            save_counter: None,
+        })
+        .await
+        .unwrap();
+        let handle = spawn_settings_owner(dir.to_path_buf(), sender, queue.clone());
+        (queue, handle)
+    }
+
+    #[tokio::test]
+    async fn set_clamps_saves_publishes_and_applies_the_limit() {
+        let dir = TempDir::new().unwrap();
+        let (queue, handle) = start(dir.path(), Settings::default()).await;
+        let mut published = handle.subscribe();
+
+        let returned = handle
+            .set(Settings {
+                max_concurrent: 99,
+                token_wait_secs: 0,
+                ..Settings::default()
+            })
+            .await
+            .unwrap();
+
+        assert_eq!(returned.max_concurrent, 8);
+        assert_eq!(returned.token_wait_secs, 1);
+        assert_eq!(load_settings(dir.path()).unwrap(), returned);
+        assert_eq!(handle.get(), returned);
+        assert!(published.has_changed().unwrap());
+        assert_eq!(*published.borrow_and_update(), returned);
+        assert_eq!(queue.snapshot().await.unwrap().max_concurrent, 8);
+    }
+
+    #[tokio::test]
+    async fn a_failed_save_changes_nothing() {
+        let dir = TempDir::new().unwrap();
+        let (queue, handle) = start(dir.path(), Settings::default()).await;
+        // A plain file where the folder should be: the save cannot succeed.
+        let blocker: PathBuf = dir.path().join("not-a-folder");
+        std::fs::write(&blocker, b"x").unwrap();
+        let (sender, _receiver) = watch::channel(Settings::default());
+        let broken = spawn_settings_owner(blocker, sender, queue.clone());
+        let before = broken.get();
+
+        let result = broken
+            .set(Settings {
+                max_concurrent: 7,
+                ..Settings::default()
+            })
+            .await;
+
+        assert_eq!(result.unwrap_err().kind, "settings_save_failed");
+        assert_eq!(broken.get(), before);
+        assert_eq!(queue.snapshot().await.unwrap().max_concurrent, 3);
+        assert_eq!(handle.get(), Settings::default());
+    }
+
+    #[test]
+    fn download_root_prefers_the_setting() {
+        let settings = Settings {
+            download_root: Some(PathBuf::from("/chosen")),
+            ..Settings::default()
+        };
+
+        assert_eq!(download_root(&settings), Some(PathBuf::from("/chosen")));
+    }
+
+    #[test]
+    fn default_download_root_ends_in_fitgal_dl() {
+        let root = default_download_root().expect("a home folder");
+
+        assert!(root.ends_with("FitGal-DL"));
+    }
+}
