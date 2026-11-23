@@ -156,6 +156,10 @@ impl<L: BrowserLauncher> LazyResolver<L> {
     }
 
     /// True when the held browser is no longer running.
+    ///
+    /// This is best-effort: a dead browser's CDP pump task may still run for a
+    /// moment, so a death can go unnoticed here. The same-resolve relaunch is
+    /// then skipped, and the next resolve checks again before using the browser.
     fn browser_died(&self) -> bool {
         self.browser
             .as_ref()
@@ -195,10 +199,11 @@ impl<L: BrowserLauncher> LinkResolver for LazyResolver<L> {
 #[cfg(test)]
 mod tests {
     use std::collections::VecDeque;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
+    use tokio::time::timeout;
     use url::Url;
 
     use super::*;
@@ -225,9 +230,15 @@ mod tests {
         alive: true,
     };
 
+    /// Waiting signals handed to browsers, by launch order (`None` until given).
+    type Signals = Arc<Mutex<Vec<Option<watch::Sender<bool>>>>>;
+
     struct FakeBrowser {
         script: Script,
         shows: Arc<AtomicUsize>,
+        /// This browser's slot in the launcher's [`Signals`].
+        index: usize,
+        signals: Signals,
     }
 
     impl LinkResolver for FakeBrowser {
@@ -242,6 +253,10 @@ mod tests {
         async fn show_window(&mut self) {
             self.shows.fetch_add(1, Ordering::SeqCst);
         }
+
+        fn set_waiting_signal(&mut self, signal: watch::Sender<bool>) {
+            self.signals.lock().unwrap()[self.index] = Some(signal);
+        }
     }
 
     /// Hands out browsers following `scripts` in order; `WORKS` once they run out.
@@ -249,9 +264,12 @@ mod tests {
     struct FakeLauncher {
         launches: Arc<AtomicUsize>,
         shows: Arc<AtomicUsize>,
+        signals: Signals,
         last_options: Arc<Mutex<Option<ChromeOptions>>>,
         scripts: Mutex<VecDeque<Script>>,
         fail_launch: bool,
+        /// While true, `launch` never finishes.
+        pend_launch: Arc<AtomicBool>,
     }
 
     impl FakeLauncher {
@@ -269,13 +287,23 @@ mod tests {
         async fn launch(&self, options: ChromeOptions) -> Result<FakeBrowser, ResolveError> {
             self.launches.fetch_add(1, Ordering::SeqCst);
             *self.last_options.lock().unwrap() = Some(options);
+            if self.pend_launch.load(Ordering::SeqCst) {
+                std::future::pending::<()>().await;
+            }
             if self.fail_launch {
                 return Err(ResolveError::BrowserNotFound);
             }
             let script: Script = self.scripts.lock().unwrap().pop_front().unwrap_or(WORKS);
+            let index: usize = {
+                let mut signals = self.signals.lock().unwrap();
+                signals.push(None);
+                signals.len() - 1
+            };
             Ok(FakeBrowser {
                 script,
                 shows: self.shows.clone(),
+                index,
+                signals: self.signals.clone(),
             })
         }
 
@@ -428,6 +456,91 @@ mod tests {
         resolver.show_window().await;
 
         assert_eq!(resolver.launcher.shows.load(Ordering::SeqCst), 1);
+    }
+
+    /// Sends `true` through the signal the launcher's `index`-th browser holds,
+    /// the way a real browser would, and returns whether it had one.
+    fn browser_raises_signal(resolver: &LazyResolver<FakeLauncher>, index: usize) -> bool {
+        match &resolver.launcher.signals.lock().unwrap()[index] {
+            Some(signal) => {
+                signal.send_replace(true);
+                true
+            }
+            None => false,
+        }
+    }
+
+    #[tokio::test]
+    async fn a_signal_set_before_the_first_launch_reaches_the_launched_browser() {
+        let (mut resolver, _settings) = lazy(FakeLauncher::default());
+        let (signal, receiver) = watch::channel(false);
+        resolver.set_waiting_signal(signal);
+
+        resolver.resolve(&link()).await.unwrap();
+
+        assert!(browser_raises_signal(&resolver, 0));
+        assert!(*receiver.borrow());
+    }
+
+    #[tokio::test]
+    async fn a_relaunched_browser_gets_the_signal_too() {
+        let (mut resolver, _settings) = lazy(FakeLauncher::with_scripts(&[DIES, WORKS]));
+        let (signal, receiver) = watch::channel(false);
+        resolver.set_waiting_signal(signal);
+
+        resolver.resolve(&link()).await.unwrap();
+
+        assert_eq!(launches(&resolver), 2);
+        assert!(browser_raises_signal(&resolver, 1));
+        assert!(*receiver.borrow());
+    }
+
+    #[tokio::test]
+    async fn a_signal_set_after_launch_reaches_the_held_browser() {
+        let (mut resolver, _settings) = lazy(FakeLauncher::default());
+        resolver.resolve(&link()).await.unwrap();
+        let (signal, receiver) = watch::channel(false);
+
+        resolver.set_waiting_signal(signal);
+
+        assert!(browser_raises_signal(&resolver, 0));
+        assert!(*receiver.borrow());
+    }
+
+    #[tokio::test]
+    async fn the_relaunch_reads_the_newest_settings() {
+        let (mut resolver, settings) = lazy(FakeLauncher::with_scripts(&[DIES, DIES, WORKS]));
+        resolver.resolve(&link()).await.unwrap_err();
+        settings.send_replace(Settings {
+            token_wait_secs: 40,
+            ..Settings::default()
+        });
+
+        resolver.resolve(&link()).await.unwrap();
+
+        let options: ChromeOptions = resolver
+            .launcher
+            .last_options
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("a launch was recorded");
+        assert_eq!(options.token_wait, Duration::from_secs(40));
+    }
+
+    #[tokio::test]
+    async fn dropping_a_resolve_mid_launch_leaves_no_browser_and_the_next_resolve_launches() {
+        let launcher = FakeLauncher::default();
+        launcher.pend_launch.store(true, Ordering::SeqCst);
+        let (mut resolver, _settings) = lazy(launcher);
+
+        let abandoned = timeout(Duration::from_millis(50), resolver.resolve(&link())).await;
+        assert!(abandoned.is_err(), "the launch never finishes");
+        assert!(!resolver.is_launched());
+
+        resolver.launcher.pend_launch.store(false, Ordering::SeqCst);
+        assert!(resolver.resolve(&link()).await.is_ok());
+        assert!(resolver.is_launched());
     }
 
     #[tokio::test]
