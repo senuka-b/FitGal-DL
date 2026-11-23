@@ -18,14 +18,11 @@ mod state;
 
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
-use crate::state::AppState;
-
-/// The label of the app's one window (`tauri.conf.json`).
-const MAIN_WINDOW: &str = "main";
+use crate::state::{AppState, MAIN_WINDOW};
 
 /// Brings the main window to the front, e.g. when a second copy of the app is started.
 fn focus_main_window(app: &AppHandle) {
-    let Some(window) = app.get_webview_window("main") else {
+    let Some(window) = app.get_webview_window(MAIN_WINDOW) else {
         return;
     };
     for result in [window.unminimize(), window.show(), window.set_focus()] {

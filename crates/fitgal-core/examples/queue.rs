@@ -86,11 +86,8 @@ async fn main() {
             std::process::exit(1);
         }
     };
-    let mut options: ChromeOptions = ChromeOptions::new().expect("app-data folder");
-    options.app_data_dir = state_dir.clone();
-    options.browser_path = settings.browser_path.clone();
-    options.token_wait = Duration::from_secs(settings.token_wait_secs);
-    options.show_window = args.show || settings.show_browser;
+    let mut options: ChromeOptions = ChromeOptions::from_settings(&settings, state_dir.clone());
+    options.show_window |= args.show;
     let resolver: ChromeResolver = ChromeResolver::launch(options)
         .await
         .expect("browser should launch");

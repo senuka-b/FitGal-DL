@@ -245,6 +245,36 @@ mod tests {
     }
 
     #[test]
+    fn the_file_is_the_flat_json_the_spec_documents() {
+        let dir = TempDir::new().unwrap();
+        let settings = Settings {
+            max_concurrent: 3,
+            download_root: None,
+            token_wait_secs: 15,
+            browser_path: None,
+            show_browser: false,
+            notifications: true,
+        };
+
+        save_settings(dir.path(), &settings).unwrap();
+
+        let bytes = std::fs::read(dir.path().join(SETTINGS_FILE)).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "schema_version": 1,
+                "max_concurrent": 3,
+                "download_root": null,
+                "token_wait_secs": 15,
+                "browser_path": null,
+                "show_browser": false,
+                "notifications": true
+            })
+        );
+    }
+
+    #[test]
     fn unreadable_settings_fall_back_to_the_defaults() {
         let dir = TempDir::new().unwrap();
         std::fs::write(dir.path().join(SETTINGS_FILE), b"not json").unwrap();

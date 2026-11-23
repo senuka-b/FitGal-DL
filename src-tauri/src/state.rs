@@ -10,6 +10,9 @@ use tracing_appender::non_blocking::WorkerGuard;
 use crate::settings::SettingsHandle;
 use crate::shutdown::ShutdownTrigger;
 
+/// The label of the app's one window (`tauri.conf.json`).
+pub const MAIN_WINDOW: &str = "main";
+
 /// The app's shared state, managed by Tauri and handed to every command.
 pub struct AppState {
     /// Talks to the download queue.

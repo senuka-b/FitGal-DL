@@ -140,12 +140,38 @@ pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, AppErr
     Ok(state.settings.get())
 }
 
+/// Checks the paths in new settings: a chosen folder or browser must be a full path.
+fn validate_settings(settings: &Settings) -> Result<(), AppError> {
+    if settings
+        .download_root
+        .as_deref()
+        .is_some_and(|p| !p.is_absolute())
+    {
+        return Err(AppError::new(
+            "invalid_setting",
+            "The download folder must be a full path.",
+        ));
+    }
+    if settings
+        .browser_path
+        .as_deref()
+        .is_some_and(|p| !p.is_absolute())
+    {
+        return Err(AppError::new(
+            "invalid_setting",
+            "The browser path must be a full path.",
+        ));
+    }
+    Ok(())
+}
+
 /// Saves and applies settings; returns what is now in force (clamped).
 #[tauri::command]
 pub async fn set_settings(
     state: State<'_, AppState>,
     settings: Settings,
 ) -> Result<Settings, AppError> {
+    validate_settings(&settings)?;
     state.settings.set(settings).await
 }
 
@@ -235,5 +261,33 @@ mod tests {
         );
         assert_eq!(suggested_folder(root, None), None);
         assert_eq!(suggested_folder(None, Some("Elden Ring")), None);
+    }
+
+    #[test]
+    fn relative_settings_paths_are_refused() {
+        let relative_root = Settings {
+            download_root: Some(PathBuf::from("games")),
+            ..Settings::default()
+        };
+        let relative_browser = Settings {
+            browser_path: Some(PathBuf::from("chromium")),
+            ..Settings::default()
+        };
+        let absolute = Settings {
+            download_root: Some(PathBuf::from("/dl")),
+            browser_path: Some(PathBuf::from("/usr/bin/chromium")),
+            ..Settings::default()
+        };
+
+        assert_eq!(
+            validate_settings(&relative_root).unwrap_err().kind,
+            "invalid_setting"
+        );
+        assert_eq!(
+            validate_settings(&relative_browser).unwrap_err().kind,
+            "invalid_setting"
+        );
+        assert!(validate_settings(&absolute).is_ok());
+        assert!(validate_settings(&Settings::default()).is_ok());
     }
 }

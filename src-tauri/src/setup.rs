@@ -22,7 +22,7 @@ use crate::bridge::spawn_bridge;
 use crate::logging::init_logging;
 use crate::settings::{SettingsHandle, spawn_settings_owner};
 use crate::shutdown::{ShutdownTrigger, spawn_shutdown};
-use crate::state::{AppState, LogGuard};
+use crate::state::{AppState, LogGuard, MAIN_WINDOW};
 
 /// What starting the resolver worker and the queue produced.
 struct Core {
@@ -117,7 +117,7 @@ fn start_core(
 /// once the dialog is closed.
 fn abort_startup(app: &App, message: &str) {
     tracing::error!(message, "startup failed");
-    if let Some(window) = app.get_webview_window("main")
+    if let Some(window) = app.get_webview_window(MAIN_WINDOW)
         && let Err(error) = window.hide()
     {
         tracing::warn!(%error, "could not hide the main window");
