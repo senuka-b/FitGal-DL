@@ -60,7 +60,8 @@ pub enum Command {
         /// Also delete the `.part` and finished files from the disk.
         delete_files: bool,
     },
-    /// Change how many downloads run at once (clamped to 1 to 8, and saved).
+    /// Change how many downloads run at once (clamped to 1 to 8, applied in
+    /// memory; the queue does not save it).
     SetMaxConcurrent(usize),
     /// Ask for a copy of everything.
     Snapshot(oneshot::Sender<QueueSnapshot>),
@@ -188,8 +189,10 @@ pub struct QueueSnapshot {
 
 /// What [`spawn_queue`](super::spawn_queue) needs.
 pub struct QueueConfig<F> {
-    /// The folder holding `state.json` and `settings.json`.
+    /// The folder holding `state.json`.
     pub state_dir: PathBuf,
+    /// How many downloads may run at once at the start (clamped to 1 to 8).
+    pub max_concurrent: usize,
     /// How bytes are fetched. Cloned for each download.
     pub fetcher: F,
     /// How often and how patiently a download is retried.

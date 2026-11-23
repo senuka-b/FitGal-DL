@@ -9,14 +9,14 @@ use fitgal_core::links::parse_link;
 use fitgal_core::queue::{
     AddError, FailReason, File, FileId, FileStatus, Game, GameId, QueueError, QueueEvent, Target,
 };
-use fitgal_core::store::{STATE_FILE, encode_state, load_settings};
+use fitgal_core::store::{DEFAULT_CONCURRENT, SETTINGS_FILE, STATE_FILE, encode_state};
 use tempfile::TempDir;
 use tokio::time::timeout;
 
 use crate::support::{
     Behavior, FakeFetcher, active_count, add_game, file_named, game_dir, id_of, link, ms, pump,
-    set_saved_max_concurrent, settle, start_queue, start_queue_counting, start_queue_full,
-    status_of, wait_for_count, wait_for_event, wait_for_part, wait_until, wait_until_gone,
+    settle, start_queue, start_queue_counting, start_queue_full, start_queue_with_limit, status_of,
+    wait_for_count, wait_for_event, wait_for_part, wait_until, wait_until_gone,
 };
 
 /// `<temp>/state`: where a test's queue keeps `state.json`.
@@ -52,8 +52,7 @@ async fn five_files_with_two_slots_never_run_more_than_two_and_all_finish() {
     for name in names {
         fetcher = fetcher.script(name, vec![slow(40, 10, 20)]);
     }
-    set_saved_max_concurrent(&state_dir(&dir), 2);
-    let rig = start_queue(&state_dir(&dir), fetcher).await;
+    let rig = start_queue_with_limit(&state_dir(&dir), fetcher, 2).await;
     add_game(&rig.queue, &game_dir(dir.path(), "g"), &names).await;
     rig.queue.start(Target::All).await.unwrap();
 
@@ -136,8 +135,7 @@ async fn lowering_max_concurrent_requeues_the_extra_files_and_they_resume_later(
 async fn a_slot_is_taken_before_resolving() {
     let dir = TempDir::new().unwrap();
     let fetcher = FakeFetcher::new().script("a.rar", vec![slow(1000, 10, 10)]);
-    set_saved_max_concurrent(&state_dir(&dir), 1);
-    let mut rig = start_queue(&state_dir(&dir), fetcher).await;
+    let mut rig = start_queue_with_limit(&state_dir(&dir), fetcher, 1).await;
     add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar", "b.rar"]).await;
     rig.queue.start(Target::All).await.unwrap();
 
@@ -883,7 +881,7 @@ async fn shutdown_reports_a_failed_final_save() {
 }
 
 #[tokio::test]
-async fn set_max_concurrent_is_clamped_saved_and_reloaded() {
+async fn set_max_concurrent_is_clamped_and_writes_no_settings_file() {
     let dir = TempDir::new().unwrap();
     let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
 
@@ -891,8 +889,20 @@ async fn set_max_concurrent_is_clamped_saved_and_reloaded() {
         rig.queue.set_max_concurrent(asked).await.unwrap();
         let snapshot = rig.queue.snapshot().await.unwrap();
         assert_eq!(snapshot.max_concurrent, expected, "asked for {asked}");
-        let saved = load_settings(&state_dir(&dir)).unwrap();
-        assert_eq!(saved.max_concurrent, expected, "asked for {asked}");
+    }
+
+    assert!(!state_dir(&dir).join(SETTINGS_FILE).exists());
+}
+
+#[tokio::test]
+async fn spawn_queue_starts_with_the_configured_limit_clamped() {
+    for (configured, expected) in [(2, 2), (99, 8)] {
+        let dir = TempDir::new().unwrap();
+        let rig = start_queue_with_limit(&state_dir(&dir), FakeFetcher::new(), configured).await;
+
+        let snapshot = rig.queue.snapshot().await.unwrap();
+
+        assert_eq!(snapshot.max_concurrent, expected, "configured {configured}");
     }
 }
 
@@ -909,7 +919,7 @@ async fn a_click_request_after_a_retry_shows_as_waiting_for_user() {
         base: ms(600),
         cap: ms(600),
     };
-    let rig = start_queue_full(&state_dir(&dir), fetcher, retry, None).await;
+    let rig = start_queue_full(&state_dir(&dir), fetcher, retry, None, DEFAULT_CONCURRENT).await;
     let mut events = rig.queue.subscribe();
     add_game(&rig.queue, &game_dir(dir.path(), "g"), &["flaky.rar"]).await;
     rig.queue.start(Target::All).await.unwrap();

@@ -16,7 +16,7 @@ use fitgal_core::queue::{
     spawn_queue,
 };
 use fitgal_core::resolve::{LinkResolver, Resolved};
-use fitgal_core::store::{Settings, save_settings};
+use fitgal_core::store::DEFAULT_CONCURRENT;
 use fitgal_core::{DownloadError, ResolveError};
 use futures::StreamExt;
 use futures::stream;
@@ -277,7 +277,16 @@ pub fn quick_retry() -> RetryPolicy {
 
 /// Starts a queue that keeps its files in `state_dir`.
 pub async fn start_queue(state_dir: &Path, fetcher: FakeFetcher) -> Rig {
-    start_queue_full(state_dir, fetcher, quick_retry(), None).await
+    start_queue_full(state_dir, fetcher, quick_retry(), None, DEFAULT_CONCURRENT).await
+}
+
+/// Like [`start_queue`], starting with this download limit.
+pub async fn start_queue_with_limit(
+    state_dir: &Path,
+    fetcher: FakeFetcher,
+    max_concurrent: usize,
+) -> Rig {
+    start_queue_full(state_dir, fetcher, quick_retry(), None, max_concurrent).await
 }
 
 /// Like [`start_queue`], counting every successful save of `state.json`.
@@ -286,7 +295,14 @@ pub async fn start_queue_counting(
     fetcher: FakeFetcher,
     save_counter: Option<Arc<AtomicUsize>>,
 ) -> Rig {
-    start_queue_full(state_dir, fetcher, quick_retry(), save_counter).await
+    start_queue_full(
+        state_dir,
+        fetcher,
+        quick_retry(),
+        save_counter,
+        DEFAULT_CONCURRENT,
+    )
+    .await
 }
 
 /// Starts a queue with every knob a test may want.
@@ -295,6 +311,7 @@ pub async fn start_queue_full(
     fetcher: FakeFetcher,
     retry: RetryPolicy,
     save_counter: Option<Arc<AtomicUsize>>,
+    max_concurrent: usize,
 ) -> Rig {
     let (event_sender, worker_events) = mpsc::unbounded_channel();
     let (started_sender, resolved) = mpsc::unbounded_channel();
@@ -306,6 +323,7 @@ pub async fn start_queue_full(
     let (client, _worker) = spawn_resolver_worker(resolver, event_sender);
     let queue = spawn_queue(QueueConfig {
         state_dir: state_dir.to_path_buf(),
+        max_concurrent,
         fetcher,
         retry,
         resolver: client,
@@ -315,11 +333,6 @@ pub async fn start_queue_full(
     .await
     .unwrap();
     Rig { queue, resolved }
-}
-
-/// Writes `settings.json` so the next queue starts with this limit.
-pub fn set_saved_max_concurrent(state_dir: &Path, max_concurrent: usize) {
-    save_settings(state_dir, &Settings { max_concurrent }).unwrap();
 }
 
 /// The link for a file called `name` (`a.rar` becomes `.../ida rar#a.rar`).

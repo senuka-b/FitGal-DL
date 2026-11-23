@@ -17,7 +17,10 @@ use std::path::PathBuf;
 use serde::Deserialize;
 
 pub use atomic::write_atomic;
-pub use settings::{SETTINGS_FILE, Settings, load_settings, save_settings};
+pub use settings::{
+    DEFAULT_CONCURRENT, DEFAULT_TOKEN_WAIT_SECS, MAX_CONCURRENT, MAX_TOKEN_WAIT_SECS,
+    MIN_CONCURRENT, MIN_TOKEN_WAIT_SECS, SETTINGS_FILE, Settings, load_settings, save_settings,
+};
 pub use state_file::{STATE_FILE, encode_state, is_unreadable_link, load_state};
 
 use crate::error::StoreError;
