@@ -12,6 +12,7 @@
     QueueSnapshot,
     Settings,
     Target,
+    GameStatus,
   } from "./lib/api";
 
   /** How many raw events the log keeps. */
@@ -53,8 +54,40 @@
     waitingFile = next.resolver_waiting;
   }
 
+  /** Events that arrive while a snapshot is being fetched; null when none is in flight. */
+  let buffered: QueueEvent[] | null = null;
+  let refreshing = false;
+  let refreshAgain = false;
+
+  /** Applies an event now, or holds it until the snapshot in flight has been applied. */
+  function receive(event: QueueEvent): void {
+    if (buffered) buffered.push(event);
+    else handleEvent(event);
+  }
+
+  /**
+   * Fetches a snapshot and applies it, then replays the events that arrived
+   * meanwhile, in order. A request during a fetch runs one more round after it.
+   */
   async function refresh(): Promise<void> {
-    await run(async () => applySnapshot(await api.snapshot()));
+    if (refreshing) {
+      refreshAgain = true;
+      return;
+    }
+    refreshing = true;
+    try {
+      do {
+        refreshAgain = false;
+        buffered = [];
+        await run(async () => applySnapshot(await api.snapshot()));
+        const held: QueueEvent[] = buffered;
+        buffered = null;
+        for (const event of held) handleEvent(event);
+      } while (refreshAgain);
+    } finally {
+      buffered = null;
+      refreshing = false;
+    }
   }
 
   function replaceFile(view: FileView): void {
@@ -75,10 +108,12 @@
     } else if ("GameRemoved" in event) {
       games = games.filter((game) => game.id !== event.GameRemoved);
     } else if ("FileRemoved" in event) {
+      delete speeds[event.FileRemoved];
       for (const game of games) {
         game.files = game.files.filter((file) => file.id !== event.FileRemoved);
       }
     } else if ("FileChanged" in event) {
+      if (event.FileChanged.status !== "Downloading") delete speeds[event.FileChanged.id];
       replaceFile(event.FileChanged);
     } else if ("Progress" in event) {
       for (const progress of event.Progress) {
@@ -103,7 +138,7 @@
     async function start(): Promise<void> {
       // Listen first, then fetch, so no event falls between the two.
       const onEvent = await listen<QueueEvent>("queue-event", (message) =>
-        handleEvent(message.payload),
+        receive(message.payload),
       );
       const onResync = await listen("queue-resync", () => void refresh());
       if (disposed) {
@@ -186,6 +221,36 @@
   function bytes(done: number, total: number | null): string {
     return `${done} / ${total ?? "?"} bytes`;
   }
+
+  /** The game status, from its files; same precedence as `game_status` in the core crate. */
+  function gameStatus(game: GameView): GameStatus {
+    const names: string[] = game.files.map((file) =>
+      typeof file.status === "string" ? file.status : Object.keys(file.status)[0],
+    );
+    const has = (wanted: string[]): boolean => names.some((name) => wanted.includes(name));
+    if (has(["WaitingForUser"])) return "WaitingForUser";
+    if (has(["Resolving", "Downloading", "Verifying"])) return "Active";
+    if (has(["Retrying"])) return "Retrying";
+    const failed: number = names.filter((name) => name === "Failed").length;
+    if (failed > 0) return { Failed: { count: failed } };
+    if (has(["Paused"])) return "Paused";
+    if (has(["Queued"])) return "Queued";
+    return "Done";
+  }
+
+  function gameBytesDone(game: GameView): number {
+    return game.files.reduce((sum, file) => sum + file.bytes_done, 0);
+  }
+
+  /** The sum of the file totals, or `null` while any file's total is unknown. */
+  function gameBytesTotal(game: GameView): number | null {
+    let sum = 0;
+    for (const file of game.files) {
+      if (file.bytes_total === null) return null;
+      sum += file.bytes_total;
+    }
+    return sum;
+  }
 </script>
 
 <h1>FitGal-DL debug page</h1>
@@ -252,10 +317,11 @@
   {/snippet}
 
   {#each games as game (game.id)}
+    {@const total = gameBytesTotal(game)}
     <article>
-      <h3>{game.name} <small>{statusText(game.status)}</small></h3>
+      <h3>{game.name} <small>{statusText(gameStatus(game))}</small></h3>
       <p>
-        {game.folder} · {bytes(game.bytes_done, game.bytes_total)} · {counts(game)}
+        {game.folder} · {bytes(gameBytesDone(game), total)} · {counts(game)}
       </p>
       <div>
         {@render actions({ game: game.id })}
