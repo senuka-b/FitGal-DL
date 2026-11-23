@@ -120,6 +120,8 @@ async fn warn_save_failed(app: &AppHandle) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::time::Duration;
 
     use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
@@ -143,12 +145,17 @@ mod tests {
         }
     }
 
-    struct HangingLauncher;
+    /// Records whether the fake browser was launched and closed.
+    struct RecordingLauncher {
+        launched: Arc<AtomicBool>,
+        closed: Arc<AtomicBool>,
+    }
 
-    impl BrowserLauncher for HangingLauncher {
+    impl BrowserLauncher for RecordingLauncher {
         type Browser = HangingBrowser;
 
         async fn launch(&self, _options: ChromeOptions) -> Result<HangingBrowser, ResolveError> {
+            self.launched.store(true, Ordering::SeqCst);
             Ok(HangingBrowser)
         }
 
@@ -157,6 +164,7 @@ mod tests {
         }
 
         async fn close(&self, _browser: HangingBrowser) -> Result<(), ResolveError> {
+            self.closed.store(true, Ordering::SeqCst);
             Ok(())
         }
     }
@@ -165,7 +173,13 @@ mod tests {
     async fn shutdown_returns_the_resolver_after_the_queue_stops() {
         let dir = TempDir::new().unwrap();
         let (_sender, receiver) = watch::channel(Settings::default());
-        let resolver = LazyResolver::with_launcher(HangingLauncher, receiver, dir.path().into());
+        let launched = Arc::new(AtomicBool::new(false));
+        let closed = Arc::new(AtomicBool::new(false));
+        let launcher = RecordingLauncher {
+            launched: Arc::clone(&launched),
+            closed: Arc::clone(&closed),
+        };
+        let resolver = LazyResolver::with_launcher(launcher, receiver, dir.path().into());
         let (events, worker_events) = mpsc::unbounded_channel();
         let (client, worker) = spawn_resolver_worker(resolver, events);
         let queue: QueueHandle = spawn_queue(QueueConfig {
@@ -189,11 +203,14 @@ mod tests {
             .await
             .unwrap();
         wait_until_resolving(&queue).await;
+        wait_until_launched(&launched).await;
 
         let result = tokio::time::timeout(SHUTDOWN_CAP, stop_with(&queue, worker)).await;
 
         assert_eq!(result, Ok(Ok(())));
         assert!(dir.path().join(STATE_FILE).exists());
+        assert!(launched.load(Ordering::SeqCst));
+        assert!(closed.load(Ordering::SeqCst));
     }
 
     /// Polls the queue until the first file holds a slot and is resolving.
@@ -206,6 +223,17 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("the file never started resolving");
+    }
+
+    /// Polls until the fake browser has been launched.
+    async fn wait_until_launched(launched: &AtomicBool) {
+        for _ in 0..200 {
+            if launched.load(Ordering::SeqCst) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the browser was never launched");
     }
 
     #[tokio::test]

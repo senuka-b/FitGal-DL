@@ -176,8 +176,13 @@ pub async fn open_folder(
         .await
         .map_err(|error| open_failed(&error))?
         .map_err(|error| open_failed(&error))?;
+    // The opener API takes a string, so a path that is not valid UTF-8 is
+    // refused rather than silently changed.
+    let path: &str = folder
+        .to_str()
+        .ok_or_else(|| open_failed(&"the folder path is not valid UTF-8"))?;
     app.opener()
-        .open_path(folder.to_string_lossy(), None::<&str>)
+        .open_path(path, None::<&str>)
         .map_err(|error| open_failed(&error))
 }
 

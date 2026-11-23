@@ -21,7 +21,8 @@ const EVENT_NAME: &str = "queue-event";
 const RESYNC_NAME: &str = "queue-resync";
 
 /// True if `event` should raise a notification: a file needs a click and the
-/// user wants to hear about it.
+/// user wants to hear about it. A `ResolverWaiting(Some)` event lost to
+/// broadcast lag never reaches this check, so it raises no notification.
 pub fn wants_notification(event: &QueueEvent, enabled: bool) -> bool {
     enabled && matches!(event, QueueEvent::ResolverWaiting(Some(_)))
 }
