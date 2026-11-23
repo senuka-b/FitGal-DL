@@ -7,10 +7,6 @@
 //! and tells the queue when the download limit changed. A failed save changes
 //! nothing: nothing is published and the old settings stay in force.
 
-// The commands that read and change the settings are added in the next step
-// of the app shell; until they exist, most of this module is only exercised by tests.
-#![allow(dead_code, reason = "wired to commands in the commands step")]
-
 use std::path::{Path, PathBuf};
 
 use directories::{BaseDirs, UserDirs};

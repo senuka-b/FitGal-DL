@@ -6,14 +6,22 @@
 // Release builds on Windows are GUI apps: no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod bridge;
 mod commands;
 mod error;
 mod logging;
+mod notify;
 mod settings;
 mod setup;
+mod shutdown;
 mod state;
 
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
+
+use crate::state::AppState;
+
+/// The label of the app's one window (`tauri.conf.json`).
+const MAIN_WINDOW: &str = "main";
 
 /// Brings the main window to the front, e.g. when a second copy of the app is started.
 fn focus_main_window(app: &AppHandle) {
@@ -24,6 +32,41 @@ fn focus_main_window(app: &AppHandle) {
         if let Err(error) = result {
             tracing::warn!(%error, "could not focus the main window");
         }
+    }
+}
+
+/// Turns "close the window" and "exit the app" into a clean shutdown.
+///
+/// Without the app state (startup failed) there is nothing to stop, so those
+/// requests go through. Our own `app.exit(..)` carries an exit code and also
+/// goes through; that is how the shutdown task ends the app.
+fn handle_run_event(app: &AppHandle, event: RunEvent) {
+    match event {
+        RunEvent::WindowEvent {
+            label,
+            event: WindowEvent::CloseRequested { api, .. },
+            ..
+        } if label == MAIN_WINDOW => {
+            let Some(state) = app.try_state::<AppState>() else {
+                return;
+            };
+            api.prevent_close();
+            if let Some(window) = app.get_webview_window(MAIN_WINDOW)
+                && let Err(error) = window.hide()
+            {
+                tracing::warn!(%error, "could not hide the main window");
+            }
+            state.shutdown.request();
+        }
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => {
+            if let Some(state) = app.try_state::<AppState>() {
+                api.prevent_exit();
+                state.shutdown.request();
+            }
+        }
+        _ => {}
     }
 }
 
@@ -38,7 +81,21 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .setup(setup::setup)
-        .invoke_handler(tauri::generate_handler![commands::snapshot])
-        .run(tauri::generate_context!())
-        .expect("the Tauri app should run");
+        .invoke_handler(tauri::generate_handler![
+            commands::snapshot,
+            commands::parse_links,
+            commands::add_game,
+            commands::start,
+            commands::pause,
+            commands::retry,
+            commands::redownload,
+            commands::remove,
+            commands::get_settings,
+            commands::set_settings,
+            commands::open_folder,
+            commands::show_browser,
+        ])
+        .build(tauri::generate_context!())
+        .expect("the Tauri app should build")
+        .run(handle_run_event);
 }

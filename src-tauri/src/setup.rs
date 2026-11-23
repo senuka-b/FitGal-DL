@@ -18,8 +18,10 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
+use crate::bridge::spawn_bridge;
 use crate::logging::init_logging;
 use crate::settings::{SettingsHandle, spawn_settings_owner};
+use crate::shutdown::{ShutdownTrigger, spawn_shutdown};
 use crate::state::{AppState, LogGuard};
 
 /// What starting the resolver worker and the queue produced.
@@ -35,7 +37,9 @@ struct Core {
 pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     let data_dir: PathBuf = app_data_dir()?;
     std::fs::create_dir_all(&data_dir)?;
-    app.manage(LogGuard(init_logging(&data_dir)));
+    app.manage(LogGuard {
+        _writer: init_logging(&data_dir),
+    });
     tracing::info!(data_dir = %data_dir.display(), "starting");
 
     let settings: Settings = match load_settings(&data_dir) {
@@ -54,16 +58,26 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
     };
-    // The worker runs detached until a later step takes over its handle to
-    // close the browser at shutdown.
-    let _worker: JoinHandle<LazyResolver> = core.worker;
     let settings_handle: SettingsHandle =
-        spawn_settings_owner(data_dir.clone(), settings_sender, core.queue.clone());
+        spawn_settings_owner(data_dir, settings_sender, core.queue.clone());
+    // Subscribe before the state is managed, so no event is missed once the
+    // page can call a command.
+    let bridge: tauri::async_runtime::JoinHandle<()> = spawn_bridge(
+        app.handle().clone(),
+        core.queue.subscribe(),
+        settings_handle.subscribe(),
+    );
+    let shutdown: ShutdownTrigger = spawn_shutdown(
+        app.handle().clone(),
+        core.queue.clone(),
+        core.worker,
+        bridge,
+    );
     app.manage(AppState {
         queue: core.queue,
         settings: settings_handle,
         window: core.window,
-        data_dir,
+        shutdown,
     });
     Ok(())
 }

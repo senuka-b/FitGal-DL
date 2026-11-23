@@ -1,0 +1,222 @@
+//! Clean shutdown: stop the queue, close the browser, then exit.
+//!
+//! Closing the window or asking the app to exit does not quit at once. It
+//! sends a request to the shutdown task, which pauses every download, saves
+//! the queue, closes the browser and only then ends the app. The whole thing
+//! is capped at [`SHUTDOWN_CAP`]; past that the app exits anyway, because a
+//! hung browser must not keep it alive. A second request while shutting down
+//! changes nothing.
+
+use std::time::Duration;
+
+use fitgal_core::queue::{QueueError, QueueHandle};
+use fitgal_core::resolve::{BrowserLauncher, LazyResolver};
+use tauri::AppHandle;
+use tauri::async_runtime::JoinHandle;
+use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
+use tokio::sync::mpsc;
+use tokio::time::timeout;
+
+/// The longest the app waits for the queue and browser to stop.
+pub const SHUTDOWN_CAP: Duration = Duration::from_secs(10);
+
+/// Asks the shutdown task to start. Cheap to clone.
+#[derive(Clone)]
+pub struct ShutdownTrigger {
+    sender: mpsc::Sender<()>,
+}
+
+impl ShutdownTrigger {
+    /// Requests a shutdown. Only the first request counts: the channel holds
+    /// one message, so later requests are dropped.
+    pub fn request(&self) {
+        // A full channel means a shutdown is already requested; a closed one
+        // means it is already over. Either way there is nothing to do.
+        let _ = self.sender.try_send(());
+    }
+}
+
+/// The trigger and the receiver the shutdown task waits on.
+fn shutdown_channel() -> (ShutdownTrigger, mpsc::Receiver<()>) {
+    let (sender, receiver) = mpsc::channel(1);
+    (ShutdownTrigger { sender }, receiver)
+}
+
+/// Stops the queue, waits for the resolver worker to hand the resolver back,
+/// and closes the browser. Returns the queue's result; a browser that fails
+/// to close is only logged.
+pub async fn stop_queue_and_browser(
+    queue: &QueueHandle,
+    worker: tokio::task::JoinHandle<LazyResolver>,
+) -> Result<(), QueueError> {
+    stop_with(queue, worker).await
+}
+
+/// [`stop_queue_and_browser`] for any launcher, so tests can use a fake browser.
+async fn stop_with<L: BrowserLauncher>(
+    queue: &QueueHandle,
+    worker: tokio::task::JoinHandle<LazyResolver<L>>,
+) -> Result<(), QueueError> {
+    let result: Result<(), QueueError> = queue.shutdown().await;
+    // The worker ends once the queue manager has dropped its client.
+    match worker.await {
+        Ok(resolver) => {
+            if let Err(error) = resolver.close().await {
+                tracing::warn!(%error, "the browser did not close cleanly");
+            }
+        }
+        Err(error) => tracing::error!(%error, "the resolver worker failed"),
+    }
+    result
+}
+
+/// Starts the shutdown task and returns the trigger that wakes it. After the
+/// stop it aborts the event bridge and exits the app with code 0.
+pub fn spawn_shutdown(
+    app: AppHandle,
+    queue: QueueHandle,
+    worker: tokio::task::JoinHandle<LazyResolver>,
+    bridge: JoinHandle<()>,
+) -> ShutdownTrigger {
+    let (trigger, mut requests) = shutdown_channel();
+    tauri::async_runtime::spawn(async move {
+        if requests.recv().await.is_none() {
+            return;
+        }
+        tracing::info!("shutting down");
+        match timeout(SHUTDOWN_CAP, stop_queue_and_browser(&queue, worker)).await {
+            Err(_) => tracing::error!("shutdown took longer than the cap; exiting anyway"),
+            Ok(Err(error)) => {
+                tracing::error!(%error, "the queue did not shut down cleanly");
+                if error == QueueError::SaveFailed {
+                    warn_save_failed(&app).await;
+                }
+            }
+            Ok(Ok(())) => {}
+        }
+        bridge.abort();
+        app.exit(0);
+    });
+    trigger
+}
+
+/// Tells the user the last save failed. The dialog blocks, so it runs on a
+/// blocking thread.
+async fn warn_save_failed(app: &AppHandle) {
+    let app: AppHandle = app.clone();
+    let shown = tauri::async_runtime::spawn_blocking(move || {
+        app.dialog()
+            .message("The download list could not be saved. Recent changes may be lost.")
+            .title("FitGal-DL")
+            .kind(MessageDialogKind::Error)
+            .blocking_show()
+    })
+    .await;
+    if let Err(error) = shown {
+        tracing::warn!(%error, "the save-failed dialog did not run");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::Duration;
+
+    use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+    use fitgal_core::error::ResolveError;
+    use fitgal_core::links::{ParsedLink, parse_link};
+    use fitgal_core::queue::worker::spawn_resolver_worker;
+    use fitgal_core::queue::{FileStatus, QueueConfig, QueueHandle, spawn_queue};
+    use fitgal_core::resolve::{
+        BrowserLauncher, ChromeOptions, LazyResolver, LinkResolver, Resolved,
+    };
+    use fitgal_core::store::{STATE_FILE, Settings};
+    use tempfile::TempDir;
+    use tokio::sync::{mpsc, watch};
+
+    /// A browser whose resolve never finishes, like a page waiting for a click.
+    struct HangingBrowser;
+
+    impl LinkResolver for HangingBrowser {
+        async fn resolve(&mut self, _link: &ParsedLink) -> Result<Resolved, ResolveError> {
+            std::future::pending().await
+        }
+    }
+
+    struct HangingLauncher;
+
+    impl BrowserLauncher for HangingLauncher {
+        type Browser = HangingBrowser;
+
+        async fn launch(&self, _options: ChromeOptions) -> Result<HangingBrowser, ResolveError> {
+            Ok(HangingBrowser)
+        }
+
+        fn is_alive(&self, _browser: &HangingBrowser) -> bool {
+            true
+        }
+
+        async fn close(&self, _browser: HangingBrowser) -> Result<(), ResolveError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn shutdown_returns_the_resolver_after_the_queue_stops() {
+        let dir = TempDir::new().unwrap();
+        let (_sender, receiver) = watch::channel(Settings::default());
+        let resolver = LazyResolver::with_launcher(HangingLauncher, receiver, dir.path().into());
+        let (events, worker_events) = mpsc::unbounded_channel();
+        let (client, worker) = spawn_resolver_worker(resolver, events);
+        let queue: QueueHandle = spawn_queue(QueueConfig {
+            state_dir: dir.path().to_path_buf(),
+            max_concurrent: 3,
+            fetcher: ReqwestFetcher::new().unwrap(),
+            retry: RetryPolicy::default(),
+            resolver: client,
+            worker_events,
+            save_counter: None,
+        })
+        .await
+        .unwrap();
+        let link = parse_link("https://fuckingfast.co/abc#a.rar").unwrap();
+        let game = queue
+            .add_game("Game".into(), dir.path().join("game"), vec![link])
+            .await
+            .unwrap();
+        queue
+            .start(fitgal_core::queue::Target::Game(game))
+            .await
+            .unwrap();
+        wait_until_resolving(&queue).await;
+
+        let result = tokio::time::timeout(SHUTDOWN_CAP, stop_with(&queue, worker)).await;
+
+        assert_eq!(result, Ok(Ok(())));
+        assert!(dir.path().join(STATE_FILE).exists());
+    }
+
+    /// Polls the queue until the first file holds a slot and is resolving.
+    async fn wait_until_resolving(queue: &QueueHandle) {
+        for _ in 0..200 {
+            let snapshot = queue.snapshot().await.unwrap();
+            if snapshot.games[0].files[0].status == FileStatus::Resolving {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("the file never started resolving");
+    }
+
+    #[tokio::test]
+    async fn a_second_request_does_not_start_a_second_shutdown() {
+        let (trigger, mut requests) = shutdown_channel();
+
+        trigger.request();
+        trigger.request();
+        drop(trigger);
+
+        assert_eq!(requests.recv().await, Some(()));
+        assert_eq!(requests.recv().await, None);
+    }
+}

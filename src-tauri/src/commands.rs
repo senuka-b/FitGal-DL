@@ -1,14 +1,234 @@
 //! The commands the webview can call. Each validates input, calls
 //! `fitgal-core` and maps errors through [`AppError`]; none holds logic.
+//!
+//! Keep the list in step with `build.rs`, `capabilities/default.json` and
+//! `generate_handler!` in `main.rs`. JS passes arguments in camelCase
+//! (`deleteFiles`, `gameId`).
 
-use fitgal_core::queue::QueueSnapshot;
-use tauri::State;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+
+use fitgal_core::links::{ParsedBatch, ParsedLink, parse_batch, parse_link};
+use fitgal_core::queue::{GameId, QueueSnapshot, Target};
+use fitgal_core::store::Settings;
+use serde::Serialize;
+use tauri::{AppHandle, State};
+use tauri_plugin_opener::OpenerExt;
 
 use crate::error::AppError;
+use crate::settings::download_root;
 use crate::state::AppState;
+
+/// What `parse_links` returns: the parsed rows plus a folder to suggest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParseResult {
+    /// The rows and the suggested game name.
+    #[serde(flatten)]
+    pub batch: ParsedBatch,
+    /// The download root joined with the suggested name, if both are known.
+    pub suggested_folder: Option<PathBuf>,
+}
 
 /// A copy of everything the queue holds.
 #[tauri::command]
 pub async fn snapshot(state: State<'_, AppState>) -> Result<QueueSnapshot, AppError> {
     Ok(state.queue.snapshot().await?)
+}
+
+/// Reads pasted text (lines or HTML) into rows, flagging links already in the queue.
+#[tauri::command]
+pub async fn parse_links(
+    state: State<'_, AppState>,
+    text: String,
+) -> Result<ParseResult, AppError> {
+    let queue: QueueSnapshot = state.queue.snapshot().await?;
+    let known_ids: HashSet<String> = queue
+        .games
+        .iter()
+        .flat_map(|game| game.files.iter().map(|file| file.link_id.clone()))
+        .collect();
+    let batch: ParsedBatch = parse_batch(&text, &known_ids);
+    let suggested_folder: Option<PathBuf> = suggested_folder(
+        download_root(&state.settings.get()),
+        batch.suggested_name.as_deref(),
+    );
+    Ok(ParseResult {
+        batch,
+        suggested_folder,
+    })
+}
+
+/// The suggested folder for a new game: the download root plus the suggested name.
+fn suggested_folder(root: Option<PathBuf>, name: Option<&str>) -> Option<PathBuf> {
+    Some(root?.join(name?))
+}
+
+/// Checks the input of `add_game`: returns the trimmed name and the parsed links.
+fn validate_new_game(
+    name: &str,
+    folder: &Path,
+    links: &[String],
+) -> Result<(String, Vec<ParsedLink>), AppError> {
+    let name: &str = name.trim();
+    if name.is_empty() {
+        return Err(AppError::new("invalid_name", "The game needs a name."));
+    }
+    if !folder.is_absolute() {
+        return Err(AppError::new(
+            "invalid_folder",
+            "The folder must be a full path.",
+        ));
+    }
+    let parsed: Vec<ParsedLink> = links
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    Ok((name.to_string(), parsed))
+}
+
+/// Adds a game and starts it. If the start fails the game stays added, paused.
+#[tauri::command]
+pub async fn add_game(
+    state: State<'_, AppState>,
+    name: String,
+    folder: PathBuf,
+    links: Vec<String>,
+) -> Result<GameId, AppError> {
+    let (name, links) = validate_new_game(&name, &folder, &links)?;
+    let id: GameId = state.queue.add_game(name, folder, links).await?;
+    state.queue.start(Target::Game(id)).await?;
+    Ok(id)
+}
+
+/// Resumes paused files (and retries failed ones for a game or all).
+#[tauri::command]
+pub async fn start(state: State<'_, AppState>, target: Target) -> Result<(), AppError> {
+    Ok(state.queue.start(target).await?)
+}
+
+/// Pauses files.
+#[tauri::command]
+pub async fn pause(state: State<'_, AppState>, target: Target) -> Result<(), AppError> {
+    Ok(state.queue.pause(target).await?)
+}
+
+/// Retries failed files.
+#[tauri::command]
+pub async fn retry(state: State<'_, AppState>, target: Target) -> Result<(), AppError> {
+    Ok(state.queue.retry(target).await?)
+}
+
+/// Starts files over from byte 0.
+#[tauri::command]
+pub async fn redownload(state: State<'_, AppState>, target: Target) -> Result<(), AppError> {
+    Ok(state.queue.redownload(target).await?)
+}
+
+/// Removes files or games, optionally deleting their bytes from disk.
+#[tauri::command]
+pub async fn remove(
+    state: State<'_, AppState>,
+    target: Target,
+    delete_files: bool,
+) -> Result<(), AppError> {
+    Ok(state.queue.remove(target, delete_files).await?)
+}
+
+/// The settings in force right now.
+#[tauri::command]
+pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, AppError> {
+    Ok(state.settings.get())
+}
+
+/// Saves and applies settings; returns what is now in force (clamped).
+#[tauri::command]
+pub async fn set_settings(
+    state: State<'_, AppState>,
+    settings: Settings,
+) -> Result<Settings, AppError> {
+    state.settings.set(settings).await
+}
+
+/// Opens a game's folder in the file manager, creating it if needed.
+#[tauri::command]
+pub async fn open_folder(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    game_id: GameId,
+) -> Result<(), AppError> {
+    let queue: QueueSnapshot = state.queue.snapshot().await?;
+    let folder: PathBuf = queue
+        .games
+        .into_iter()
+        .find(|game| game.id == game_id)
+        .map(|game| game.folder)
+        .ok_or_else(|| AppError::new("game_not_found", "That game is no longer in the queue."))?;
+    let open_failed = |error: &dyn std::fmt::Display| {
+        tracing::warn!(%error, "could not open the game folder");
+        AppError::new(
+            "open_failed",
+            format!("The folder could not be opened: {error}."),
+        )
+    };
+
+    let to_create: PathBuf = folder.clone();
+    tauri::async_runtime::spawn_blocking(move || std::fs::create_dir_all(to_create))
+        .await
+        .map_err(|error| open_failed(&error))?
+        .map_err(|error| open_failed(&error))?;
+    app.opener()
+        .open_path(folder.to_string_lossy(), None::<&str>)
+        .map_err(|error| open_failed(&error))
+}
+
+/// Brings the browser window on-screen so the user can click the check.
+#[tauri::command]
+pub async fn show_browser(state: State<'_, AppState>) -> Result<(), AppError> {
+    state.window.show();
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_name_relative_folder_and_bad_link_are_refused() {
+        let good_link: Vec<String> = vec!["https://fuckingfast.co/abc#a.rar".to_string()];
+        let folder: &Path = Path::new("/games/one");
+
+        let empty_name = validate_new_game("   ", folder, &good_link).unwrap_err();
+        let relative = validate_new_game("Game", Path::new("games/one"), &good_link).unwrap_err();
+        let bad_link =
+            validate_new_game("Game", folder, &["https://fuckingfast.com/a#x".to_string()])
+                .unwrap_err();
+
+        assert_eq!(empty_name.kind, "invalid_name");
+        assert_eq!(relative.kind, "invalid_folder");
+        assert_eq!(bad_link.kind, "invalid_link");
+    }
+
+    #[test]
+    fn a_valid_game_is_trimmed_and_parsed() {
+        let links: Vec<String> = vec!["https://fuckingfast.co/abc#a.rar".to_string()];
+
+        let (name, parsed) =
+            validate_new_game("  Game  ", Path::new("/games/one"), &links).unwrap();
+
+        assert_eq!(name, "Game");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].file_id(), "abc");
+    }
+
+    #[test]
+    fn suggested_folder_joins_root_and_name() {
+        let root = Some(PathBuf::from("/dl/FitGal-DL"));
+
+        assert_eq!(
+            suggested_folder(root.clone(), Some("Elden Ring")),
+            Some(PathBuf::from("/dl/FitGal-DL/Elden Ring"))
+        );
+        assert_eq!(suggested_folder(root, None), None);
+        assert_eq!(suggested_folder(None, Some("Elden Ring")), None);
+    }
 }

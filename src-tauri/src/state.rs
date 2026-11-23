@@ -1,16 +1,14 @@
-//! What the commands share: cheap-to-clone handles and immutable paths.
+//! What the commands share: cheap-to-clone handles.
 //!
 //! Nothing here is behind a lock. Each handle talks to a task that owns its
 //! data (the queue, the settings owner, the resolver worker).
 
-#![allow(dead_code, reason = "read by commands added in the commands step")]
-
 use fitgal_core::queue::QueueHandle;
 use fitgal_core::queue::worker::WindowControl;
-use std::path::PathBuf;
 use tracing_appender::non_blocking::WorkerGuard;
 
 use crate::settings::SettingsHandle;
+use crate::shutdown::ShutdownTrigger;
 
 /// The app's shared state, managed by Tauri and handed to every command.
 pub struct AppState {
@@ -20,10 +18,13 @@ pub struct AppState {
     pub settings: SettingsHandle,
     /// Asks the resolver worker to show the browser window.
     pub window: WindowControl,
-    /// The app-data folder (`state.json`, `settings.json`, logs, browser profile).
-    pub data_dir: PathBuf,
+    /// Asks the shutdown task to stop the queue and the browser, then exit.
+    pub shutdown: ShutdownTrigger,
 }
 
 /// Keeps the log writer alive for the app's whole life. Managed on its own,
 /// because nothing but its `Drop` matters.
-pub struct LogGuard(pub WorkerGuard);
+pub struct LogGuard {
+    /// Flushes the log file when dropped.
+    pub _writer: WorkerGuard,
+}
