@@ -26,7 +26,7 @@ use tokio_util::sync::CancellationToken;
 use super::range::{ResponsePlan, agreed_total, check_length, plan_response};
 use super::speed::SpeedMeter;
 use super::{BodyStream, Destination, DownloadOutcome, FetchRequest, FetchResponse};
-use super::{HttpFetcher, Progress};
+use super::{HttpFetcher, Phase, Progress};
 use crate::error::DownloadError;
 use crate::resolve::Resolved;
 
@@ -79,6 +79,7 @@ pub async fn download_once<F: HttpFetcher>(
             });
         }
     }
+    reporter.set_phase(Phase::Verifying);
     finish_file(dest, transfer.total, &mut reporter).await
 }
 
@@ -314,10 +315,14 @@ async fn finish_file(
 }
 
 /// Turns byte counts into [`Progress`] reports, at most one per 250 ms.
+///
+/// Every report carries the current [`Phase`]: `Downloading` until
+/// [`ProgressReporter::set_phase`] says otherwise.
 struct ProgressReporter<'a> {
     sender: &'a watch::Sender<Progress>,
     meter: SpeedMeter,
     total: Option<u64>,
+    phase: Phase,
     last_sent: Option<Instant>,
 }
 
@@ -328,6 +333,7 @@ impl ProgressReporter<'_> {
             sender,
             meter: SpeedMeter::new(),
             total,
+            phase: Phase::Downloading,
             last_sent: None,
         }
     }
@@ -350,6 +356,12 @@ impl ProgressReporter<'_> {
         self.send(bytes_done, now);
     }
 
+    /// Changes the phase and publishes it at once, keeping the byte counts.
+    fn set_phase(&mut self, phase: Phase) {
+        self.phase = phase;
+        self.sender.send_modify(|progress| progress.phase = phase);
+    }
+
     /// `send_replace` stores the value even if nobody is listening.
     fn send(&mut self, bytes_done: u64, now: Instant) {
         self.sender.send_replace(Progress {
@@ -357,6 +369,7 @@ impl ProgressReporter<'_> {
             bytes_total: self.total,
             bytes_per_second: self.meter.bytes_per_second(),
             seconds_left: self.meter.seconds_left(bytes_done, self.total),
+            phase: self.phase,
         });
         self.last_sent = Some(now);
     }

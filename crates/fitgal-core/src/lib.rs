@@ -7,6 +7,8 @@
 pub mod download;
 pub mod error;
 pub mod links;
+pub mod queue;
 pub mod resolve;
+pub mod store;
 
-pub use error::{DownloadError, LinkError, ResolveError};
+pub use error::{DownloadError, LinkError, ResolveError, StoreError};

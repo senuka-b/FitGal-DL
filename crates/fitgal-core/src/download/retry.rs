@@ -14,7 +14,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::backoff::{backoff_delay, jitter_from_clock};
 use super::engine::{download_once, part_length};
-use super::{Destination, DownloadOutcome, HttpFetcher, Progress};
+use super::{Destination, DownloadOutcome, HttpFetcher, Phase, Progress};
 use crate::error::DownloadError;
 use crate::links::ParsedLink;
 use crate::resolve::{LinkResolver, Resolved};
@@ -62,6 +62,7 @@ pub async fn download_file<R: LinkResolver, F: HttpFetcher>(
     let mut dest: Destination = dest.clone();
     let mut failures: u32 = 0;
     loop {
+        progress.send_modify(|state| state.phase = Phase::Resolving);
         // A resolve failure is sorted exactly like a download failure.
         let resolved: Result<Resolved, DownloadError> = tokio::select! {
             biased;
@@ -109,6 +110,11 @@ async fn wait_to_retry(
     if dest.known_total.is_none() {
         dest.known_total = progress.borrow().bytes_total;
     }
+    progress.send_modify(|state| {
+        state.phase = Phase::Retrying {
+            attempt: failures + 1,
+        }
+    });
     let delay: Duration = backoff_delay(failures, policy.base, policy.cap, jitter_from_clock());
     tracing::warn!("attempt {failures} failed ({error}); retrying in {delay:?}");
     tokio::select! {

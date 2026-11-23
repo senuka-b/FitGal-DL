@@ -101,8 +101,9 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
           Downloading --network error--> Retrying(backoff) → Resolving
 ```
 
+- The engine reports a `Phase` (`Resolving`, `Downloading`, `Verifying`, `Retrying { attempt }`); the queue turns it into the active states above. `WaitingForUser` is the one active state that does not come from the engine: the resolver signals it while it waits for a click.
 - `WaitingForUser` means Cloudflare needs a click. It is **not** a failure and does not time out into `Failed`.
-- Failure reasons are typed: `FileRemoved`, `HttpStatus(code)`, `SizeMismatch`, `Incomplete` (the file ended short of its total), `Network`, `UnexpectedBody` (an HTML page instead of the file), `Io`, `ResolverUnavailable` (no browser found), and `RetriesExhausted`.
+- Failure reasons are typed: `FileRemoved`, `HttpStatus(code)`, `SizeMismatch`, `Incomplete` (the file ended short of its total), `Network`, `UnexpectedBody` (an HTML page instead of the file), `DestinationExists` (the final file and its `.part` both exist), `Io`, `ResolverUnavailable` (no browser found), and `RetriesExhausted`.
 
 ## 5. Functional requirements
 
@@ -121,7 +122,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
   - A path set by the user in Settings overrides discovery.
   - If no browser is found, files fail with `ResolverUnavailable` and a message saying what to install.
 - **FR-8.** The browser uses a **persistent profile** in the app-data folder, so Cloudflare trust survives restarts. It is launched headful and asked to sit off-screen; tiling compositors ignore that (see C4). It is not minimized, because minimized pages stall Turnstile. It is shown only when a human is needed.
-- **FR-9.** One browser and one resolution run at a time. Downloads that are already running continue while another file resolves. A file only takes a download slot once it has a direct URL.
+- **FR-9.** One browser and one resolution run at a time. Downloads that are already running continue while another file resolves. A file takes its download slot before it resolves (C1), so the number of running downloads plus the file being resolved never exceeds the limit.
 - **FR-10.** Steps for each file:
   1. Navigate to the link.
   2. Wait up to N seconds (default 15) while the page shows a Turnstile widget or a Cloudflare challenge (navigation status 403/503) and has no token. A page with neither (today's normal case) needs no wait.
@@ -162,10 +163,12 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
   - Per-file actions: start, pause, retry, redownload, remove, open folder, copy error.
   - Per-game actions: the same, applied to all of its files.
   - Global actions: pause all and resume all.
-- **FR-22.** State is stored in one JSON file in the OS app-data folder (`directories` crate). Settings are stored in a separate JSON file there **(builder call)**.
+  - **New games start with every file `Paused`** until a start is sent, so adding never starts a surprise download **(builder call)**.
+- **FR-22.** State is stored in one JSON file (`state.json`) in the OS app-data folder (`directories` crate: `data_local_dir()/FitGal-DL/`). Settings are stored in a separate JSON file there (`settings.json`) **(builder call)**.
+  - Active states are never written: a file that is downloading is saved as `paused`, so the restart rule (FR-23) holds even if the app dies right after a save.
   - Writes are atomic: write a temp file, fsync it, then rename it over the old one.
   - Writes are debounced to at most once per second, and flushed on exit.
-- **FR-23.** On startup, any file that was in an active state becomes `Paused`. Nothing starts downloading without the user asking.
+- **FR-23.** On startup, any file that was in an active state, or `Queued`, becomes `Paused`. Nothing starts downloading without the user asking.
 - **FR-24.** Only one instance of the app may run (Tauri single-instance plugin). A second launch focuses the first.
 
 ### 5.5 Settings (Phase 1)
@@ -386,5 +389,5 @@ Phase 1 must keep `Game` as the central entity, so later phases add fields and m
   - The browser is closed when the app quits.
 - **C8 — Collisions.**
   - Two games may not share a folder: the add dialog rejects a folder that's already in use.
-  - If a file's final name already exists on disk at add time, the file is marked "exists". It is verified against the server's total when its turn comes: a matching size means `Done` without downloading; otherwise the user is asked to redownload or skip.
+  - If a file's final name already exists on disk at add time, it is adopted when its turn comes: the server is asked for the bytes after it. A matching total means `Done` without downloading, a shorter file resumes, and a longer one fails with `SizeMismatch`. A failed attempt gives the file its own name back.
   - If the app crashes after the `.part` rename but before the state save, startup finds the final file, sees its size equals `bytes_total`, and marks it `Done`.

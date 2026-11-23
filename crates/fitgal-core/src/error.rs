@@ -80,6 +80,40 @@ pub enum ResolveError {
     /// left out on purpose: it would contain the secret download path.
     #[error("the host returned an invalid download URL")]
     BadRedirect,
+
+    /// The task that owns the resolver has stopped, so nobody can resolve links.
+    #[error("the resolver stopped")]
+    WorkerGone,
+
+    /// The request was cancelled (a pause or remove) before it was resolved.
+    /// `download_file` drops a cancelled resolution, so it never sees this;
+    /// it exists so a cancel cannot be mistaken for a dead worker.
+    #[error("the resolution was cancelled")]
+    Cancelled,
+}
+
+/// Why the queue's files could not be read or written.
+#[derive(Debug, Error)]
+pub enum StoreError {
+    /// A file-system error (reading, writing, renaming).
+    #[error("file system error: {0}")]
+    Io(#[from] std::io::Error),
+
+    /// The JSON could not be written (a path that is not valid text, for example).
+    #[error("could not encode or decode JSON: {0}")]
+    Json(#[from] serde_json::Error),
+
+    /// The file was written by a newer version of the app. It is left alone,
+    /// so an older build never overwrites it.
+    #[error("the saved data uses format version {found}, which this version cannot read")]
+    NewerSchema {
+        /// The `schema_version` found in the file.
+        found: u32,
+    },
+
+    /// The OS did not report an app-data folder.
+    #[error("could not find the app-data folder")]
+    NoAppDataDir,
 }
 
 /// Why a download did not produce a finished file.
@@ -184,7 +218,9 @@ impl From<ResolveError> for DownloadError {
             } => DownloadError::FileRemoved,
             ResolveError::BrowserNotFound
             | ResolveError::NoAppDataDir
-            | ResolveError::BadConfig(_) => DownloadError::ResolverUnavailable(error),
+            | ResolveError::BadConfig(_)
+            | ResolveError::WorkerGone
+            | ResolveError::Cancelled => DownloadError::ResolverUnavailable(error),
             other => DownloadError::Resolve(other),
         }
     }
@@ -217,6 +253,24 @@ mod tests {
             assert!(matches!(error, DownloadError::ResolverUnavailable(_)));
             assert!(!error.is_retryable());
         }
+    }
+
+    #[test]
+    fn worker_gone_is_resolver_unavailable_and_not_retryable() {
+        let error = DownloadError::from(ResolveError::WorkerGone);
+        assert!(matches!(error, DownloadError::ResolverUnavailable(_)));
+        assert!(!error.is_retryable());
+    }
+
+    #[test]
+    fn cancelled_is_not_retryable_and_not_confused_with_a_dead_worker() {
+        let error = DownloadError::from(ResolveError::Cancelled);
+        assert!(matches!(error, DownloadError::ResolverUnavailable(_)));
+        assert!(!error.is_retryable());
+        assert_ne!(
+            ResolveError::Cancelled.to_string(),
+            ResolveError::WorkerGone.to_string()
+        );
     }
 
     #[test]

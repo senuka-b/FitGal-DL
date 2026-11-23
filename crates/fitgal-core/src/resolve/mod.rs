@@ -8,6 +8,7 @@
 
 pub mod chrome;
 
+use tokio::sync::watch;
 use url::Url;
 
 use crate::error::ResolveError;
@@ -26,6 +27,13 @@ pub trait LinkResolver {
         &mut self,
         link: &ParsedLink,
     ) -> impl Future<Output = Result<Resolved, ResolveError>> + Send;
+
+    /// Gives the resolver a channel to say "a human must click now".
+    ///
+    /// A resolver that can need a click sends `true` when it starts waiting
+    /// and `false` when it stops, even if the wait is cancelled. The default
+    /// does nothing, so resolvers that never need a click ignore it.
+    fn set_waiting_signal(&mut self, _signal: watch::Sender<bool>) {}
 }
 
 /// Everything the downloader needs to fetch the file (requirements §15 C3).
