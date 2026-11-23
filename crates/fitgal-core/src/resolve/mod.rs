@@ -7,6 +7,7 @@
 //! embedded webview, experiment E3) can be swapped in behind the same trait.
 
 pub mod chrome;
+pub mod lazy;
 
 use tokio::sync::watch;
 use url::Url;
@@ -15,6 +16,7 @@ use crate::error::ResolveError;
 use crate::links::ParsedLink;
 
 pub use chrome::{ChromeOptions, ChromeResolver, find_browser};
+pub use lazy::{BrowserLauncher, ChromeLauncher, LazyResolver};
 
 /// Anything that can turn a page link into a direct download.
 pub trait LinkResolver {
@@ -34,6 +36,12 @@ pub trait LinkResolver {
     /// and `false` when it stops, even if the wait is cancelled. The default
     /// does nothing, so resolvers that never need a click ignore it.
     fn set_waiting_signal(&mut self, _signal: watch::Sender<bool>) {}
+
+    /// Brings the resolver's window on-screen, if it has one. The next
+    /// resolution puts it away again. The default does nothing.
+    fn show_window(&mut self) -> impl Future<Output = ()> + Send {
+        async {}
+    }
 }
 
 /// Everything the downloader needs to fetch the file (requirements §15 C3).

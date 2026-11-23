@@ -31,6 +31,7 @@ use url::Url;
 use super::{BrowserCookie, LinkResolver, Resolved};
 use crate::error::ResolveError;
 use crate::links::ParsedLink;
+use crate::store::{DEFAULT_TOKEN_WAIT_SECS, Settings};
 
 /// Environment variable that overrides browser discovery with an explicit path.
 pub const BROWSER_ENV_VAR: &str = "FITGAL_BROWSER";
@@ -49,7 +50,8 @@ const BROWSER_NAMES: [&str; 8] = [
 ];
 
 /// Default time to wait for the invisible Turnstile check (requirements FR-10).
-const DEFAULT_TOKEN_WAIT: Duration = Duration::from_secs(15);
+/// Derived from the settings default, so the two never disagree.
+const DEFAULT_TOKEN_WAIT: Duration = Duration::from_secs(DEFAULT_TOKEN_WAIT_SECS);
 
 /// How often the page is checked for a token.
 const POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -133,6 +135,18 @@ impl ChromeOptions {
             token_wait: DEFAULT_TOKEN_WAIT,
             extra_args: Vec::new(),
         })
+    }
+
+    /// Options for a launch from the user's settings: their browser path,
+    /// "show browser" and wait time, no extra flags.
+    pub fn from_settings(settings: &Settings, app_data_dir: PathBuf) -> ChromeOptions {
+        ChromeOptions {
+            browser_path: settings.browser_path.clone(),
+            app_data_dir,
+            show_window: settings.show_browser,
+            token_wait: Duration::from_secs(settings.token_wait_secs),
+            extra_args: Vec::new(),
+        }
     }
 }
 
@@ -304,6 +318,12 @@ impl ChromeResolver {
         self.pid
     }
 
+    /// True while the connection to the browser is up: the task that pumps
+    /// CDP messages ends when the browser exits or crashes.
+    pub fn is_alive(&self) -> bool {
+        !self.handler_task.is_finished()
+    }
+
     /// Closes the browser and waits for it to exit.
     pub async fn close(mut self) -> Result<(), ResolveError> {
         let result: Result<(), ResolveError> = async {
@@ -405,6 +425,13 @@ impl LinkResolver for ChromeResolver {
 
     fn set_waiting_signal(&mut self, signal: watch::Sender<bool>) {
         self.waiting_signal = Some(signal);
+    }
+
+    /// Puts the window on-screen. The next resolution sends it off-screen
+    /// again (FR-10 step 8), because `raised` is set.
+    async fn show_window(&mut self) {
+        raise_window(&self.page).await;
+        self.raised = true;
     }
 }
 
@@ -710,5 +737,27 @@ mod tests {
         let error = direct_url_from(&link(), "https://[::1/secret").unwrap_err();
         assert!(matches!(error, ResolveError::BadRedirect));
         assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn options_from_settings_copy_every_browser_setting() {
+        let settings = Settings {
+            browser_path: Some(PathBuf::from("/usr/bin/chromium")),
+            show_browser: true,
+            token_wait_secs: 40,
+            ..Settings::default()
+        };
+
+        let options: ChromeOptions =
+            ChromeOptions::from_settings(&settings, PathBuf::from("/data"));
+
+        assert_eq!(
+            options.browser_path,
+            Some(PathBuf::from("/usr/bin/chromium"))
+        );
+        assert!(options.show_window);
+        assert_eq!(options.token_wait, Duration::from_secs(40));
+        assert_eq!(options.app_data_dir, PathBuf::from("/data"));
+        assert!(options.extra_args.is_empty());
     }
 }
