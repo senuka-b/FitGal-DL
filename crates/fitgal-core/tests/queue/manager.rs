@@ -42,6 +42,18 @@ fn stall(total: u64) -> Behavior {
     Behavior::Stall { total, first: 40 }
 }
 
+// ---------- views ----------
+
+#[tokio::test]
+async fn a_file_view_carries_the_links_file_id() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    assert_eq!(file_named(&snapshot, "a.rar").link_id, "idarar");
+}
+
 // ---------- slots ----------
 
 #[tokio::test]

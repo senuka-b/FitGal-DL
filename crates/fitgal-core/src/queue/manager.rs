@@ -1045,6 +1045,7 @@ fn file_view(game_id: GameId, file: &File) -> FileView {
         id: file.id,
         game_id,
         filename: file.link.filename().to_string(),
+        link_id: file.link.file_id().to_string(),
         status: file.status,
         bytes_done: file.bytes_done,
         bytes_total: file.bytes_total,
