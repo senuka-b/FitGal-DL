@@ -4,7 +4,10 @@
 //! single path segment; the filename is the URL fragment, percent-decoded and
 //! made safe to use as a file name on Windows and Linux.
 
+use std::collections::HashSet;
+
 use percent_encoding::percent_decode_str;
+use serde::Serialize;
 use url::Url;
 
 use crate::error::LinkError;
@@ -131,6 +134,262 @@ fn sanitize_filename(name: &str) -> String {
         })
         .collect();
     replaced.trim_end_matches(['.', ' ']).to_string()
+}
+
+/// The result of parsing a pasted batch: one row per candidate link, in paste
+/// order, and a game name worth offering to the user.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ParsedBatch {
+    /// One row for every candidate found in the text.
+    pub rows: Vec<BatchRow>,
+    /// A name taken from the first accepted file, if there is one.
+    pub suggested_name: Option<String>,
+}
+
+/// What became of one candidate link in a pasted batch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BatchRow {
+    /// A valid link that can be added.
+    Accepted {
+        /// The candidate as found (trimmed, bullet removed).
+        raw: String,
+        /// The link's file id.
+        file_id: String,
+        /// The cleaned filename.
+        filename: String,
+    },
+    /// A candidate that cannot be added, with the reason.
+    Rejected {
+        /// The candidate as found (trimmed, bullet removed).
+        raw: String,
+        /// The machine-readable reason.
+        reason: RejectReason,
+        /// The reason in words, for showing to the user.
+        message: String,
+    },
+}
+
+/// Why a candidate in a batch was not accepted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RejectReason {
+    /// Not a URL, or not an `https` one.
+    InvalidUrl,
+    /// A host other than `fuckingfast.co` or `www.fuckingfast.co`.
+    WrongHost,
+    /// The path is not a single alphanumeric file id.
+    BadFileId,
+    /// The link has no filename after `#`.
+    NoFilename,
+    /// The same file id appeared earlier in this batch.
+    Duplicate,
+    /// The file id is already in the queue.
+    AlreadyInQueue,
+}
+
+/// Turns pasted text into one row per candidate link.
+///
+/// If the text contains `href=` it is treated as HTML and only the `href`
+/// values are candidates; otherwise every non-blank line is one. A link whose
+/// file id is in `known_ids` is `AlreadyInQueue`; a second copy of an id seen
+/// earlier in the same batch is `Duplicate`.
+pub fn parse_batch(text: &str, known_ids: &HashSet<String>) -> ParsedBatch {
+    let mut rows: Vec<BatchRow> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut suggested_name: Option<String> = None;
+
+    for raw in candidates(text) {
+        let row: Option<BatchRow> = row_for(raw, known_ids, &mut seen);
+        if let Some(BatchRow::Accepted { filename, .. }) = &row
+            && suggested_name.is_none()
+        {
+            suggested_name = suggest_name(filename);
+        }
+        rows.extend(row);
+    }
+
+    ParsedBatch {
+        rows,
+        suggested_name,
+    }
+}
+
+/// Judges one candidate. Returns `None` for an empty one, which is not a row.
+fn row_for(
+    raw: String,
+    known_ids: &HashSet<String>,
+    seen: &mut HashSet<String>,
+) -> Option<BatchRow> {
+    let link: ParsedLink = match parse_link(&raw) {
+        Ok(link) => link,
+        Err(LinkError::Empty) => return None,
+        Err(error) => {
+            let reason: RejectReason = reason_for(&error);
+            return Some(rejected(raw, reason, error.to_string()));
+        }
+    };
+
+    let file_id: &str = link.file_id();
+    if known_ids.contains(file_id) {
+        let message: String = "this file is already in the queue".to_string();
+        return Some(rejected(raw, RejectReason::AlreadyInQueue, message));
+    }
+    if !seen.insert(file_id.to_string()) {
+        let message: String = "this link appears more than once in the paste".to_string();
+        return Some(rejected(raw, RejectReason::Duplicate, message));
+    }
+    Some(BatchRow::Accepted {
+        raw,
+        file_id: file_id.to_string(),
+        filename: link.filename().to_string(),
+    })
+}
+
+fn rejected(raw: String, reason: RejectReason, message: String) -> BatchRow {
+    BatchRow::Rejected {
+        raw,
+        reason,
+        message,
+    }
+}
+
+/// Maps a link error to the reason shown in a batch row.
+///
+/// `Empty` never reaches here: empty candidates are skipped before this point.
+fn reason_for(error: &LinkError) -> RejectReason {
+    match error {
+        LinkError::Empty | LinkError::InvalidUrl(_) | LinkError::NotHttps(_) => {
+            RejectReason::InvalidUrl
+        }
+        LinkError::WrongHost(_) => RejectReason::WrongHost,
+        LinkError::BadFileId(_) => RejectReason::BadFileId,
+        LinkError::MissingFilename => RejectReason::NoFilename,
+    }
+}
+
+/// Finds the candidate links in pasted text: `href` values for HTML, lines otherwise.
+///
+/// Each candidate is trimmed and has one leading `- ` bullet removed. A line
+/// holding several links (`…#a.exehttps://…`, or links separated by spaces) is
+/// cut apart at each `http://` or `https://` that is not at its start.
+fn candidates(text: &str) -> Vec<String> {
+    let pieces: Vec<String> = if text.to_ascii_lowercase().contains("href=") {
+        href_values(text)
+    } else {
+        text.lines()
+            .flat_map(|line| split_glued_links(strip_bullet(line.trim())))
+            .collect()
+    };
+    pieces
+        .iter()
+        .map(|piece| strip_bullet(piece.trim()).to_string())
+        .collect()
+}
+
+/// Cuts `word` before every `http://` or `https://` after its first character.
+fn split_glued_links(word: &str) -> Vec<String> {
+    let lowered: String = word.to_ascii_lowercase();
+    let mut starts: Vec<usize> = vec![0];
+    for (index, _) in lowered.match_indices("http") {
+        let rest: &str = &lowered[index..];
+        if index > 0 && (rest.starts_with("https://") || rest.starts_with("http://")) {
+            starts.push(index);
+        }
+    }
+    starts.push(word.len());
+    starts
+        .windows(2)
+        .map(|pair| word[pair[0]..pair[1]].to_string())
+        .collect()
+}
+
+/// Every `href=` value in the text, with `&amp;` decoded.
+///
+/// A value is quoted (`"` or `'`, up to the matching quote) or bare (up to
+/// whitespace or `>`). The search ignores case. Lowercasing ASCII keeps every
+/// byte offset the same, so positions found in the copy index the original.
+fn href_values(text: &str) -> Vec<String> {
+    const MARKER: &str = "href=";
+    let lowered: String = text.to_ascii_lowercase();
+    let mut values: Vec<String> = Vec::new();
+    let mut from: usize = 0;
+
+    while let Some(offset) = lowered[from..].find(MARKER) {
+        let start: usize = from + offset + MARKER.len();
+        let (value, end) = href_value_at(text, start);
+        values.push(value.replace("&amp;", "&"));
+        from = end.max(start);
+    }
+    values
+}
+
+/// Reads the value that begins at `start`; returns it and where it ends.
+fn href_value_at(text: &str, start: usize) -> (&str, usize) {
+    let rest: &str = &text[start..];
+    match rest.chars().next() {
+        Some(quote @ ('"' | '\'')) => {
+            let inner: &str = &rest[1..];
+            let length: usize = inner.find(quote).unwrap_or(inner.len());
+            (&inner[..length], start + 1 + length)
+        }
+        _ => {
+            let length: usize = rest
+                .find(|c: char| c.is_whitespace() || c == '>')
+                .unwrap_or(rest.len());
+            (&rest[..length], start + length)
+        }
+    }
+}
+
+/// The part of a file name before the site tag and `.partNN.rar`, as a game name.
+///
+/// `Elden_Ring_--_fitgirl-repacks.site_--_.part01.rar` gives `Elden Ring`.
+/// Returns `None` when nothing is left.
+pub fn suggest_name(filename: &str) -> Option<String> {
+    const SITE_TAG: &str = "_--_fitgirl-repacks.site_--_";
+    const SITE_TAG_AT_START: &str = "fitgirl-repacks.site_--_";
+
+    let without_rar: &str = strip_suffix_ignoring_case(filename, ".rar");
+    let without_part: &str = strip_part_number(without_rar);
+    let without_tag: String = without_part.replace(SITE_TAG, "");
+    let without_start_tag: &str = without_tag
+        .strip_prefix(SITE_TAG_AT_START)
+        .unwrap_or(&without_tag);
+
+    let spaced: String = without_start_tag.replace('_', " ");
+    let name: &str = spaced.trim_end_matches(['.', ' ']).trim_start();
+    if name.is_empty() {
+        None
+    } else {
+        Some(name.to_string())
+    }
+}
+
+/// Removes `suffix` from the end of `text`, ignoring ASCII case, if it is there.
+fn strip_suffix_ignoring_case<'a>(text: &'a str, suffix: &str) -> &'a str {
+    let Some(cut) = text.len().checked_sub(suffix.len()) else {
+        return text;
+    };
+    if text.is_char_boundary(cut) && text[cut..].eq_ignore_ascii_case(suffix) {
+        &text[..cut]
+    } else {
+        text
+    }
+}
+
+/// Removes a trailing `.part<digits>` (any case), if the name ends with one.
+fn strip_part_number(text: &str) -> &str {
+    let lowered: String = text.to_ascii_lowercase();
+    let Some(dot) = lowered.rfind(".part") else {
+        return text;
+    };
+    let digits: &str = &lowered[dot + ".part".len()..];
+    if !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()) {
+        &text[..dot]
+    } else {
+        text
+    }
 }
 
 #[cfg(test)]
@@ -284,5 +543,160 @@ mod tests {
     #[test]
     fn rejects_text_that_is_not_a_url() {
         assert!(matches!(parse_link("hello"), Err(LinkError::InvalidUrl(_))));
+    }
+
+    const ABC: &str = "https://fuckingfast.co/abc#a.rar";
+
+    fn no_known_ids() -> HashSet<String> {
+        HashSet::new()
+    }
+
+    fn accepted(row: &BatchRow) -> (&str, &str, &str) {
+        match row {
+            BatchRow::Accepted {
+                raw,
+                file_id,
+                filename,
+            } => (raw, file_id, filename),
+            other => panic!("expected an accepted row, got {other:?}"),
+        }
+    }
+
+    fn rejection(row: &BatchRow) -> (&str, RejectReason, &str) {
+        match row {
+            BatchRow::Rejected {
+                raw,
+                reason,
+                message,
+            } => (raw, *reason, message),
+            other => panic!("expected a rejected row, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn lines_with_bullets_and_blanks_become_rows_in_order() {
+        let text = "- https://fuckingfast.co/a1#one.rar\n\n  https://fuckingfast.co/b2#two.rar  \n\n- https://fuckingfast.co/c3#three.rar\n";
+        let batch = parse_batch(text, &no_known_ids());
+        assert_eq!(batch.rows.len(), 3);
+        assert_eq!(
+            accepted(&batch.rows[0]),
+            ("https://fuckingfast.co/a1#one.rar", "a1", "one.rar")
+        );
+        assert_eq!(
+            accepted(&batch.rows[1]),
+            ("https://fuckingfast.co/b2#two.rar", "b2", "two.rar")
+        );
+        assert_eq!(accepted(&batch.rows[2]).1, "c3");
+    }
+
+    #[test]
+    fn html_takes_links_from_href_attributes_only() {
+        let text = concat!(
+            r#"<a href="https://fuckingfast.co/abc#a.rar">https://fuckingfast.co/zzz#ignored.rar</a>"#,
+            "\n",
+            r#"<a class="x" href='https://fuckingfast.co/def#b.rar'>text</a>"#,
+            "\n",
+            "<a href=https://fuckingfast.co/ghi#c.rar>text</a>",
+        );
+        let batch = parse_batch(text, &no_known_ids());
+        let ids: Vec<&str> = batch.rows.iter().map(|row| accepted(row).1).collect();
+        assert_eq!(ids, ["abc", "def", "ghi"]);
+    }
+
+    #[test]
+    fn html_entities_amp_are_decoded_in_hrefs() {
+        let text = r#"<a href="https://fuckingfast.co/abc#Tom_&amp;_Jerry.rar">x</a>"#;
+        let batch = parse_batch(text, &no_known_ids());
+        assert_eq!(accepted(&batch.rows[0]).2, "Tom_&_Jerry.rar");
+    }
+
+    #[test]
+    fn href_detection_ignores_case() {
+        let text = r#"<A HREF="https://fuckingfast.co/abc#a.rar">x</A>"#;
+        let batch = parse_batch(text, &no_known_ids());
+        assert_eq!(batch.rows.len(), 1);
+        assert_eq!(accepted(&batch.rows[0]).1, "abc");
+    }
+
+    #[test]
+    fn the_same_link_twice_is_flagged_duplicate() {
+        let text = format!(r#"<a href="{ABC}">{ABC}</a> <a href="{ABC}">{ABC}</a>"#);
+        let batch = parse_batch(&text, &no_known_ids());
+        assert_eq!(batch.rows.len(), 2);
+        assert_eq!(accepted(&batch.rows[0]).1, "abc");
+        assert_eq!(rejection(&batch.rows[1]).1, RejectReason::Duplicate);
+    }
+
+    #[test]
+    fn links_already_in_the_queue_are_flagged() {
+        let known: HashSet<String> = HashSet::from(["abc".to_string()]);
+        let batch = parse_batch(ABC, &known);
+        assert_eq!(rejection(&batch.rows[0]).1, RejectReason::AlreadyInQueue);
+    }
+
+    #[test]
+    fn bad_links_are_rejected_with_a_reason() {
+        let cases = [
+            ("not a url", RejectReason::InvalidUrl),
+            ("http://fuckingfast.co/a#x", RejectReason::InvalidUrl),
+            ("https://fuckingfast.com/a#x", RejectReason::WrongHost),
+            ("https://fuckingfast.co/a/b#x", RejectReason::BadFileId),
+            ("https://fuckingfast.co/abc", RejectReason::NoFilename),
+        ];
+        for (raw, expected) in cases {
+            let batch = parse_batch(raw, &no_known_ids());
+            let (shown, reason, message) = rejection(&batch.rows[0]);
+            assert_eq!(shown, raw);
+            assert_eq!(reason, expected, "{raw}");
+            assert!(!message.is_empty(), "{raw}");
+        }
+    }
+
+    #[test]
+    fn suggested_name_comes_from_the_first_accepted_file() {
+        let text = "nonsense\nhttps://fuckingfast.co/a1#Elden_Ring_--_fitgirl-repacks.site_--_.part01.rar\nhttps://fuckingfast.co/b2#Other.rar";
+        let batch = parse_batch(text, &no_known_ids());
+        assert_eq!(batch.suggested_name.as_deref(), Some("Elden Ring"));
+        assert_eq!(
+            parse_batch("nonsense", &no_known_ids()).suggested_name,
+            None
+        );
+    }
+
+    #[test]
+    fn suggest_name_cleans_part_markers_and_site_tags() {
+        let table = [
+            (
+                "Elden_Ring_--_fitgirl-repacks.site_--_.part01.rar",
+                Some("Elden Ring"),
+            ),
+            ("Game_v1.0.part12.rar", Some("Game v1.0")),
+            ("Setup.rar", Some("Setup")),
+            ("fitgirl-repacks.site_--_.part1.rar", None),
+            ("Name.bin", Some("Name.bin")),
+            ("Trailing_..part2.RAR", Some("Trailing")),
+        ];
+        for (filename, expected) in table {
+            let name = suggest_name(filename);
+            assert_eq!(name.as_deref(), expected, "{filename}");
+            if let Some(name) = name {
+                assert!(!name.ends_with(['.', ' ']), "{filename}");
+            }
+        }
+    }
+
+    #[test]
+    fn splits_links_glued_together_or_on_one_line() {
+        let glued = "https://fuckingfast.co/aaa111#a.exehttps://fuckingfast.co/bbb222#b.dll \
+                     https://fuckingfast.co/ccc333#c.rar";
+        let rows = parse_batch(glued, &no_known_ids()).rows;
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|row| match row {
+                BatchRow::Accepted { filename, .. } => filename.as_str(),
+                other => panic!("unexpected row {other:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["a.exe", "b.dll", "c.rar"]);
     }
 }

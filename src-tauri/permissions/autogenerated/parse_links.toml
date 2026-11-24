@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-parse-links"
+description = "Enables the parse_links command without any pre-configured scope."
+commands.allow = ["parse_links"]
+
+[[permission]]
+identifier = "deny-parse-links"
+description = "Denies the parse_links command without any pre-configured scope."
+commands.deny = ["parse_links"]

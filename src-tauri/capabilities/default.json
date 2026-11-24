@@ -1,0 +1,22 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "What the main window may do: the app's own commands and the folder picker.",
+  "windows": ["main"],
+  "permissions": [
+    "core:default",
+    "dialog:allow-open",
+    "allow-snapshot",
+    "allow-parse-links",
+    "allow-add-game",
+    "allow-start",
+    "allow-pause",
+    "allow-retry",
+    "allow-redownload",
+    "allow-remove",
+    "allow-get-settings",
+    "allow-set-settings",
+    "allow-open-folder",
+    "allow-show-browser"
+  ]
+}

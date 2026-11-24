@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicUsize;
 
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use thiserror::Error;
 use tokio::sync::{broadcast, mpsc, oneshot};
 
@@ -20,7 +20,8 @@ use crate::download::RetryPolicy;
 use crate::links::ParsedLink;
 
 /// What a command applies to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Target {
     /// One file.
     File(FileId),
@@ -60,7 +61,8 @@ pub enum Command {
         /// Also delete the `.part` and finished files from the disk.
         delete_files: bool,
     },
-    /// Change how many downloads run at once (clamped to 1 to 8, and saved).
+    /// Change how many downloads run at once (clamped to 1 to 8, applied in
+    /// memory; the queue does not save it).
     SetMaxConcurrent(usize),
     /// Ask for a copy of everything.
     Snapshot(oneshot::Sender<QueueSnapshot>),
@@ -127,6 +129,8 @@ pub struct FileView {
     pub game_id: GameId,
     /// The name the finished file gets.
     pub filename: String,
+    /// The link's file id on the host (what `already_in_queue` compares against).
+    pub link_id: String,
     /// Where the file is in its life.
     pub status: FileStatus,
     /// Bytes on disk.
@@ -188,8 +192,10 @@ pub struct QueueSnapshot {
 
 /// What [`spawn_queue`](super::spawn_queue) needs.
 pub struct QueueConfig<F> {
-    /// The folder holding `state.json` and `settings.json`.
+    /// The folder holding `state.json`.
     pub state_dir: PathBuf,
+    /// How many downloads may run at once at the start (clamped to 1 to 8).
+    pub max_concurrent: usize,
     /// How bytes are fetched. Cloned for each download.
     pub fetcher: F,
     /// How often and how patiently a download is retried.
@@ -299,5 +305,39 @@ impl QueueHandle {
     /// stop when [`shutdown`](Self::shutdown) returns.
     pub fn subscribe(&self) -> broadcast::Receiver<QueueEvent> {
         self.events.subscribe()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn target_json_shapes() {
+        let file: FileId = FileId::new();
+        let game: GameId = GameId::new();
+        let cases: [(Target, String); 3] = [
+            (
+                Target::File(file),
+                format!(r#"{{"file":"{}"}}"#, uuid_text(&file)),
+            ),
+            (
+                Target::Game(game),
+                format!(r#"{{"game":"{}"}}"#, uuid_text(&game)),
+            ),
+            (Target::All, r#""all""#.to_string()),
+        ];
+        for (target, json) in cases {
+            assert_eq!(serde_json::to_string(&target).expect("serialize"), json);
+            let back: Target = serde_json::from_str(&json).expect("deserialize");
+            assert_eq!(back, target);
+        }
+    }
+
+    fn uuid_text<T: Serialize>(id: &T) -> String {
+        match serde_json::to_value(id) {
+            Ok(serde_json::Value::String(text)) => text,
+            other => panic!("an id should serialize as a string, got {other:?}"),
+        }
     }
 }

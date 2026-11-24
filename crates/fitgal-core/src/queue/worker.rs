@@ -17,7 +17,9 @@
 //! next request (C2).
 //!
 //! The worker also watches the resolver's "a click is needed" signal and
-//! reports it to the manager as [`WorkerEvent::Waiting`].
+//! reports it to the manager as [`WorkerEvent::Waiting`]. It serves "show the
+//! browser window" requests ([`WindowControl`]) between resolutions, never
+//! during one.
 
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::task::JoinHandle;
@@ -31,6 +33,10 @@ use crate::resolve::{LinkResolver, Resolved};
 /// How many requests may wait for the worker. Each download task has at most
 /// one request in flight, so this only has to exceed the download limit.
 const REQUEST_BUFFER: usize = 64;
+
+/// How many show requests may wait. One is enough: a second request while one
+/// is pending would change nothing.
+const SHOW_BUFFER: usize = 1;
 
 /// What the worker tells the manager.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,19 +67,22 @@ pub fn spawn_resolver_worker<R: LinkResolver + Send + 'static>(
     resolver.set_waiting_signal(signal_sender);
 
     let (requests, receiver) = mpsc::channel(REQUEST_BUFFER);
+    let (show, show_receiver) = mpsc::channel(SHOW_BUFFER);
     let worker: JoinHandle<R> = tokio::spawn(run_worker(
         resolver,
         receiver,
+        show_receiver,
         signal_receiver,
         WaitingReporter::new(events),
     ));
-    (ResolverClient { requests }, worker)
+    (ResolverClient { requests, show }, worker)
 }
 
 /// A cheap, cloneable way to get a [`ResolverHandle`] for each download.
 #[derive(Clone)]
 pub struct ResolverClient {
     requests: mpsc::Sender<ResolveRequest>,
+    show: mpsc::Sender<()>,
 }
 
 impl ResolverClient {
@@ -84,6 +93,34 @@ impl ResolverClient {
             requests: self.requests.clone(),
             file,
             cancel,
+        }
+    }
+
+    /// A cloneable control that asks the worker to show the browser window.
+    pub fn window_control(&self) -> WindowControl {
+        WindowControl {
+            show: self.show.clone(),
+        }
+    }
+}
+
+/// Asks the worker to bring the browser window on-screen. Unlike a
+/// [`ResolverClient`], holding one does not keep the worker alive.
+#[derive(Clone)]
+pub struct WindowControl {
+    show: mpsc::Sender<()>,
+}
+
+impl WindowControl {
+    /// Asks for the window. A full channel means a request is already
+    /// pending, which is as good as this one; a closed channel means the
+    /// worker has stopped, so there is nothing to show.
+    pub fn show(&self) {
+        match self.show.try_send(()) {
+            Ok(()) | Err(mpsc::error::TrySendError::Full(())) => {}
+            Err(mpsc::error::TrySendError::Closed(())) => {
+                tracing::debug!("the resolver worker has stopped; no window to show");
+            }
         }
     }
 }
@@ -116,21 +153,40 @@ impl LinkResolver for ResolverHandle {
     }
 }
 
-/// The worker loop: one request at a time, until every sender is gone.
+/// The worker loop: one request at a time, until the request channel closes.
+///
+/// Requests come first (`biased`). A show request is served only here, in the
+/// loop, so never while a resolution is running. A closed show channel is
+/// simply no longer listened to; it never ends the worker.
 async fn run_worker<R: LinkResolver>(
     mut resolver: R,
     mut requests: mpsc::Receiver<ResolveRequest>,
+    mut show: mpsc::Receiver<()>,
     mut signal: watch::Receiver<bool>,
     mut reporter: WaitingReporter,
 ) -> R {
-    while let Some(mut request) = requests.recv().await {
-        let result: Result<Resolved, ResolveError> =
-            resolve_one(&mut resolver, &mut request, &mut signal, &mut reporter).await;
-        // The resolution future is dropped by now, so a resolver that clears
-        // its signal on drop has done so; report the final state.
-        reporter.sync(&mut signal, request.file);
-        // The receiver may be gone; then nobody needs the answer.
-        let _ = request.reply.send(result);
+    let mut show_open: bool = true;
+    loop {
+        tokio::select! {
+            biased;
+            request = requests.recv() => match request {
+                Some(mut request) => {
+                    let result: Result<Resolved, ResolveError> =
+                        resolve_one(&mut resolver, &mut request, &mut signal, &mut reporter)
+                            .await;
+                    // The resolution future is dropped by now, so a resolver that
+                    // clears its signal on drop has done so; report the final state.
+                    reporter.sync(&mut signal, request.file);
+                    // The receiver may be gone; then nobody needs the answer.
+                    let _ = request.reply.send(result);
+                }
+                None => break,
+            },
+            shown = show.recv(), if show_open => match shown {
+                Some(()) => resolver.show_window().await,
+                None => show_open = false,
+            },
+        }
     }
     resolver
 }
@@ -240,6 +296,7 @@ mod tests {
         max_in_flight: Arc<AtomicUsize>,
         started: mpsc::UnboundedSender<String>,
         signal: Option<watch::Sender<bool>>,
+        shows: Arc<AtomicUsize>,
     }
 
     impl LinkResolver for ScriptedResolver {
@@ -272,6 +329,10 @@ mod tests {
         fn set_waiting_signal(&mut self, signal: watch::Sender<bool>) {
             self.signal = Some(signal);
         }
+
+        async fn show_window(&mut self) {
+            self.shows.fetch_add(1, Ordering::SeqCst);
+        }
     }
 
     /// Everything a test needs to talk to a running worker.
@@ -281,17 +342,20 @@ mod tests {
         events: mpsc::UnboundedReceiver<WorkerEvent>,
         started: mpsc::UnboundedReceiver<String>,
         max_in_flight: Arc<AtomicUsize>,
+        shows: Arc<AtomicUsize>,
     }
 
     fn rig() -> Rig {
         let (event_sender, events) = mpsc::unbounded_channel();
         let (started_sender, started) = mpsc::unbounded_channel();
+        let shows = Arc::new(AtomicUsize::new(0));
         let max_in_flight = Arc::new(AtomicUsize::new(0));
         let resolver = ScriptedResolver {
             in_flight: Arc::new(AtomicUsize::new(0)),
             max_in_flight: max_in_flight.clone(),
             started: started_sender,
             signal: None,
+            shows: shows.clone(),
         };
         let (client, worker) = spawn_resolver_worker(resolver, event_sender);
         Rig {
@@ -300,6 +364,7 @@ mod tests {
             events,
             started,
             max_in_flight,
+            shows,
         }
     }
 
@@ -404,5 +469,53 @@ mod tests {
         drop(client);
 
         assert!(timeout(Duration::from_secs(5), worker).await.is_ok());
+    }
+
+    /// Waits (in paused test time) until the resolver has seen `wanted` show requests.
+    async fn wait_for_shows(shows: &AtomicUsize, wanted: usize) {
+        let waiting = async {
+            while shows.load(Ordering::SeqCst) < wanted {
+                sleep(Duration::from_millis(10)).await;
+            }
+        };
+        assert!(timeout(Duration::from_secs(5), waiting).await.is_ok());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_show_request_reaches_the_resolver_between_resolves() {
+        let rig = rig();
+
+        rig.client.window_control().show();
+
+        wait_for_shows(&rig.shows, 1).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_show_request_waits_until_the_running_resolve_is_over() {
+        let rig = rig();
+        let cancel = CancellationToken::new();
+        let mut handle = rig.client.handle(FileId::new(), cancel.clone());
+        let waiting = tokio::spawn(async move { handle.resolve(&link("wait.rar")).await });
+        sleep(WORK_TIME).await;
+
+        rig.client.window_control().show();
+        sleep(WORK_TIME).await;
+        assert_eq!(rig.shows.load(Ordering::SeqCst), 0);
+
+        cancel.cancel();
+        wait_for_shows(&rig.shows, 1).await;
+        assert!(waiting.await.unwrap().is_err());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_worker_ends_when_clients_drop_even_if_a_window_control_lives() {
+        let rig = rig();
+        let Rig { client, worker, .. } = rig;
+        let control = client.window_control();
+
+        drop(client);
+
+        assert!(timeout(Duration::from_secs(5), worker).await.is_ok());
+        control.show();
     }
 }

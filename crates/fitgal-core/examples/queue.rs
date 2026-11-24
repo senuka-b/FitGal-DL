@@ -11,9 +11,9 @@
 //! - `--add`        a text file with one link per line; they become one game.
 //! - `--name`       the game's name (default: `Game`).
 //! - `--dir`        the folder the files go into (default: `./<name>`).
-//! - `--state-dir`  where `state.json` and the browser profile live
-//!   (default: the normal app-data folder).
-//! - `--show`       keep the browser window on-screen.
+//! - `--state-dir`  where `state.json`, `settings.json` and the browser profile
+//!   live (default: the normal app-data folder).
+//! - `--show`       keep the browser window on-screen (also set by `show_browser`).
 //!
 //! Ctrl-C pauses everything, saves the state and closes the browser. Running
 //! the command again (without `--add`) resumes from the `.part` files. After a
@@ -32,7 +32,7 @@ use fitgal_core::queue::{
     spawn_queue,
 };
 use fitgal_core::resolve::{ChromeOptions, ChromeResolver};
-use fitgal_core::store::app_data_dir;
+use fitgal_core::store::{Settings, app_data_dir, load_settings};
 use tokio::sync::{broadcast, mpsc};
 
 /// One mebibyte, for the progress lines.
@@ -79,9 +79,15 @@ async fn main() {
     // Read the links before launching the browser, so a bad file costs nothing.
     let new_game: Option<NewGame> = args.add.as_ref().map(|path| read_new_game(path, &args));
 
-    let mut options: ChromeOptions = ChromeOptions::new().expect("app-data folder");
-    options.app_data_dir = state_dir.clone();
-    options.show_window = args.show;
+    let settings: Settings = match load_settings(&state_dir) {
+        Ok(settings) => settings,
+        Err(error) => {
+            eprintln!("could not read the settings: {error}");
+            std::process::exit(1);
+        }
+    };
+    let mut options: ChromeOptions = ChromeOptions::from_settings(&settings, state_dir.clone());
+    options.show_window |= args.show;
     let resolver: ChromeResolver = ChromeResolver::launch(options)
         .await
         .expect("browser should launch");
@@ -90,6 +96,7 @@ async fn main() {
 
     let queue: QueueHandle = match spawn_queue(QueueConfig {
         state_dir,
+        max_concurrent: settings.max_concurrent,
         fetcher: ReqwestFetcher::new().expect("HTTP client should build"),
         retry: RetryPolicy::default(),
         resolver: client,

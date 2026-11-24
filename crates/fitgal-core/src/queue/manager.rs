@@ -43,8 +43,8 @@ use crate::download::{
 };
 use crate::error::{DownloadError, StoreError};
 use crate::store::{
-    STATE_FILE, Settings, encode_state, is_unreadable_link, load_settings, load_state,
-    save_settings, write_atomic,
+    MAX_CONCURRENT, MIN_CONCURRENT, STATE_FILE, encode_state, is_unreadable_link, load_state,
+    write_atomic,
 };
 
 /// How many commands may wait for the manager.
@@ -59,8 +59,9 @@ const PROGRESS_TICK: Duration = Duration::from_millis(250);
 /// The least time between two saves (FR-22).
 const SAVE_TICK: Duration = Duration::from_secs(1);
 
-/// Loads the saved state and settings, starts the manager task and returns
-/// the handle to talk to it.
+/// Loads the saved state, starts the manager task and returns the handle to
+/// talk to it. The starting download limit comes from the configuration
+/// (clamped); the queue never reads or writes `settings.json`.
 ///
 /// Nothing starts downloading: files that were active or queued when the app
 /// last ran come back `Paused` (FR-23).
@@ -70,13 +71,14 @@ where
 {
     let QueueConfig {
         state_dir,
+        max_concurrent,
         fetcher,
         retry,
         resolver,
         worker_events,
         save_counter,
     } = config;
-    let (games, settings) = load_from_disk(state_dir.clone()).await?;
+    let games: Vec<Game> = load_games(state_dir.clone()).await?;
 
     let (command_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let (events, _first_listener) = broadcast::channel(EVENT_CAPACITY);
@@ -85,7 +87,7 @@ where
 
     let manager = Manager {
         games,
-        max_concurrent: settings.max_concurrent,
+        max_concurrent: max_concurrent.clamp(MIN_CONCURRENT, MAX_CONCURRENT),
         state_dir,
         fetcher,
         retry,
@@ -106,14 +108,9 @@ where
     Ok(QueueHandle::new(command_sender, events))
 }
 
-/// Reads both files on a blocking thread (they are plain `std::fs` calls).
-async fn load_from_disk(state_dir: PathBuf) -> Result<(Vec<Game>, Settings), StoreError> {
-    let loaded =
-        tokio::task::spawn_blocking(move || -> Result<(Vec<Game>, Settings), StoreError> {
-            Ok((load_state(&state_dir)?, load_settings(&state_dir)?))
-        })
-        .await;
-    match loaded {
+/// Reads `state.json` on a blocking thread (it is a plain `std::fs` call).
+async fn load_games(state_dir: PathBuf) -> Result<Vec<Game>, StoreError> {
+    match tokio::task::spawn_blocking(move || load_state(&state_dir)).await {
         Ok(result) => result,
         Err(join_error) => Err(StoreError::Io(std::io::Error::other(join_error))),
     }
@@ -284,7 +281,7 @@ where
                 target,
                 delete_files,
             } => self.remove(target, delete_files),
-            Command::SetMaxConcurrent(limit) => self.set_max_concurrent(limit).await,
+            Command::SetMaxConcurrent(limit) => self.set_max_concurrent(limit),
             Command::Snapshot(reply) => {
                 let _ = reply.send(self.snapshot());
             }
@@ -501,17 +498,11 @@ where
         self.pending_game_removal.retain(|id| known.contains(id));
     }
 
-    /// Sets the limit, saves it, and stops the running files over the new limit.
-    /// Raising the limit needs nothing here: the scheduler fills the free slots.
-    async fn set_max_concurrent(&mut self, requested: usize) {
-        let settings: Settings = Settings {
-            max_concurrent: requested,
-        }
-        .clamped();
-        if settings.max_concurrent != self.max_concurrent {
-            self.max_concurrent = settings.max_concurrent;
-            self.save_settings(settings).await;
-        }
+    /// Sets the limit (clamped, kept in memory only) and stops the running
+    /// files over the new limit. Raising the limit needs nothing here: the
+    /// scheduler fills the free slots.
+    fn set_max_concurrent(&mut self, requested: usize) {
+        self.max_concurrent = requested.clamp(MIN_CONCURRENT, MAX_CONCURRENT);
 
         let stopping: HashSet<FileId> = self
             .running
@@ -874,16 +865,6 @@ where
         }
     }
 
-    async fn save_settings(&self, settings: Settings) {
-        let dir: PathBuf = self.state_dir.clone();
-        let saved = tokio::task::spawn_blocking(move || save_settings(&dir, &settings)).await;
-        match saved {
-            Ok(Ok(())) => {}
-            Ok(Err(error)) => tracing::error!(%error, "could not save the settings"),
-            Err(error) => tracing::error!(%error, "the settings save task failed"),
-        }
-    }
-
     // ----- lookups and small helpers -----
 
     fn emit(&self, event: QueueEvent) {
@@ -1064,6 +1045,7 @@ fn file_view(game_id: GameId, file: &File) -> FileView {
         id: file.id,
         game_id,
         filename: file.link.filename().to_string(),
+        link_id: file.link.file_id().to_string(),
         status: file.status,
         bytes_done: file.bytes_done,
         bytes_total: file.bytes_total,

@@ -1,7 +1,10 @@
-//! The settings file (`settings.json`). Today it holds only `max_concurrent`.
+//! The settings file (`settings.json`): every user setting from the requirements (§5.5).
+//!
+//! The app shell owns this file. The queue never reads or writes it; it only
+//! receives its starting download limit through its configuration.
 
 use std::io::ErrorKind;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -20,17 +23,42 @@ pub const MAX_CONCURRENT: usize = 8;
 /// How many downloads run at once when the user has not chosen.
 pub const DEFAULT_CONCURRENT: usize = 3;
 
-/// The user's settings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// The shortest wait for the browser's invisible check, in seconds.
+pub const MIN_TOKEN_WAIT_SECS: u64 = 1;
+
+/// The longest wait for the browser's invisible check, in seconds.
+pub const MAX_TOKEN_WAIT_SECS: u64 = 120;
+
+/// How long the invisible check is awaited when the user has not chosen, in seconds.
+pub const DEFAULT_TOKEN_WAIT_SECS: u64 = 15;
+
+/// The user's settings. A field missing from the file takes its default.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Settings {
     /// How many downloads may run at once, 1 to 8.
     pub max_concurrent: usize,
+    /// Where new games' folders are suggested. `None` means the OS downloads folder.
+    pub download_root: Option<PathBuf>,
+    /// How long to wait for the invisible check before asking for a click, 1 to 120 seconds.
+    pub token_wait_secs: u64,
+    /// The browser to run. `None` means "find one".
+    pub browser_path: Option<PathBuf>,
+    /// Keep the browser window on-screen.
+    pub show_browser: bool,
+    /// Show a notification when a file needs a click.
+    pub notifications: bool,
 }
 
 impl Default for Settings {
     fn default() -> Settings {
         Settings {
             max_concurrent: DEFAULT_CONCURRENT,
+            download_root: None,
+            token_wait_secs: DEFAULT_TOKEN_WAIT_SECS,
+            browser_path: None,
+            show_browser: false,
+            notifications: true,
         }
     }
 }
@@ -40,28 +68,29 @@ impl Settings {
     pub fn clamped(self) -> Settings {
         Settings {
             max_concurrent: self.max_concurrent.clamp(MIN_CONCURRENT, MAX_CONCURRENT),
+            token_wait_secs: self
+                .token_wait_secs
+                .clamp(MIN_TOKEN_WAIT_SECS, MAX_TOKEN_WAIT_SECS),
+            ..self
         }
     }
 }
 
-/// The JSON shape of the file.
+/// The JSON shape of the file: the version, then every setting at the same level.
 #[derive(Serialize, Deserialize)]
 struct StoredSettings {
     schema_version: u32,
-    #[serde(default = "default_concurrent")]
-    max_concurrent: usize,
-}
-
-fn default_concurrent() -> usize {
-    DEFAULT_CONCURRENT
+    #[serde(flatten)]
+    settings: Settings,
 }
 
 /// Reads `<dir>/settings.json`.
 ///
-/// A missing file gives the defaults. A file that is not valid settings JSON
-/// is logged and also gives the defaults (it is overwritten at the next save).
-/// A file from a newer version is refused with [`StoreError::NewerSchema`].
-/// Values outside the allowed range are clamped.
+/// A missing file gives the defaults, and so does a missing field. A file
+/// that is not valid settings JSON (including a wrongly typed field) is
+/// logged and gives the defaults for everything; it is overwritten at the
+/// next save. A file from a newer version is refused with
+/// [`StoreError::NewerSchema`]. Values outside the allowed range are clamped.
 pub fn load_settings(dir: &Path) -> Result<Settings, StoreError> {
     let bytes: Vec<u8> = match std::fs::read(dir.join(SETTINGS_FILE)) {
         Ok(bytes) => bytes,
@@ -72,10 +101,7 @@ pub fn load_settings(dir: &Path) -> Result<Settings, StoreError> {
         refuse_newer(version)?;
     }
     match serde_json::from_slice::<StoredSettings>(&bytes) {
-        Ok(stored) => Ok(Settings {
-            max_concurrent: stored.max_concurrent,
-        }
-        .clamped()),
+        Ok(stored) => Ok(stored.settings.clamped()),
         Err(error) => {
             tracing::warn!(%error, "settings file is not valid; using the defaults");
             Ok(Settings::default())
@@ -86,10 +112,9 @@ pub fn load_settings(dir: &Path) -> Result<Settings, StoreError> {
 /// Writes `<dir>/settings.json` atomically, creating the folder if needed.
 /// Values are clamped first, so the file never holds an out-of-range value.
 pub fn save_settings(dir: &Path, settings: &Settings) -> Result<(), StoreError> {
-    let settings: Settings = settings.clone().clamped();
     let stored = StoredSettings {
         schema_version: SCHEMA_VERSION,
-        max_concurrent: settings.max_concurrent,
+        settings: settings.clone().clamped(),
     };
     let bytes: Vec<u8> = serde_json::to_vec_pretty(&stored)?;
     std::fs::create_dir_all(dir)?;
@@ -102,30 +127,107 @@ mod tests {
     use super::*;
     use tempfile::TempDir;
 
-    fn saved_then_loaded(max_concurrent: usize) -> usize {
-        let dir = TempDir::new().unwrap();
-        save_settings(&dir.path().join("nested"), &Settings { max_concurrent }).unwrap();
-        load_settings(&dir.path().join("nested"))
-            .unwrap()
-            .max_concurrent
+    fn write_file(dir: &TempDir, text: &str) {
+        std::fs::write(dir.path().join(SETTINGS_FILE), text).unwrap();
     }
 
     #[test]
-    fn settings_default_to_three_and_clamp_to_one_through_eight() {
-        let dir = TempDir::new().unwrap();
-        assert_eq!(load_settings(dir.path()).unwrap().max_concurrent, 3);
+    fn defaults_match_the_requirements() {
+        let settings = Settings::default();
 
-        assert_eq!(saved_then_loaded(5), 5);
-        assert_eq!(saved_then_loaded(0), 1);
-        assert_eq!(saved_then_loaded(99), 8);
+        assert_eq!(settings.max_concurrent, 3);
+        assert_eq!(settings.token_wait_secs, 15);
+        assert!(settings.notifications);
+        assert!(!settings.show_browser);
+        assert_eq!(settings.download_root, None);
+        assert_eq!(settings.browser_path, None);
+    }
+
+    #[test]
+    fn a_missing_file_gives_the_defaults() {
+        let dir = TempDir::new().unwrap();
+
+        assert_eq!(load_settings(dir.path()).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn a_file_from_the_previous_version_keeps_its_limit_and_gets_defaults() {
+        let dir = TempDir::new().unwrap();
+        write_file(&dir, r#"{"schema_version":1,"max_concurrent":5}"#);
+
+        assert_eq!(
+            load_settings(dir.path()).unwrap(),
+            Settings {
+                max_concurrent: 5,
+                ..Settings::default()
+            }
+        );
+    }
+
+    #[test]
+    fn every_field_round_trips() {
+        let dir = TempDir::new().unwrap();
+        let settings = Settings {
+            max_concurrent: 4,
+            download_root: Some(PathBuf::from("/dl")),
+            token_wait_secs: 40,
+            browser_path: Some(PathBuf::from("/usr/bin/chromium")),
+            show_browser: true,
+            notifications: false,
+        };
+
+        save_settings(&dir.path().join("nested"), &settings).unwrap();
+
+        assert_eq!(load_settings(&dir.path().join("nested")).unwrap(), settings);
+    }
+
+    #[test]
+    fn the_limit_is_clamped_on_load_and_save() {
+        let dir = TempDir::new().unwrap();
+        for (asked, expected) in [(0, 1), (5, 5), (99, 8)] {
+            save_settings(
+                dir.path(),
+                &Settings {
+                    max_concurrent: asked,
+                    ..Settings::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(load_settings(dir.path()).unwrap().max_concurrent, expected);
+        }
 
         // A hand-edited file is clamped on load too.
-        std::fs::write(
-            dir.path().join(SETTINGS_FILE),
-            br#"{ "schema_version": 1, "max_concurrent": 50 }"#,
-        )
-        .unwrap();
+        write_file(&dir, r#"{ "schema_version": 1, "max_concurrent": 50 }"#);
         assert_eq!(load_settings(dir.path()).unwrap().max_concurrent, 8);
+    }
+
+    #[test]
+    fn token_wait_is_clamped_on_load_and_save() {
+        let dir = TempDir::new().unwrap();
+        for (asked, expected) in [(0, 1), (500, 120)] {
+            save_settings(
+                dir.path(),
+                &Settings {
+                    token_wait_secs: asked,
+                    ..Settings::default()
+                },
+            )
+            .unwrap();
+            assert_eq!(load_settings(dir.path()).unwrap().token_wait_secs, expected);
+        }
+
+        write_file(&dir, r#"{ "schema_version": 1, "token_wait_secs": 0 }"#);
+        assert_eq!(load_settings(dir.path()).unwrap().token_wait_secs, 1);
+        write_file(&dir, r#"{ "schema_version": 1, "token_wait_secs": 500 }"#);
+        assert_eq!(load_settings(dir.path()).unwrap().token_wait_secs, 120);
+    }
+
+    #[test]
+    fn a_wrongly_typed_field_gives_the_defaults() {
+        let dir = TempDir::new().unwrap();
+        write_file(&dir, r#"{"schema_version":1,"notifications":"yes"}"#);
+
+        assert_eq!(load_settings(dir.path()).unwrap(), Settings::default());
     }
 
     #[test]
@@ -140,6 +242,36 @@ mod tests {
         let result = load_settings(dir.path());
 
         assert!(matches!(result, Err(StoreError::NewerSchema { found: 2 })));
+    }
+
+    #[test]
+    fn the_file_is_the_flat_json_the_spec_documents() {
+        let dir = TempDir::new().unwrap();
+        let settings = Settings {
+            max_concurrent: 3,
+            download_root: None,
+            token_wait_secs: 15,
+            browser_path: None,
+            show_browser: false,
+            notifications: true,
+        };
+
+        save_settings(dir.path(), &settings).unwrap();
+
+        let bytes = std::fs::read(dir.path().join(SETTINGS_FILE)).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(
+            written,
+            serde_json::json!({
+                "schema_version": 1,
+                "max_concurrent": 3,
+                "download_root": null,
+                "token_wait_secs": 15,
+                "browser_path": null,
+                "show_browser": false,
+                "notifications": true
+            })
+        );
     }
 
     #[test]

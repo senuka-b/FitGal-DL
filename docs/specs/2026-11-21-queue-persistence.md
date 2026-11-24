@@ -2,6 +2,8 @@
 
 Status: approved · Date: 2026-11-21 · Requirements: §4 (Domain model, File states), FR-15 (`max_concurrent`), FR-19, FR-21–FR-23, NFR-2, §15 C1, C2, C6, C8 · Follows: download engine
 
+> **Changed by the app-shell spec (2026-11-23):** the queue no longer reads or writes `settings.json`. The file now holds every §5.5 setting and is owned by the app shell. `QueueConfig` takes the starting `max_concurrent` (clamped to 1..=8), and `SetMaxConcurrent` is applied in memory and not saved. The queue loads `state.json` only.
+
 ## Purpose
 
 The download engine turns one link into one verified file. This slice adds what sits above it: a **queue** that holds games and files, decides which file runs next, never runs more than `max_concurrent` downloads, follows the file state machine, and **saves everything to disk** so the app survives a restart or a crash. It lives in `fitgal-core` with no UI. Tauri comes in a later spec and will only send commands to the queue and listen to its events.
@@ -24,7 +26,7 @@ A CLI example (`examples/queue.rs`) drives the queue end to end, so the owner ca
 - Tauri commands, events to the webview, the UI, notifications, single instance (FR-24). These come in the app-shell spec.
 - Link parsing and the add dialog (FR-1–FR-5). The queue receives already parsed `ParsedLink`s.
 - FR-11 preflight. This spec only provides the start command. The app shell decides to start the first file of a game first; the queue already starts files in order.
-- Settings other than `max_concurrent` (download root, wait time, browser path, notifications belong to the app-shell spec). The settings file exists after this slice, but holds only `max_concurrent`.
+- Settings other than `max_concurrent` (download root, wait time, browser path, notifications belong to the app-shell spec). The settings file now holds every §5.5 setting and is owned by the app shell (see the note at the top); the queue does not touch it.
 - Bandwidth limits, scheduling, segmented downloads.
 
 ## Anti-goals
@@ -68,7 +70,7 @@ src/queue/worker.rs     # ResolverWorker + ResolverHandle: shares one resolver b
 src/store/mod.rs        # module doc, StoreError, app-data paths
 src/store/atomic.rs     # write_atomic: temp file, fsync, rename, fsync folder
 src/store/state_file.rs # the JSON shape of the state file, load and save, schema_version
-src/store/settings.rs   # Settings { max_concurrent }, load and save
+src/store/settings.rs   # Settings (all §5.5 settings), load and save; used by the app shell, not the queue
 examples/queue.rs       # end-to-end CLI
 ```
 
@@ -247,7 +249,7 @@ pub enum Command {
     Retry(Target),      // Failed → Queued
     Redownload(Target),
     Remove { target: Target, delete_files: bool },
-    SetMaxConcurrent(usize),        // clamped to 1..=8, saved to settings.json
+    SetMaxConcurrent(usize),        // clamped to 1..=8, applied in memory; not saved
     Snapshot(oneshot::Sender<QueueSnapshot>),
     Shutdown(oneshot::Sender<()>),  // pause everything, wait for the tasks, save, stop
 }
@@ -279,9 +281,9 @@ Events go over `tokio::sync::broadcast` (capacity 1024). A slow listener that la
 `directories::BaseDirs::data_local_dir()/FitGal-DL/`, the same app-data folder the resolver uses for the browser profile. Files:
 
 - `state.json` — games and files.
-- `settings.json` — `{ "schema_version": 1, "max_concurrent": 3 }`.
+- `settings.json` — `{ "schema_version": 1, "max_concurrent": 3, "download_root": null, "token_wait_secs": 15, "browser_path": null, "show_browser": false, "notifications": true }`. Owned by the app shell; a missing field takes its default. The queue never opens it.
 
-`QueueConfig` takes the folder as a parameter, so tests use a `tempfile` folder.
+`QueueConfig` takes the folder **and the starting `max_concurrent`** as parameters, so tests use a `tempfile` folder and any limit.
 
 ### Format
 
@@ -327,7 +329,7 @@ Saving runs on the manager task with `tokio::task::spawn_blocking` for the file 
 cargo run -p fitgal-core --example queue -- [--add <links.txt> --name <name> --dir <folder>] [--show]
 ```
 
-- Loads the state from the normal app-data folder (or `--state-dir <folder>`).
+- Loads the state from the normal app-data folder (or `--state-dir <folder>`), and the settings from the same folder for the starting limit and the browser options.
 - With `--add`, parses the file's links with `parse_link` and adds a game.
 - Sends `Start(All)` and prints one line per file about once a second (status, percent, MiB/s), plus a line when a click is needed.
 - Ctrl-C sends `Shutdown`: everything pauses, state is saved, the browser closes. Running it again (without `--add`) and it resumes from the `.part` files.

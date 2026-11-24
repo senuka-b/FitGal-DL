@@ -1,0 +1,36 @@
+//! Build script: generates Tauri's context and the permission for each of
+//! the app's own commands, so the capability file can allow them one by one.
+
+use tauri_build::{AppManifest, Attributes};
+
+/// Every command the webview may call. Keep in step with `generate_handler!`
+/// in `main.rs` and with `capabilities/default.json`.
+const COMMANDS: &[&str] = &[
+    "snapshot",
+    "parse_links",
+    "add_game",
+    "start",
+    "pause",
+    "retry",
+    "redownload",
+    "remove",
+    "get_settings",
+    "set_settings",
+    "open_folder",
+    "show_browser",
+];
+
+/// Where the built frontend goes, relative to this crate (`frontendDist` in
+/// `tauri.conf.json`).
+const FRONTEND_DIST: &str = "../dist";
+
+fn main() {
+    // Tauri's context macro needs the frontend folder to exist. Creating it
+    // here lets `cargo clippy` and `cargo test` run on a fresh checkout
+    // without a `pnpm build` first. A real build overwrites it.
+    std::fs::create_dir_all(FRONTEND_DIST).expect("the frontend folder should be creatable");
+    println!("cargo:rerun-if-changed={FRONTEND_DIST}");
+
+    tauri_build::try_build(Attributes::new().app_manifest(AppManifest::new().commands(COMMANDS)))
+        .expect("failed to run the Tauri build script");
+}
