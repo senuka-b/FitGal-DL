@@ -1,0 +1,331 @@
+<!-- Dialog for adding a batch: paste links (or HTML) or import a .txt file, see
+     which links are accepted, set the game name and folder, then add. -->
+<script lang="ts">
+  import { onDestroy } from "svelte";
+  import * as api from "../api";
+  import type { BatchRow, GameId, ParseResult } from "../api";
+  import Modal from "./Modal.svelte";
+
+  interface Props {
+    open: boolean;
+    onClose: () => void;
+    /** Called with the id of the game that was just added. */
+    onAdded: (id: GameId) => void;
+  }
+
+  let { open, onClose, onAdded }: Props = $props();
+
+  /** How long typing must pause before the text is parsed. */
+  const DEBOUNCE_MS = 300;
+
+  let text = $state("");
+  let result = $state<ParseResult | null>(null);
+  let name = $state("");
+  let folder = $state("");
+  let error = $state("");
+  let adding = $state(false);
+
+  /** True once the user typed in the field, so a new parse does not overwrite it. */
+  let nameEdited = false;
+  let folderEdited = false;
+  /** Set by the `paste` event; the `input` event that follows parses at once. */
+  let parseNext = false;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  /** Number of the latest parse; an older answer arriving late is dropped. */
+  let parseCount = 0;
+  let fileInput: HTMLInputElement | undefined = $state();
+
+  const accepted = $derived(
+    (result?.rows ?? []).filter(
+      (row): row is Extract<BatchRow, { kind: "accepted" }> => row.kind === "accepted",
+    ),
+  );
+
+  onDestroy(() => clearTimeout(timer));
+
+  /** Parses the current text with the backend and fills in the suggestions. */
+  async function parse(): Promise<void> {
+    clearTimeout(timer);
+    const current = ++parseCount;
+    if (text.trim() === "") {
+      result = null;
+      error = "";
+      return;
+    }
+    try {
+      const parsed = await api.parseLinks(text);
+      if (current !== parseCount) return;
+      result = parsed;
+      error = "";
+      if (!nameEdited) name = parsed.suggested_name ?? "";
+      if (!folderEdited) folder = parsed.suggested_folder ?? "";
+    } catch (failure) {
+      if (current !== parseCount) return;
+      error = api.errorMessage(failure);
+    }
+  }
+
+  function onPasteEvent(): void {
+    parseNext = true;
+  }
+
+  function onInput(): void {
+    clearTimeout(timer);
+    if (parseNext) {
+      parseNext = false;
+      void parse();
+    } else {
+      timer = setTimeout(() => void parse(), DEBOUNCE_MS);
+    }
+  }
+
+  /** Reads the chosen .txt file into the text box and parses it. */
+  function onFileChosen(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    const file = input.files?.[0];
+    input.value = "";
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      text = String(reader.result ?? "");
+      void parse();
+    };
+    reader.onerror = () => {
+      error = `Could not read ${file.name}.`;
+    };
+    reader.readAsText(file);
+  }
+
+  async function pickFolder(): Promise<void> {
+    try {
+      const chosen = await api.pickFolder();
+      if (chosen !== null) {
+        folder = chosen;
+        folderEdited = true;
+      }
+    } catch (failure) {
+      error = api.errorMessage(failure);
+    }
+  }
+
+  /** Forgets everything typed, ready for the next batch. */
+  function reset(): void {
+    clearTimeout(timer);
+    parseCount++;
+    text = "";
+    result = null;
+    name = "";
+    folder = "";
+    error = "";
+    nameEdited = false;
+    folderEdited = false;
+    parseNext = false;
+  }
+
+  async function add(): Promise<void> {
+    if (adding || accepted.length === 0) return;
+    adding = true;
+    try {
+      const id = await api.addGame(
+        name,
+        folder,
+        accepted.map((row) => row.raw),
+      );
+      reset();
+      onAdded(id);
+      onClose();
+    } catch (failure) {
+      error = api.errorMessage(failure);
+    } finally {
+      adding = false;
+    }
+  }
+</script>
+
+<Modal {open} label="Add links" {onClose}>
+  <form onsubmit={(event) => { event.preventDefault(); void add(); }}>
+    <h2>Add links</h2>
+
+    <!-- svelte-ignore a11y_autofocus -->
+    <textarea
+      rows="6"
+      autofocus
+      placeholder="Paste fuckingfast links or the page HTML"
+      aria-label="Links to add"
+      bind:value={text}
+      onpaste={onPasteEvent}
+      oninput={onInput}
+    ></textarea>
+
+    <div class="import">
+      <button type="button" class="secondary" onclick={() => fileInput?.click()}>Import .txt</button>
+      <input
+        bind:this={fileInput}
+        type="file"
+        accept=".txt,text/plain"
+        hidden
+        onchange={onFileChosen}
+      />
+    </div>
+
+    {#if result}
+      <ul class="rows">
+        {#each result.rows as row, index (index)}
+          <li class={row.kind}>
+            {#if row.kind === "accepted"}
+              <span class="word"><span aria-hidden="true">✓</span> ok</span>
+              <span class="detail">{row.filename}</span>
+            {:else}
+              <span class="word">{row.reason.replaceAll("_", " ")}</span>
+              <span class="detail">{row.raw}</span>
+              <span class="message">{row.message}</span>
+            {/if}
+          </li>
+        {/each}
+      </ul>
+
+      <label class="field">
+        <span>Name</span>
+        <input bind:value={name} oninput={() => (nameEdited = true)} />
+      </label>
+      <div class="field">
+        <label for="paste-folder">Folder</label>
+        <div class="folder">
+          <input id="paste-folder" bind:value={folder} oninput={() => (folderEdited = true)} />
+          <button type="button" class="secondary" onclick={pickFolder}>Pick…</button>
+        </div>
+      </div>
+    {/if}
+
+    {#if error}
+      <p class="error" role="alert">{error}</p>
+    {/if}
+
+    <div class="buttons">
+      <button type="button" class="secondary" onclick={onClose}>Cancel</button>
+      <button type="submit" class="primary" disabled={accepted.length === 0 || adding}>Add</button>
+    </div>
+  </form>
+</Modal>
+
+<style>
+  form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
+  }
+
+  h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    text-transform: uppercase;
+  }
+
+  textarea,
+  input:not([type="file"]) {
+    width: 100%;
+    padding: var(--sp-2);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+  }
+
+  textarea {
+    resize: vertical;
+  }
+
+  .rows {
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    max-height: 200px;
+    overflow-y: auto;
+    border: 1px solid var(--rule);
+  }
+
+  .rows li {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1) var(--sp-3);
+    padding: var(--sp-1) var(--sp-3);
+    font-size: var(--fs-small);
+  }
+
+  .rows li + li {
+    border-top: 1px solid var(--rule);
+  }
+
+  .word {
+    flex: none;
+    min-width: 7em;
+  }
+
+  .accepted .word {
+    color: var(--st-done-text);
+  }
+
+  .rejected .word,
+  .rejected .message {
+    color: var(--st-failed-text);
+  }
+
+  .detail {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .field {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+
+  .folder {
+    display: flex;
+    gap: var(--sp-2);
+  }
+
+  .error {
+    margin: 0;
+    color: var(--st-failed-text);
+    font-size: var(--fs-small);
+  }
+
+  .buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .secondary,
+  .primary {
+    flex: none;
+    padding: var(--sp-2) var(--sp-4);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    color: var(--text-muted);
+    transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+  }
+
+  .secondary:hover {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
+
+  .primary {
+    border-color: var(--st-done);
+    color: var(--st-done-text);
+  }
+
+  .primary:disabled {
+    border-color: var(--rule-strong);
+    color: var(--text-faint);
+  }
+</style>
