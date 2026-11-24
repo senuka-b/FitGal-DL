@@ -222,10 +222,11 @@
     min-width: 0;
   }
 
+  /* Field borders reach 3:1 on the page background (WCAG 1.4.11). */
   input[type="text"],
   input[type="number"] {
     padding: var(--sp-2) var(--sp-3);
-    border: 1px solid var(--rule-strong);
+    border: 1px solid var(--text-faint);
     border-radius: var(--radius);
     background: var(--bg);
     color: var(--text);
@@ -239,12 +240,6 @@
   .num {
     font-family: var(--font-figures);
     font-variant-numeric: tabular-nums;
-  }
-
-  input:focus-visible,
-  button:focus-visible {
-    outline: 2px solid var(--focus);
-    outline-offset: 2px;
   }
 
   .hint {
@@ -280,7 +275,10 @@
     border: 1px solid var(--rule-strong);
     border-radius: var(--radius);
     color: var(--text-muted);
-    transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+    transition:
+      color var(--dur-fast) linear,
+      border-color var(--dur-fast) linear,
+      background-color var(--dur-fast) linear;
   }
 
   button:hover:not(:disabled) {
@@ -288,8 +286,15 @@
     border-color: var(--text-faint);
   }
 
-  .save {
-    color: var(--text);
-    border-color: var(--text-faint);
+  /* Filled like every primary action. */
+  .save,
+  .save:hover:not(:disabled) {
+    border-color: var(--text);
+    background: var(--text);
+    color: var(--bg);
+  }
+
+  .save:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--text) 85%, var(--bg));
   }
 </style>

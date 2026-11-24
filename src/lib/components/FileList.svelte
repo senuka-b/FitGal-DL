@@ -41,6 +41,8 @@
     flex-direction: column;
     flex: 1;
     min-height: 0;
+    /* FileRow switches its columns on this width. */
+    container: files / inline-size;
   }
 
   header {

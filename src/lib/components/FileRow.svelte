@@ -1,12 +1,13 @@
 <!-- One file in the list: status dot, name, thin bar, status text and the
      actions that fit its state. Actions are always in the DOM (so Tab reaches
-     them) but only drawn on hover or keyboard focus. -->
+     them) but only drawn on hover or keyboard focus, on top of the bar. -->
 <script lang="ts">
   import * as api from "../api";
   import type { FileView } from "../api";
   import { fileActions, fileStatusKey, fileStatusText } from "../status";
   import type { FileAction } from "../status";
   import type { RemoveRequest, Run } from "../ui";
+  import FileName from "./FileName.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
@@ -70,22 +71,25 @@
 
 <li class="row" style="--status: var(--st-{key}); --status-text: var(--st-{key}-text)">
   <span class="dot" aria-hidden="true"></span>
-  <span class="name" title={file.filename}>{file.filename}</span>
+  <span class="name" id="file-{file.id}"><FileName name={file.filename} /></span>
   <div class="bar">
     <ProgressBar {segments} accent="var(--status)" size="thin" {percent} label={file.filename} />
   </div>
   <span class="status num">{fileStatusText(file, speed)}</span>
   <span class="actions">
     {#each fileActions(file) as action (action)}
-      <button type="button" onclick={() => perform(action)}>{LABELS[action]}</button>
+      <button type="button" aria-describedby="file-{file.id}" onclick={() => perform(action)}>
+        {LABELS[action]}
+      </button>
     {/each}
   </span>
 </li>
 
 <style>
+  /* No column is kept for the actions: when shown they cover the bar's cell. */
   .row {
     display: grid;
-    grid-template-columns: 8px minmax(0, 1fr) 120px 170px 330px;
+    grid-template-columns: 8px minmax(0, 1fr) 264px minmax(0, 200px);
     align-items: center;
     column-gap: var(--sp-3);
     padding: var(--sp-2) var(--sp-5);
@@ -106,20 +110,32 @@
   }
 
   .name {
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    min-width: 0;
+  }
+
+  .bar,
+  .actions {
+    grid-row: 1;
+    grid-column: 3;
   }
 
   .status {
+    grid-row: 1;
+    grid-column: 4;
+    overflow: hidden;
     color: var(--status-text);
     font-size: var(--fs-small);
+    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
   .actions {
     display: flex;
+    align-self: stretch;
+    align-items: center;
+    justify-content: flex-end;
     gap: var(--sp-3);
+    background: var(--bg-selected);
     opacity: 0;
     transition: opacity var(--dur-fast) linear;
   }
@@ -140,5 +156,16 @@
 
   .actions button:hover {
     color: var(--text);
+  }
+
+  /* Narrow panel: a short bar, and the shown actions cover the bar and the status. */
+  @container files (max-width: 760px) {
+    .row {
+      grid-template-columns: 8px minmax(0, 1fr) 96px minmax(0, 200px);
+    }
+
+    .actions {
+      grid-column: 3 / 5;
+    }
   }
 </style>

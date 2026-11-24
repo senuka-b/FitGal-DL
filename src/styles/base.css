@@ -18,6 +18,39 @@ body {
   font-size: var(--fs-body);
   line-height: 1.4;
   -webkit-font-smoothing: antialiased;
+  /* Checkboxes in the palette, not the engine's default blue. */
+  accent-color: var(--focus);
+}
+
+::selection {
+  background: color-mix(in srgb, var(--focus) 30%, transparent);
+}
+
+/* The engine's default placeholder grey is under 4.5:1 on the dark fields. */
+::placeholder {
+  color: var(--text-muted);
+  opacity: 1;
+}
+
+/* Scrollbars drawn from the palette instead of the engine's default. */
+::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+
+::-webkit-scrollbar-track,
+::-webkit-scrollbar-corner {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  border: 3px solid transparent;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--text-faint) 60%, transparent) padding-box;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background-color: var(--text-faint);
 }
 
 /* Same light ring on every control, whatever the game colour. */

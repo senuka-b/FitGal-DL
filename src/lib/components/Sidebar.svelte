@@ -17,13 +17,13 @@
   let { games, selectedId, speeds, onSelect, onPaste }: Props = $props();
 </script>
 
-<aside>
+<aside aria-label="Library">
   <div class="brand">
     <span class="logo">FITGAL</span>
-    <span class="count num">{games.length}</span>
+    <span class="count num">{games.length} {games.length === 1 ? "game" : "games"}</span>
   </div>
 
-  <ul>
+  <ul aria-label="Games">
     {#each games as game (game.id)}
       {@const line = sidebarLine(game.files, speeds)}
       {@const accent = gameAccent(game)}

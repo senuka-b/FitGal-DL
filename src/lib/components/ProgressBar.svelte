@@ -40,6 +40,8 @@
 </div>
 
 <style>
+  /* Segments sit apart, so a done part in a game colour close to a status
+     colour never merges with the part next to it. */
   .bar {
     display: flex;
     width: 100%;
@@ -50,10 +52,12 @@
 
   .thin {
     height: 2px;
+    gap: 1px;
   }
 
   .thick {
     height: 10px;
+    gap: 2px;
   }
 
   .segment {

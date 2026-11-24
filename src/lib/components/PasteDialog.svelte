@@ -4,6 +4,7 @@
   import { onDestroy } from "svelte";
   import * as api from "../api";
   import type { BatchRow, GameId, ParseResult } from "../api";
+  import FileName from "./FileName.svelte";
   import Modal from "./Modal.svelte";
 
   interface Props {
@@ -174,7 +175,7 @@
           <li class={row.kind}>
             {#if row.kind === "accepted"}
               <span class="word"><span aria-hidden="true">✓</span> ok</span>
-              <span class="detail">{row.filename}</span>
+              <span class="detail"><FileName name={row.filename} /></span>
             {:else}
               <span class="word">{row.reason.replaceAll("_", " ")}</span>
               <span class="detail">{row.raw}</span>
@@ -224,15 +225,17 @@
     text-transform: uppercase;
   }
 
+  /* Field borders reach 3:1 on the dialog and input backgrounds (WCAG 1.4.11). */
   textarea,
   input:not([type="file"]) {
     width: 100%;
     padding: var(--sp-2);
-    border: 1px solid var(--rule-strong);
+    border: 1px solid var(--text-faint);
     border-radius: var(--radius);
     background: var(--bg);
     color: var(--text);
     font: inherit;
+    font-size: var(--fs-body);
   }
 
   textarea {
@@ -248,10 +251,12 @@
     border: 1px solid var(--rule);
   }
 
+  /* One row per link: the verdict word in its own column, the file or link
+     next to it, and a rejected link's message under that. */
   .rows li {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--sp-1) var(--sp-3);
+    display: grid;
+    grid-template-columns: 10em minmax(0, 1fr);
+    gap: 2px var(--sp-3);
     padding: var(--sp-1) var(--sp-3);
     font-size: var(--fs-small);
   }
@@ -261,8 +266,7 @@
   }
 
   .word {
-    flex: none;
-    min-width: 7em;
+    white-space: nowrap;
   }
 
   .accepted .word {
@@ -277,6 +281,10 @@
   .detail {
     min-width: 0;
     overflow-wrap: anywhere;
+  }
+
+  .message {
+    grid-column: 2;
   }
 
   .field {
@@ -311,7 +319,10 @@
     border: 1px solid var(--rule-strong);
     border-radius: var(--radius);
     color: var(--text-muted);
-    transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+    transition:
+      color var(--dur-fast) linear,
+      border-color var(--dur-fast) linear,
+      background-color var(--dur-fast) linear;
   }
 
   .secondary:hover {
@@ -319,13 +330,20 @@
     border-color: var(--text-faint);
   }
 
+  /* Filled like every primary action; neutral, because status colours mark state, not actions. */
   .primary {
-    border-color: var(--st-done);
-    color: var(--st-done-text);
+    border-color: var(--text);
+    background: var(--text);
+    color: var(--bg);
+  }
+
+  .primary:hover:not(:disabled) {
+    background: color-mix(in oklab, var(--text) 85%, var(--bg));
   }
 
   .primary:disabled {
     border-color: var(--rule-strong);
+    background: none;
     color: var(--text-faint);
   }
 </style>

@@ -66,7 +66,12 @@
     <div class="body">
       <p class="note">This game has no files.</p>
       <div class="buttons">
-        <button type="button" onclick={() => onRemove({ target: { game: game.id }, name: game.name })}>
+        <button
+          type="button"
+          title="Shortcut: Delete"
+          aria-keyshortcuts="Delete"
+          onclick={() => onRemove({ target: { game: game.id }, name: game.name })}
+        >
           REMOVE
         </button>
       </div>
@@ -83,11 +88,11 @@
           <dd class="num">{formatDuration(gameSecondsLeft(files, speeds))}</dd>
         </div>
         <div>
-          <dt>files</dt>
+          <dt>files done</dt>
           <dd class="num">{filesDone} / {files.length}</dd>
         </div>
         <div>
-          <dt>bytes</dt>
+          <dt>downloaded</dt>
           <dd class="num">
             {formatBytes(bytes.done)} / {bytes.total === null ? DASH : formatBytes(bytes.total)}
           </dd>
@@ -132,14 +137,25 @@
           </button>
         {/if}
         {#if primary !== null}
-          <button type="button" class="primary" onclick={() => runPrimary(primary)}>
+          <button
+            type="button"
+            class="primary"
+            title="Shortcut: Space"
+            aria-keyshortcuts="Space"
+            onclick={() => runPrimary(primary)}
+          >
             {PRIMARY_LABEL[primary]}
           </button>
         {/if}
         <button type="button" onclick={() => void run(() => api.openFolder(game.id))}>
           OPEN FOLDER
         </button>
-        <button type="button" onclick={() => onRemove({ target: { game: game.id }, name: game.name })}>
+        <button
+          type="button"
+          title="Shortcut: Delete"
+          aria-keyshortcuts="Delete"
+          onclick={() => onRemove({ target: { game: game.id }, name: game.name })}
+        >
           REMOVE
         </button>
       </div>
@@ -173,10 +189,11 @@
     position: relative;
   }
 
+  /* Full text colour: the muted one drops under 4.5:1 over the light cover stripes. */
   .folder {
     margin: 0 0 var(--sp-1);
     overflow: hidden;
-    color: var(--text-muted);
+    color: var(--text);
     font-size: var(--fs-small);
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -281,7 +298,10 @@
     font-family: var(--font-display);
     font-weight: 600;
     letter-spacing: 0.06em;
-    transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+    transition:
+      color var(--dur-fast) linear,
+      border-color var(--dur-fast) linear,
+      background-color var(--dur-fast) linear;
   }
 
   .buttons button:hover {
@@ -289,13 +309,25 @@
     border-color: var(--text-faint);
   }
 
-  .buttons .primary {
+  /* The game's main action, filled in the game colour with dark text (spec). */
+  .buttons .primary,
+  .buttons .primary:hover {
     border-color: var(--game);
-    color: var(--game);
+    background: var(--game);
+    color: var(--bg);
   }
 
-  .buttons .amber {
+  .buttons .primary:hover {
+    background: color-mix(in oklab, var(--game) 82%, var(--text));
+  }
+
+  .buttons .amber,
+  .buttons .amber:hover {
     border-color: var(--st-waiting);
     color: var(--st-waiting-text);
+  }
+
+  .buttons .amber:hover {
+    background: color-mix(in srgb, var(--st-waiting) 14%, transparent);
   }
 </style>

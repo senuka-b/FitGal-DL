@@ -30,9 +30,9 @@
   /** Where the selected game sat in the list, to pick a neighbour if it is removed. */
   let lastIndex = 0;
 
-  /** Shows a failure in the error strip. */
+  /** Shows a failure in the error strip: the message only, never the error kind (spec). */
   function showError(error: unknown): void {
-    errorText = api.describeError(error);
+    errorText = api.errorMessage(error);
   }
 
   const queue = new Queue(
@@ -170,7 +170,10 @@
     {:else if queue.games.length === 0}
       <div class="empty">
         <p>Paste a batch of fuckingfast links to start.</p>
-        <button type="button" onclick={() => (pasteOpen = true)}>+ Paste links</button>
+        <button type="button" onclick={() => (pasteOpen = true)}>
+          <span>+ Paste links</span>
+          <kbd>Ctrl V</kbd>
+        </button>
       </div>
     {/if}
   </main>
@@ -215,21 +218,31 @@
     pointer-events: none;
   }
 
+  /* First run: the one line and the paste button, centred in the empty main area. */
   .empty {
     display: flex;
+    flex: 1;
     flex-direction: column;
-    align-items: flex-start;
-    gap: var(--sp-3);
-    padding: var(--sp-5);
-    color: var(--text-muted);
+    align-items: center;
+    justify-content: center;
+    gap: var(--sp-5);
+    padding: var(--sp-6) var(--sp-5);
+    text-align: center;
   }
 
   .empty p {
     margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--fs-stat);
+    font-weight: 600;
+    letter-spacing: 0.02em;
   }
 
   .empty button {
-    padding: var(--sp-2) var(--sp-4);
+    display: flex;
+    align-items: center;
+    gap: var(--sp-5);
+    padding: var(--sp-3) var(--sp-4);
     border: 1px dashed var(--text-faint);
     border-radius: var(--radius);
     color: var(--text-muted);
@@ -239,5 +252,11 @@
   .empty button:hover {
     color: var(--text);
     border-color: var(--text-muted);
+  }
+
+  .empty kbd {
+    font-family: var(--font-body);
+    font-size: var(--fs-small);
+    color: var(--text-faint);
   }
 </style>
