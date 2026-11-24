@@ -2,13 +2,14 @@
      either the selected game's focus panel or the settings view, plus the paste
      and remove dialogs. -->
 <script lang="ts">
-  import { onMount, untrack } from "svelte";
+  import { flushSync, onMount, untrack } from "svelte";
   import * as api from "./lib/api";
-  import type { GameId } from "./lib/api";
+  import type { GameId, GameView } from "./lib/api";
   import { gameAccent } from "./lib/color";
+  import { focusPlace, shortcutFor } from "./lib/keys";
   import { Queue } from "./lib/queue.svelte";
   import { pickSelection } from "./lib/selection";
-  import { activeFileCount, totalSpeed } from "./lib/status";
+  import { activeFileCount, primaryAction, totalSpeed } from "./lib/status";
   import type { RemoveRequest, Run } from "./lib/ui";
   import FocusPanel from "./lib/components/FocusPanel.svelte";
   import ErrorStrip from "./lib/components/ErrorStrip.svelte";
@@ -80,18 +81,57 @@
     lastIndex = queue.games.findIndex((game) => game.id === id);
   }
 
-  /** `Ctrl V` outside a text field opens the paste dialog. */
+  /** Moves the selection by `step` games and focuses that game's sidebar button. */
+  function move(step: number): void {
+    const games = queue.games;
+    if (games.length === 0) return;
+    const index = selectedId === null ? -1 : games.findIndex((game) => game.id === selectedId);
+    const next = games[Math.min(games.length - 1, Math.max(0, index + step))];
+    select(next.id);
+    document.querySelector<HTMLElement>(`[data-game-id="${CSS.escape(String(next.id))}"]`)?.focus();
+  }
+
+  /** Runs the selected game's main action (pause, resume or retry). */
+  function togglePrimary(game: GameView): void {
+    const target = { game: game.id };
+    const action = primaryAction(game.files);
+    if (action === "pause") void run(() => api.pause(target));
+    else if (action === "resume") void run(() => api.start(target));
+    else if (action === "retry") void run(() => api.retry(target));
+  }
+
+  /** The one keyboard listener: maps the key to a shortcut and performs it. */
   function onKeydown(event: KeyboardEvent): void {
-    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "v") return;
-    const target = event.target;
-    if (
-      target instanceof HTMLInputElement ||
-      target instanceof HTMLTextAreaElement ||
-      (target instanceof HTMLElement && target.isContentEditable)
-    ) {
+    const shortcut = shortcutFor({
+      key: event.key,
+      ctrl: event.ctrlKey,
+      meta: event.metaKey,
+      alt: event.altKey,
+      place: focusPlace(event.target),
+      dialogOpen: pasteOpen || removeRequest !== null,
+      view,
+    });
+    if (shortcut === null) return;
+
+    const game = selectedGame;
+    if (shortcut === "paste") {
+      // Focus the dialog's textarea before the browser's paste lands.
+      flushSync(() => (pasteOpen = true));
+    } else if (shortcut === "escape") {
+      if (view !== "settings") return;
+      view = "library";
+    } else if (shortcut === "up" || shortcut === "down") {
+      move(shortcut === "up" ? -1 : 1);
+    } else if (game === null) {
       return;
+    } else if (shortcut === "toggle") {
+      togglePrimary(game);
+    } else if (shortcut === "retry") {
+      void run(() => api.retry({ game: game.id }));
+    } else {
+      removeRequest = { target: { game: game.id }, name: game.name };
     }
-    if (!pasteOpen) pasteOpen = true;
+    event.preventDefault();
   }
 </script>
 
