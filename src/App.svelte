@@ -1,5 +1,5 @@
-<!-- The library window: sidebar with the games, main area with the header. The
-     selected game's panel arrives with the next task. -->
+<!-- The library window: sidebar with the games, main area with the header and
+     the selected game's focus panel, plus the paste and remove dialogs. -->
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import * as api from "./lib/api";
@@ -8,14 +8,17 @@
   import { Queue } from "./lib/queue.svelte";
   import { pickSelection } from "./lib/selection";
   import { activeFileCount, totalSpeed } from "./lib/status";
-  import type { Run } from "./lib/ui";
+  import type { RemoveRequest, Run } from "./lib/ui";
+  import FocusPanel from "./lib/components/FocusPanel.svelte";
   import ErrorStrip from "./lib/components/ErrorStrip.svelte";
   import Header from "./lib/components/Header.svelte";
   import PasteDialog from "./lib/components/PasteDialog.svelte";
+  import RemoveDialog from "./lib/components/RemoveDialog.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
 
   let errorText = $state("");
   let pasteOpen = $state(false);
+  let removeRequest: RemoveRequest | null = $state(null);
 
   let selectedId: GameId | null = $state(null);
   /** A game just added; it is selected as soon as it appears in the list. */
@@ -105,7 +108,15 @@
       <ErrorStrip message={errorText} onDismiss={() => (errorText = "")} />
     {/if}
 
-    {#if queue.games.length === 0}
+    {#if selectedGame}
+      <FocusPanel
+        game={selectedGame}
+        speeds={queue.speeds}
+        waitingFile={queue.waitingFile}
+        {run}
+        onRemove={(request) => (removeRequest = request)}
+      />
+    {:else if queue.games.length === 0}
       <div class="empty">
         <p>Paste a batch of fuckingfast links to start.</p>
         <button type="button" onclick={() => (pasteOpen = true)}>+ Paste links</button>
@@ -119,6 +130,8 @@
   onClose={() => (pasteOpen = false)}
   onAdded={(id) => (pendingId = id)}
 />
+
+<RemoveDialog request={removeRequest} {run} onClose={() => (removeRequest = null)} />
 
 <style>
   .layout {
