@@ -15,6 +15,8 @@
   let { request, run, onClose }: Props = $props();
 
   let deleteFiles = $state(false);
+  /** True while the remove command runs, so a second click cannot send it twice. */
+  let busy = $state(false);
 
   // A new request always starts with the box unchecked.
   $effect(() => {
@@ -23,21 +25,21 @@
 
   /** Removes the target, then closes. A failure shows in the error strip. */
   async function confirm(): Promise<void> {
-    if (request === null) return;
+    if (request === null || busy) return;
     const { target } = request;
-    await run(() => api.remove(target, deleteFiles));
+    busy = true;
+    try {
+      await run(() => api.remove(target, deleteFiles));
+    } finally {
+      busy = false;
+    }
     onClose();
   }
 </script>
 
 <Modal open={request !== null} label="Remove" {onClose}>
   {#if request}
-    <form
-      onsubmit={(event) => {
-        event.preventDefault();
-        void confirm();
-      }}
-    >
+    <div class="form">
       <h2>Remove {request.name}?</h2>
       <label class="check">
         <input type="checkbox" bind:checked={deleteFiles} />
@@ -46,14 +48,16 @@
       <div class="buttons">
         <!-- svelte-ignore a11y_autofocus -->
         <button type="button" class="secondary" autofocus onclick={onClose}>Cancel</button>
-        <button type="submit" class="danger">Remove</button>
+        <button type="button" class="danger" disabled={busy} onclick={() => void confirm()}>
+          Remove
+        </button>
       </div>
-    </form>
+    </div>
   {/if}
 </Modal>
 
 <style>
-  form {
+  .form {
     display: flex;
     flex-direction: column;
     gap: var(--sp-4);
@@ -98,5 +102,10 @@
   .danger {
     border-color: var(--st-failed);
     color: var(--st-failed-text);
+  }
+
+  .danger:disabled {
+    border-color: var(--rule-strong);
+    color: var(--text-faint);
   }
 </style>

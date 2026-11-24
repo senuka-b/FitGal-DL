@@ -85,7 +85,7 @@
 <style>
   .row {
     display: grid;
-    grid-template-columns: 8px minmax(0, 1fr) 120px minmax(150px, auto) auto;
+    grid-template-columns: 8px minmax(0, 1fr) 120px 170px 330px;
     align-items: center;
     column-gap: var(--sp-3);
     padding: var(--sp-2) var(--sp-5);

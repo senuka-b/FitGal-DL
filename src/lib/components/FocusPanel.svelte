@@ -2,7 +2,7 @@
      progress bar, game buttons, and the list of its files. -->
 <script lang="ts">
   import * as api from "../api";
-  import type { FileId, GameView } from "../api";
+  import type { GameView } from "../api";
   import { gameAccent } from "../color";
   import { DASH, formatBytes, formatDuration, formatPercent, formatSpeed } from "../format";
   import {
@@ -23,13 +23,11 @@
   interface Props {
     game: GameView;
     speeds: Speeds;
-    /** The file the resolver is waiting on the user for, if any. */
-    waitingFile: FileId | null;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
   }
 
-  let { game, speeds, waitingFile, run, onRemove }: Props = $props();
+  let { game, speeds, run, onRemove }: Props = $props();
 
   const accent = $derived(gameAccent(game));
   const files = $derived(game.files);
@@ -38,17 +36,7 @@
   const bytes = $derived(gameBytes(files));
   const primary = $derived(primaryAction(files));
   const waiting = $derived(gameStatus(files) === "WaitingForUser");
-  const waitingName = $derived(files.find((file) => file.id === waitingFile)?.filename ?? null);
   const filesDone = $derived(files.filter((file) => file.status === "Done").length);
-
-  const WORDS: Record<string, string> = {
-    done: "done",
-    downloading: "downloading",
-    resolving: "resolving",
-    waiting: "waiting",
-    paused: "paused",
-    failed: "failed",
-  };
 
   const PRIMARY_LABEL: Record<PrimaryAction, string> = {
     pause: "PAUSE",
@@ -123,7 +111,7 @@
                   style="background: {segment.key === 'done' ? 'var(--game)' : `var(--st-${segment.key})`}"
                   aria-hidden="true"
                 ></span>
-                {WORDS[segment.key]}
+                {segment.key}
               </span>
             {/each}
           </span>
@@ -133,8 +121,7 @@
 
       {#if waiting}
         <p class="waiting">
-          The browser needs a click to get the next file.{#if waitingName}
-            Waiting on {waitingName}.{/if}
+          The browser needs a click to get the next file.
         </p>
       {/if}
 

@@ -112,7 +112,6 @@
       <FocusPanel
         game={selectedGame}
         speeds={queue.speeds}
-        waitingFile={queue.waitingFile}
         {run}
         onRemove={(request) => (removeRequest = request)}
       />
