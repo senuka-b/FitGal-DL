@@ -3,6 +3,8 @@
 // and the serde attributes in `crates/fitgal-core`.
 
 import { invoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
+import { open } from "@tauri-apps/plugin-dialog";
 
 /** A UUID string. */
 export type GameId = string;
@@ -133,6 +135,35 @@ export function describeError(error: unknown): string {
     return `${kind}: ${message}`;
   }
   return `unknown: ${String(error)}`;
+}
+
+/** Shows only the message of an `AppError`; anything else as plain text. */
+export function errorMessage(error: unknown): string {
+  if (typeof error === "object" && error !== null && "kind" in error && "message" in error) {
+    return String((error as AppError).message);
+  }
+  return String(error);
+}
+
+/** Listens to `queue-event`; resolves to a function that stops listening. */
+export function onQueueEvent(handler: (event: QueueEvent) => void): Promise<() => void> {
+  return listen<QueueEvent>("queue-event", (message) => handler(message.payload));
+}
+
+/** Listens to `queue-resync` (the backend lost events; fetch a fresh snapshot). */
+export function onQueueResync(handler: () => void): Promise<() => void> {
+  return listen("queue-resync", () => handler());
+}
+
+/** Asks the user for a folder; `null` when they cancel. */
+export async function pickFolder(): Promise<string | null> {
+  const chosen = await open({ directory: true });
+  return typeof chosen === "string" ? chosen : null;
+}
+
+/** Puts text on the clipboard. */
+export function copyText(text: string): Promise<void> {
+  return navigator.clipboard.writeText(text);
 }
 
 export const snapshot = (): Promise<QueueSnapshot> => invoke("snapshot");
