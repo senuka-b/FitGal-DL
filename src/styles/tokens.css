@@ -1,0 +1,69 @@
+/* Design tokens: colours, type, spacing, motion. Plain CSS custom properties,
+   used by every component. Per-game colour is NOT here: each component sets
+   `--game` inline (style="--game: ...") from gameAccent().
+
+   Contrast (WCAG ratio on --bg #0a0c0d; sidebar and selected row are close):
+     --text 15.72, --text-muted 7.66, --text-faint 5.53, --focus 16.28,
+     --st-*-text: downloading 11.48, resolving 9.91, queued 8.26, paused 6.21,
+                  done 11.92, waiting 9.21, failed 7.53. All pass AA (4.5). */
+:root {
+  color-scheme: dark;
+
+  /* Surfaces and text */
+  --bg: #0a0c0d;
+  --bg-sidebar: #07080a;
+  --bg-selected: #12171a;
+  --rule: #171a1f;
+  --rule-strong: #182022;
+  --text: #e8e6e1;
+  --text-muted: #9aa4a2;
+  --text-faint: #7f8a8d;
+  --focus: #d8efe9;
+
+  /* Status fills (dots, bars) */
+  --st-downloading: #7fd6c2;
+  --st-resolving: #b99cf0;
+  --st-queued: #6f8fd8;
+  --st-paused: #8a9299;
+  --st-done: #8fcf7a;
+  --st-waiting: #e0a84a;
+  --st-failed: #e06a6a;
+
+  /* Status text (AA on --bg; lightened where the fill reads weaker as text) */
+  --st-downloading-text: #7fd6c2;
+  --st-resolving-text: #c4adf3;
+  --st-queued-text: #8fa8e0;
+  --st-paused-text: #8a9299;
+  --st-done-text: #9fd98b;
+  --st-waiting-text: #e0a84a;
+  --st-failed-text: #ef8080;
+
+  /* Type. Rajdhani's digits differ in width and it has no tnum feature, so
+     figures (stats numbers) use Inter via --font-figures. */
+  --font-display: "Rajdhani", "Arial Narrow", "Helvetica Neue", sans-serif;
+  --font-body: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --font-figures: "Inter", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --fs-title: 58px;
+  --fs-stat: 26px;
+  --fs-body: 14px;
+  --fs-small: 12px;
+
+  /* Space and size */
+  --sp-1: 4px;
+  --sp-2: 8px;
+  --sp-3: 12px;
+  --sp-4: 16px;
+  --sp-5: 24px;
+  --sp-6: 40px;
+  --radius: 2px;
+  --sidebar-width: 280px;
+
+  /* Motion: functional only, never longer than 150 ms */
+  --dur-fast: 150ms;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 0ms;
+  }
+}
