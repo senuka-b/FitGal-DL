@@ -270,16 +270,37 @@ fn reason_for(error: &LinkError) -> RejectReason {
 
 /// Finds the candidate links in pasted text: `href` values for HTML, lines otherwise.
 ///
-/// Each candidate is trimmed and has one leading `- ` bullet removed.
+/// Each candidate is trimmed and has one leading `- ` bullet removed. A line
+/// holding several links (`…#a.exehttps://…`, or links separated by spaces) is
+/// cut apart at each `http://` or `https://` that is not at its start.
 fn candidates(text: &str) -> Vec<String> {
     let pieces: Vec<String> = if text.to_ascii_lowercase().contains("href=") {
         href_values(text)
     } else {
-        text.lines().map(str::to_string).collect()
+        text.lines()
+            .flat_map(|line| split_glued_links(strip_bullet(line.trim())))
+            .collect()
     };
     pieces
         .iter()
         .map(|piece| strip_bullet(piece.trim()).to_string())
+        .collect()
+}
+
+/// Cuts `word` before every `http://` or `https://` after its first character.
+fn split_glued_links(word: &str) -> Vec<String> {
+    let lowered: String = word.to_ascii_lowercase();
+    let mut starts: Vec<usize> = vec![0];
+    for (index, _) in lowered.match_indices("http") {
+        let rest: &str = &lowered[index..];
+        if index > 0 && (rest.starts_with("https://") || rest.starts_with("http://")) {
+            starts.push(index);
+        }
+    }
+    starts.push(word.len());
+    starts
+        .windows(2)
+        .map(|pair| word[pair[0]..pair[1]].to_string())
         .collect()
 }
 
@@ -662,5 +683,20 @@ mod tests {
                 assert!(!name.ends_with(['.', ' ']), "{filename}");
             }
         }
+    }
+
+    #[test]
+    fn splits_links_glued_together_or_on_one_line() {
+        let glued = "https://fuckingfast.co/aaa111#a.exehttps://fuckingfast.co/bbb222#b.dll \
+                     https://fuckingfast.co/ccc333#c.rar";
+        let rows = parse_batch(glued, &no_known_ids()).rows;
+        let names: Vec<&str> = rows
+            .iter()
+            .map(|row| match row {
+                BatchRow::Accepted { filename, .. } => filename.as_str(),
+                other => panic!("unexpected row {other:?}"),
+            })
+            .collect();
+        assert_eq!(names, ["a.exe", "b.dll", "c.rar"]);
     }
 }
