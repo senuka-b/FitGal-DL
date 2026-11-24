@@ -1,4 +1,5 @@
-<!-- Top bar of the main area: global speed, active file count, pause and resume all. -->
+<!-- Top bar of the main area: global speed, active file count, pause and resume all,
+     and the Settings toggle. -->
 <script lang="ts">
   import * as api from "../api";
   import { formatSpeed } from "../format";
@@ -9,9 +10,11 @@
     speed: number;
     activeFiles: number;
     run: Run;
+    settingsOpen: boolean;
+    onToggleSettings: () => void;
   }
 
-  let { speed, activeFiles, run }: Props = $props();
+  let { speed, activeFiles, run, settingsOpen, onToggleSettings }: Props = $props();
 </script>
 
 <header>
@@ -22,6 +25,7 @@
   <div class="actions">
     <button type="button" onclick={() => run(() => api.pause("all"))}>Pause all</button>
     <button type="button" onclick={() => run(() => api.start("all"))}>Resume all</button>
+    <button type="button" aria-pressed={settingsOpen} onclick={onToggleSettings}>Settings</button>
   </div>
 </header>
 
@@ -68,6 +72,11 @@
   }
 
   button:hover {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
+
+  button[aria-pressed="true"] {
     color: var(--text);
     border-color: var(--text-faint);
   }

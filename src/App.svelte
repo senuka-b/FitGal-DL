@@ -1,5 +1,6 @@
 <!-- The library window: sidebar with the games, main area with the header and
-     the selected game's focus panel, plus the paste and remove dialogs. -->
+     either the selected game's focus panel or the settings view, plus the paste
+     and remove dialogs. -->
 <script lang="ts">
   import { onMount, untrack } from "svelte";
   import * as api from "./lib/api";
@@ -14,10 +15,12 @@
   import Header from "./lib/components/Header.svelte";
   import PasteDialog from "./lib/components/PasteDialog.svelte";
   import RemoveDialog from "./lib/components/RemoveDialog.svelte";
+  import SettingsView from "./lib/components/SettingsView.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
 
   let errorText = $state("");
   let pasteOpen = $state(false);
+  let view: "library" | "settings" = $state("library");
   let removeRequest: RemoveRequest | null = $state(null);
 
   let selectedId: GameId | null = $state(null);
@@ -73,6 +76,7 @@
 
   function select(id: GameId): void {
     selectedId = id;
+    view = "library";
     lastIndex = queue.games.findIndex((game) => game.id === id);
   }
 
@@ -103,12 +107,20 @@
   />
 
   <main style={glow ? `--glow: ${glow}` : undefined} class:glowing={glow !== null}>
-    <Header speed={totalSpeed(queue.speeds)} activeFiles={activeFileCount(queue.games)} {run} />
+    <Header
+      speed={totalSpeed(queue.speeds)}
+      activeFiles={activeFileCount(queue.games)}
+      {run}
+      settingsOpen={view === "settings"}
+      onToggleSettings={() => (view = view === "settings" ? "library" : "settings")}
+    />
     {#if errorText}
       <ErrorStrip message={errorText} onDismiss={() => (errorText = "")} />
     {/if}
 
-    {#if selectedGame}
+    {#if view === "settings"}
+      <SettingsView onClose={() => (view = "library")} />
+    {:else if selectedGame}
       <FocusPanel
         game={selectedGame}
         speeds={queue.speeds}
