@@ -345,3 +345,14 @@
 - [ ] **Step 3: Crates section:** `vitest` (why, alternatives: Jest, `node:test`, none), the fonts as assets with their licences, and the clipboard plugin if Task 11 added it.
 - [ ] **Step 4: Decision log** rows (dated 2026-11-24): colour model B + C, name-hash accent with excluded bands, decimal byte units, native `<dialog>`, injected `QueueSource`, Ctrl V via `flushSync` focus, mock preview harness. **Changelog** row linking the touched sections. Remove every stale debug-page name.
 - [ ] **Step 5: Verify** the guide opens with no broken `#anchors` (`rg -o 'href="#[^"]+"' guide.html` vs `id="…"`) and the Mermaid blocks render.
+
+---
+
+### Task 11 result (2026-11-25)
+
+Driven in the running app (`pnpm tauri dev`, Hyprland, ydotool).
+
+- **Ctrl V failed, fixed.** The shortcut opened the dialog but the paste never reached the textarea. `navigator.clipboard.readText()` was then rejected by WebKitGTK (`NotAllowedError`). Fix: `tauri-plugin-clipboard-manager` with `allow-read-text` and `allow-write-text`; `api.readClipboard` and `api.copyText` go through the plugin, and the shortcut calls `PasteDialog.pasteClipboard()` after opening the dialog. Re-checked: Ctrl V fills the textarea and parses at once (accepted, already-in-queue, wrong-host `.com` and invalid-URL rows all shown with reasons).
+- **Remove** (Delete key → dialog, Cancel focused first, Tab → Remove): the game left, the next one was selected.
+- **Resume** (Space) on a paused game: resolved through the browser and finished at the exact size (7.2 MB / 7.2 MB, 2 / 2 files).
+- Not driven this session: `.txt` import, COPY ERROR, settings `invalid_setting`, reduced motion, digit widths.

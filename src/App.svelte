@@ -21,6 +21,7 @@
 
   let errorText = $state("");
   let pasteOpen = $state(false);
+  let pasteDialog: PasteDialog | undefined = $state();
   let view: "library" | "settings" = $state("library");
   let removeRequest: RemoveRequest | null = $state(null);
 
@@ -115,8 +116,10 @@
 
     const game = selectedGame;
     if (shortcut === "paste") {
-      // Focus the dialog's textarea before the browser's paste lands.
+      // The browser's own paste does not reach the dialog, so read the clipboard.
+      event.preventDefault();
       flushSync(() => (pasteOpen = true));
+      void pasteDialog?.pasteClipboard();
     } else if (shortcut === "escape") {
       if (view !== "settings") return;
       view = "library";
@@ -180,6 +183,7 @@
 </div>
 
 <PasteDialog
+  bind:this={pasteDialog}
   open={pasteOpen}
   onClose={() => (pasteOpen = false)}
   onAdded={(id) => (pendingId = id)}

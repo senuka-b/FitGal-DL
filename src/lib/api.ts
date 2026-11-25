@@ -5,6 +5,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-dialog";
+import { readText, writeText } from "@tauri-apps/plugin-clipboard-manager";
 
 /** A UUID string. */
 export type GameId = string;
@@ -161,9 +162,14 @@ export async function pickFolder(): Promise<string | null> {
   return typeof chosen === "string" ? chosen : null;
 }
 
-/** Puts text on the clipboard. */
+/** Puts text on the clipboard (the webview's own clipboard API is blocked). */
 export function copyText(text: string): Promise<void> {
-  return navigator.clipboard.writeText(text);
+  return writeText(text);
+}
+
+/** Reads plain text from the clipboard. */
+export function readClipboard(): Promise<string> {
+  return readText();
 }
 
 export const snapshot = (): Promise<QueueSnapshot> => invoke("snapshot");

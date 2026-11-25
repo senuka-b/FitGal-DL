@@ -80,6 +80,21 @@
     }
   }
 
+  /**
+   * Reads the system clipboard into the text box and parses it. Used by the
+   * Ctrl V shortcut: WebKitGTK does not deliver that key's paste to a textarea
+   * focused during the same keydown.
+   */
+  export async function pasteClipboard(): Promise<void> {
+    try {
+      const clip = await api.readClipboard();
+      text = text === "" ? clip : `${text}\n${clip}`;
+      await parse();
+    } catch (failure) {
+      error = `Could not read the clipboard: ${api.errorMessage(failure)}`;
+    }
+  }
+
   /** Reads the chosen .txt file into the text box and parses it. */
   function onFileChosen(event: Event): void {
     const input = event.currentTarget as HTMLInputElement;

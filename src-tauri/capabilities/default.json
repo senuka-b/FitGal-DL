@@ -1,11 +1,13 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "What the main window may do: the app's own commands and the folder picker.",
+  "description": "What the main window may do: the app's own commands, the folder picker and plain-text clipboard access.",
   "windows": ["main"],
   "permissions": [
     "core:default",
     "dialog:allow-open",
+    "clipboard-manager:allow-read-text",
+    "clipboard-manager:allow-write-text",
     "allow-snapshot",
     "allow-parse-links",
     "allow-add-game",
