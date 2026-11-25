@@ -68,7 +68,7 @@ pub fn parse_link(raw: &str) -> Result<ParsedLink, LinkError> {
 }
 
 /// Removes one leading `- ` (a Markdown bullet) and the spaces after it.
-fn strip_bullet(text: &str) -> &str {
+pub(crate) fn strip_bullet(text: &str) -> &str {
     match text.strip_prefix("- ") {
         Some(rest) => rest.trim_start(),
         None => text,
