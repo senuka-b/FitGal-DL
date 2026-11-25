@@ -16,7 +16,7 @@
   } from "../status";
   import type { PrimaryAction, Speeds } from "../status";
   import { originLine, originTooltip } from "../origin";
-  import { opensAtText, windowLabel } from "../window";
+  import { windowLabel } from "../window";
   import type { RemoveRequest, Run } from "../ui";
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
@@ -29,10 +29,11 @@
     onRemove: (request: RemoveRequest) => void;
     /** The download window setting. */
     schedule: Schedule;
+    /** Next opening of the window (`HH:MM` or `Fri 22:00`), or null when it is off. */
+    opensAt: string | null;
   }
 
-  let { game, speeds, run, onRemove, schedule }: Props = $props();
-  const opensAt = $derived(opensAtText(schedule));
+  let { game, speeds, run, onRemove, schedule, opensAt }: Props = $props();
   /** The switch cannot be turned on while the window is off; a scheduled game can always be turned off. */
   const scheduleLocked = $derived(!schedule.enabled && !game.scheduled);
 

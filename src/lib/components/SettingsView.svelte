@@ -78,7 +78,8 @@
     errorText = "";
     try {
       settings = await api.setSettings({ ...settings });
-      onSaved(settings.schedule);
+      // A plain copy: App shares it, so later unsaved edits here must not leak into it.
+      onSaved($state.snapshot(settings.schedule));
       saved = true;
     } catch (error) {
       errorText = api.errorMessage(error);

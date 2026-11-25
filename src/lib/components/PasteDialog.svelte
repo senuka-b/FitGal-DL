@@ -340,11 +340,16 @@
 
       <div class="schedule">
         <label class="check">
-          <input type="checkbox" bind:checked={scheduled} disabled={!schedule.enabled} />
+          <input
+            type="checkbox"
+            bind:checked={scheduled}
+            disabled={!schedule.enabled}
+            aria-describedby={schedule.enabled ? undefined : "paste-schedule-hint"}
+          />
           Only download in the schedule window
         </label>
         {#if !schedule.enabled}
-          <p class="summary">Turn on the download window in Settings first</p>
+          <p class="summary" id="paste-schedule-hint">Turn on the download window in Settings first</p>
         {/if}
       </div>
     {/if}

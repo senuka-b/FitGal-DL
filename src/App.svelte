@@ -31,6 +31,9 @@
     end_minute: 300,
     days: [true, true, true, true, true, true, true],
   });
+  /** The current time, refreshed by a timer, so "opens Fri 22:00" stays right. */
+  let now: Date = $state(new Date());
+  const opensAt = $derived(opensAtText(schedule, now));
   let removeRequest: RemoveRequest | null = $state(null);
 
   let selectedId: GameId | null = $state(null);
@@ -71,7 +74,12 @@
       (loaded) => (schedule = loaded.schedule),
       (error) => showError(error),
     );
-    return () => queue.disconnect();
+    // The opening time depends on the clock; refresh it twice a minute.
+    const clock = setInterval(() => (now = new Date()), 30_000);
+    return () => {
+      clearInterval(clock);
+      queue.disconnect();
+    };
   });
 
   // Re-pick the selection whenever the list of games changes.
@@ -157,7 +165,7 @@
     games={queue.games}
     {selectedId}
     speeds={queue.speeds}
-    opensAt={opensAtText(schedule)}
+    {opensAt}
     onSelect={select}
     onPaste={() => (pasteOpen = true)}
   />
@@ -181,6 +189,7 @@
         game={selectedGame}
         speeds={queue.speeds}
         {schedule}
+        {opensAt}
         {run}
         onRemove={(request) => (removeRequest = request)}
       />

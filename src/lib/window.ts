@@ -40,10 +40,28 @@ export function windowLabel(schedule: Schedule): string {
   return `${minutesToTime(schedule.start_minute)}–${minutesToTime(schedule.end_minute)}`;
 }
 
-/** The opening time to show next to "waiting for schedule", or `null` when there is nothing to promise. */
-export function opensAtText(schedule: Schedule): string | null {
+/**
+ * The next opening to show next to "waiting for schedule": the bare time when it
+ * is later today, `Fri 22:00` when it is on another day, `null` when the window
+ * is off or can never open. `now` is the local time (a parameter so tests can set it).
+ */
+export function opensAtText(schedule: Schedule, now: Date = new Date()): string | null {
   if (!schedule.enabled || isEmptyWindow(schedule)) return null;
-  return minutesToTime(schedule.start_minute);
+  const time = minutesToTime(schedule.start_minute);
+  const today = (now.getDay() + 6) % 7; // 0 = Monday, like `days`
+  const minuteNow = now.getHours() * 60 + now.getMinutes();
+
+  for (let offset = 0; offset <= 7; offset += 1) {
+    const day = (today + offset) % 7;
+    if (!schedule.days[day]) continue;
+    if (offset === 0) {
+      if (schedule.start_minute > minuteNow) return time;
+    } else {
+      return `${DAY_NAMES[day]} ${time}`;
+    }
+  }
+  // Offset 7 is the same weekday next week, so a selected day is always found above.
+  return null;
 }
 
 /** One line under the settings fields, e.g. `Runs 00:00 to 05:00, every day.` */

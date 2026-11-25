@@ -75,14 +75,33 @@ describe("windowLabel", () => {
 });
 
 describe("opensAtText", () => {
-  it("is the start time while the window is enabled", () => {
-    expect(opensAtText(schedule(300, 600))).toBe("05:00");
+  // 2026-11-24 is a Tuesday; months are zero-based in `Date`.
+  const tuesdayNoon = new Date(2026, 10, 24, 12, 0);
+  const thursdayMorning = new Date(2026, 10, 26, 6, 0);
+  const saturdayAfterMidnight = new Date(2026, 10, 28, 2, 0);
+  const fridayOnly = [false, false, false, false, true, false, false];
+
+  it("is the bare time when the window opens later today", () => {
+    expect(opensAtText(schedule(1320, 300), tuesdayNoon)).toBe("22:00");
+  });
+  it("names the day when the window opens on another day", () => {
+    expect(opensAtText(schedule(300, 600), tuesdayNoon)).toBe("Wed 05:00");
+  });
+  it("names the day for a Friday-only window seen on a Tuesday", () => {
+    expect(opensAtText(schedule(1320, 300, fridayOnly), tuesdayNoon)).toBe("Fri 22:00");
+  });
+  it("skips today when its start time has passed", () => {
+    expect(opensAtText(schedule(300, 600), thursdayMorning)).toBe("Fri 05:00");
+  });
+  it("looks past midnight of an overnight window to the next start", () => {
+    expect(opensAtText(schedule(1320, 300), saturdayAfterMidnight)).toBe("22:00");
+    expect(opensAtText(schedule(1320, 300, fridayOnly), saturdayAfterMidnight)).toBe("Fri 22:00");
   });
   it("is null while the window is off", () => {
-    expect(opensAtText({ ...schedule(300, 600), enabled: false })).toBeNull();
+    expect(opensAtText({ ...schedule(300, 600), enabled: false }, tuesdayNoon)).toBeNull();
   });
   it("is null for a window that never opens", () => {
-    expect(opensAtText(schedule(300, 300))).toBeNull();
+    expect(opensAtText(schedule(300, 300), tuesdayNoon)).toBeNull();
   });
 });
 
