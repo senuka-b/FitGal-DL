@@ -15,7 +15,7 @@
     primaryAction,
   } from "../status";
   import type { PrimaryAction, Speeds } from "../status";
-  import { originLine } from "../origin";
+  import { originLine, originTooltip } from "../origin";
   import type { RemoveRequest, Run } from "../ui";
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
@@ -38,6 +38,7 @@
   const primary = $derived(primaryAction(files));
   const waiting = $derived(gameStatus(files) === "WaitingForUser");
   const line = $derived(originLine(game.origin, game.release));
+  const lineTip = $derived(originTooltip(game.origin, game.release));
   const filesDone = $derived(files.filter((file) => file.status === "Done").length);
 
   const PRIMARY_LABEL: Record<PrimaryAction, string> = {
@@ -60,7 +61,7 @@
     <div class="cover"><Cover name={game.name} variant="backdrop" /></div>
     <div class="heading">
       <p class="folder" title={game.folder}>{game.folder}</p>
-      <p class="origin" title={line}>{line}</p>
+      <p class="origin" title={lineTip}>{line}</p>
       <h1 title={game.name}>{game.name}</h1>
     </div>
   </div>

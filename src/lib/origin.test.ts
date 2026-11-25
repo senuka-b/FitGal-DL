@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { Origin } from "./api";
-import { nextSource, originLine } from "./origin";
+import { nextSource, originLine, originTooltip } from "./origin";
 
 describe("originLine", () => {
   it("shows a pasted batch with its release", () => {
@@ -16,6 +16,46 @@ describe("originLine", () => {
   it("says the origin is not recorded when it is unknown", () => {
     expect(originLine(null, "Stellaris")).toBe(
       "Origin not recorded · FitGirl release: Stellaris",
+    );
+  });
+
+  it("shows a post as host and path with the release", () => {
+    const origin: Origin = {
+      kind: "page",
+      url: "https://fitgirl-repacks.site/the-last-of-us-part-1/",
+    };
+    expect(originLine(origin, "The Last of Us - Part I")).toBe(
+      "From fitgirl-repacks.site/the-last-of-us-part-1 · FitGirl release: The Last of Us - Part I",
+    );
+  });
+
+  it("shows a paste without its address", () => {
+    const origin: Origin = {
+      kind: "page",
+      url: "https://paste.fitgirl-repacks.site/?0123456789abcdef#secretkey",
+    };
+    const line = originLine(origin, null);
+    expect(line).toBe("From a FitGirl paste");
+    expect(line).not.toContain("secretkey");
+  });
+});
+
+describe("originTooltip", () => {
+  it("never_contains_a_fragment", () => {
+    const origin: Origin = {
+      kind: "page",
+      url: "https://paste.fitgirl-repacks.site/?0123456789abcdef#secretkey",
+    };
+    const tip = originTooltip(origin, null);
+    expect(tip).not.toContain("#");
+    expect(tip).not.toContain("secretkey");
+    expect(tip).toContain("From a FitGirl paste");
+  });
+
+  it("adds the full post address", () => {
+    const origin: Origin = { kind: "page", url: "https://fitgirl-repacks.site/x/?a=1#frag" };
+    expect(originTooltip(origin, "X")).toBe(
+      "From fitgirl-repacks.site/x · FitGirl release: X\nhttps://fitgirl-repacks.site/x/?a=1",
     );
   });
 });

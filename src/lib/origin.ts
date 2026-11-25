@@ -36,6 +36,18 @@ export function originLine(origin: Origin | null, release: string | null): strin
   return release === null ? source : `${source} · FitGirl release: ${release}`;
 }
 
+/**
+ * The tooltip on the origin line: the line, and for a page the address too.
+ * The address never carries the fragment, which holds a paste's secret key.
+ */
+export function originTooltip(origin: Origin | null, release: string | null): string {
+  const line = originLine(origin, release);
+  if (origin === null || origin.kind !== "page") return line;
+  const address = new URL(origin.url);
+  address.hash = "";
+  return `${line}\n${address.href}`;
+}
+
 function describeOrigin(origin: Origin): string {
   switch (origin.kind) {
     case "pasted":
@@ -47,10 +59,13 @@ function describeOrigin(origin: Origin): string {
   }
 }
 
-/** A paste shows no address (its key is secret); a post shows host and path. */
+/**
+ * A paste shows no address (its key is secret); a post shows host and path,
+ * without the trailing slash WordPress adds.
+ */
 function describePage(address: string): string {
   const url = new URL(address);
-  return url.hostname === "paste.fitgirl-repacks.site"
-    ? "From a FitGirl paste"
-    : `From ${url.hostname}${url.pathname}`;
+  if (url.hostname === "paste.fitgirl-repacks.site") return "From a FitGirl paste";
+  const path = url.pathname.length > 1 ? url.pathname.replace(/\/$/, "") : url.pathname;
+  return `From ${url.hostname}${path}`;
 }
