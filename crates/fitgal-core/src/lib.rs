@@ -6,6 +6,7 @@
 
 pub mod download;
 pub mod error;
+pub mod import;
 pub mod links;
 pub mod queue;
 pub mod resolve;
