@@ -340,6 +340,7 @@ where
             name,
             folder,
             created_at: unix_seconds(),
+            origin: None,
             files,
         };
         let id: GameId = game.id;
@@ -1159,6 +1160,7 @@ mod tests {
             name: "Some Game".to_string(),
             folder: PathBuf::from("/nonexistent/fitgal-test"),
             created_at: 0,
+            origin: None,
             files: vec![file],
         };
         let (event_sender, _worker_events) = mpsc::unbounded_channel();

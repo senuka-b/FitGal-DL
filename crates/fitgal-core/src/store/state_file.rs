@@ -22,7 +22,7 @@ use crate::download::Destination;
 use crate::error::StoreError;
 use crate::links::{ParsedLink, parse_link};
 use crate::queue::state::status_after_restart;
-use crate::queue::{FailReason, File, FileId, FileStatus, Game, GameId};
+use crate::queue::{FailReason, File, FileId, FileStatus, Game, GameId, Origin};
 
 /// The state file's name inside the app-data folder.
 pub const STATE_FILE: &str = "state.json";
@@ -45,7 +45,61 @@ struct StoredGame {
     name: String,
     folder: PathBuf,
     created_at: u64,
+    /// Absent when unknown; an origin kind this build does not know also
+    /// loads as absent (see [`lenient_origin`]).
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "lenient_origin"
+    )]
+    origin: Option<StoredOrigin>,
     files: Vec<StoredFile>,
+}
+
+/// The saved origin: a lowercase `kind` tag, plus `name` for `text_file`.
+#[derive(Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum StoredOrigin {
+    Pasted,
+    TextFile { name: String },
+}
+
+impl From<&Origin> for StoredOrigin {
+    fn from(origin: &Origin) -> StoredOrigin {
+        match origin {
+            Origin::Pasted => StoredOrigin::Pasted,
+            Origin::TextFile { name } => StoredOrigin::TextFile { name: name.clone() },
+        }
+    }
+}
+
+impl From<StoredOrigin> for Origin {
+    fn from(stored: StoredOrigin) -> Origin {
+        match stored {
+            StoredOrigin::Pasted => Origin::Pasted,
+            StoredOrigin::TextFile { name } => Origin::TextFile { name },
+        }
+    }
+}
+
+/// Reads a game's origin without ever failing the whole file: a value this
+/// build cannot read (for example a kind added by a later version) is logged
+/// and loads as `None`, so the game and its files are kept.
+fn lenient_origin<'de, D>(deserializer: D) -> Result<Option<StoredOrigin>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(None);
+    };
+    match serde_json::from_value::<StoredOrigin>(value) {
+        Ok(origin) => Ok(Some(origin)),
+        Err(error) => {
+            tracing::warn!(%error, "unknown game origin; loading the game without it");
+            Ok(None)
+        }
+    }
 }
 
 /// One file. `link` is the page link as text; the status is flattened in, so
@@ -127,6 +181,7 @@ fn store_game(game: &Game) -> StoredGame {
         name: game.name.clone(),
         folder: game.folder.clone(),
         created_at: game.created_at,
+        origin: game.origin.as_ref().map(StoredOrigin::from),
         files: game.files.iter().map(store_file).collect(),
     }
 }
@@ -202,6 +257,7 @@ fn restore_game(stored: StoredGame) -> Game {
         name: stored.name,
         folder: stored.folder,
         created_at: stored.created_at,
+        origin: stored.origin.map(Origin::from),
         files,
     }
 }
@@ -616,6 +672,81 @@ mod tests {
                 .all(|key| !key.contains("url") && !key.contains("cookie")),
             "{keys:?}"
         );
+    }
+
+    /// A hand-written v1 file with one game and one file; `extra` is spliced
+    /// into the game object (for example an `"origin": …,` entry).
+    fn write_game_json(dir: &Path, extra: &str) {
+        let json = format!(
+            r#"{{ "schema_version": 1, "games": [{{
+                "id": "{}", "name": "G", "folder": "{}", "created_at": 1, {extra}
+                "files": [{{ "id": "{}", "link": "https://fuckingfast.co/abc#a.rar",
+                    "status": "paused", "bytes_done": 0, "bytes_total": null,
+                    "attempts": 0, "last_error": null }}] }}] }}"#,
+            uuid::Uuid::new_v4(),
+            dir.display(),
+            uuid::Uuid::new_v4(),
+        );
+        std::fs::write(dir.join(STATE_FILE), json).unwrap();
+    }
+
+    #[test]
+    fn a_game_saved_before_origins_loads_without_one() {
+        let dir = TempDir::new().unwrap();
+        write_game_json(dir.path(), "");
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded[0].origin, None);
+        assert_eq!(loaded[0].files.len(), 1);
+    }
+
+    #[test]
+    fn origins_round_trip() {
+        let dir = TempDir::new().unwrap();
+        let mut pasted = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        pasted.origin = Some(Origin::Pasted);
+        let mut from_file = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        from_file.origin = Some(Origin::TextFile {
+            name: "tlou.txt".into(),
+        });
+        let games = vec![pasted, from_file];
+        write_state(dir.path(), &games);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded, games);
+    }
+
+    #[test]
+    fn an_unknown_origin_kind_loads_the_game_without_it() {
+        let dir = TempDir::new().unwrap();
+        write_game_json(
+            dir.path(),
+            r#""origin": {"kind": "page", "url": "https://fitgirl-repacks.site/x/"},"#,
+        );
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded.len(), 1);
+        assert_eq!(loaded[0].origin, None);
+        assert_eq!(loaded[0].files.len(), 1);
+        let aside: Vec<_> = std::fs::read_dir(dir.path())
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.file_name().to_string_lossy().contains(".corrupt-"))
+            .collect();
+        assert!(aside.is_empty(), "the file must not be moved aside");
+    }
+
+    #[test]
+    fn a_missing_origin_is_not_written() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(dir.path(), FileStatus::Paused, 0, None)];
+
+        let text = String::from_utf8(encode_state(&games).unwrap()).unwrap();
+
+        assert!(!text.contains("origin"), "{text}");
     }
 
     /// Gathers every string that starts with `http`, and every object key.

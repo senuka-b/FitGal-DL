@@ -577,6 +577,7 @@ fn game_holding(folder: &std::path::Path, status: FileStatus, total: Option<u64>
         name: "Some Game".to_string(),
         folder: folder.to_path_buf(),
         created_at: 1,
+        origin: None,
         files: vec![File {
             id: FileId::new(),
             link: link("a.rar"),

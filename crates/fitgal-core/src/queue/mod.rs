@@ -70,6 +70,27 @@ impl Default for FileId {
     }
 }
 
+/// Where a game's links came from.
+///
+/// Written to `state.json` and sent over IPC as `{"kind":"pasted"}` or
+/// `{"kind":"text_file","name":"…"}`; the variant names are part of the file
+/// format.
+///
+/// B2 note: a future `Page { url }` variant (a game imported from a FitGirl
+/// page) must pass `trust::check_trusted` before its URL is stored. B1 adds no
+/// such variant and stores no URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Origin {
+    /// The links were typed or pasted into the app.
+    Pasted,
+    /// The links were read from a text file.
+    TextFile {
+        /// The file's name (no folders), as shown to the user.
+        name: String,
+    },
+}
+
 /// One game: a folder and the files that go into it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Game {
@@ -81,6 +102,8 @@ pub struct Game {
     pub folder: PathBuf,
     /// When the game was added, in Unix seconds.
     pub created_at: u64,
+    /// Where the links came from. `None`: saved before origins were recorded.
+    pub origin: Option<Origin>,
     /// The files, in the order they were pasted.
     pub files: Vec<File>,
 }
@@ -232,6 +255,7 @@ pub(crate) mod test_support {
             name: "Some Game".to_string(),
             folder: PathBuf::from("/games/some-game"),
             created_at: 0,
+            origin: None,
             files,
         }
     }
