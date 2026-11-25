@@ -162,7 +162,7 @@ Fetching is slow, and the dialog re-parses while the user types. So each page is
 - `BatchGroup { release: Option<String>, origin_url: Option<String>, links: Vec<raw>, suggested_name }`.
 - A tagged file joins the group of its `release_name`, wherever it came from.
 - An untagged file from a page (`setup-FIXED.exe`, `fg-optional-*`, or the whole page for a small untagged repack) joins the group of the first tagged file **from the same page**. If that page has no tagged file, the page gets its own group with `release: None`.
-- An untagged loose link joins the first group in paste order. If there is none yet, loose untagged links form one group with `release: None`, and a later group made from them stays separate from tagged groups.
+- An untagged loose link joins the first group of the batch, even when it is listed before that group's first file, so one game stays one game. If no file in the batch has a release or a page, the loose links form one group with `release: None`.
 - `origin_url` is the first page URL that supplied a link to the group. A group made only of loose links has `None`.
 - `suggested_name` is the group's release, else `suggest_name` of its first file, which is today's rule.
 - Worked cases, each a `group_batch` test:
