@@ -8,25 +8,44 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use fitgal_core::links::{ParsedBatch, ParsedLink, parse_batch, parse_link};
+use fitgal_core::import::fetcher::{PageKind, page_kind};
+use fitgal_core::links::{
+    BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
+};
 use fitgal_core::queue::{GameId, Origin, QueueSnapshot, Target};
 use fitgal_core::store::Settings;
+use fitgal_core::trust::check_page_trusted;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
+use url::Url;
 
 use crate::error::AppError;
 use crate::settings::download_root;
 use crate::state::AppState;
 
-/// What `parse_links` returns: the parsed rows plus a folder to suggest.
+/// What `parse_links` returns: the parsed rows, the games they make and a
+/// folder to suggest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParseResult {
-    /// The rows and the suggested game name.
+    /// The rows, the groups and the suggested game name.
     #[serde(flatten)]
     pub batch: ParsedBatch,
-    /// The download root joined with the suggested name, if both are known.
+    /// The download root joined with the first group's suggested name, if both are known.
     pub suggested_folder: Option<PathBuf>,
+}
+
+/// Joins a parsed batch with the folder to suggest for its first group.
+fn build_parse_result(batch: ParsedBatch, root: Option<PathBuf>) -> ParseResult {
+    let name: Option<&str> = batch
+        .groups
+        .first()
+        .and_then(|group: &BatchGroup| group.suggested_name.as_deref());
+    let suggested_folder: Option<PathBuf> = suggested_folder(root, name);
+    ParseResult {
+        batch,
+        suggested_folder,
+    }
 }
 
 /// A copy of everything the queue holds.
@@ -35,11 +54,13 @@ pub async fn snapshot(state: State<'_, AppState>) -> Result<QueueSnapshot, AppEr
     Ok(state.queue.snapshot().await?)
 }
 
-/// Reads pasted text (lines or HTML) into rows, flagging links already in the queue.
+/// Reads pasted text (lines or HTML) into rows, flagging links already in
+/// the queue. `pages` are the page fetches the dialog already holds.
 #[tauri::command]
 pub async fn parse_links(
     state: State<'_, AppState>,
     text: String,
+    pages: Vec<FetchedPage>,
 ) -> Result<ParseResult, AppError> {
     let queue: QueueSnapshot = state.queue.snapshot().await?;
     let known_ids: HashSet<String> = queue
@@ -47,15 +68,42 @@ pub async fn parse_links(
         .iter()
         .flat_map(|game| game.files.iter().map(|file| file.link_id.clone()))
         .collect();
-    let batch: ParsedBatch = parse_batch(&text, &known_ids);
-    let suggested_folder: Option<PathBuf> = suggested_folder(
-        download_root(&state.settings.get()),
-        batch.suggested_name.as_deref(),
-    );
-    Ok(ParseResult {
+    let batch: ParsedBatch = parse_input(&text, &pages, &known_ids);
+    Ok(build_parse_result(
         batch,
-        suggested_folder,
-    })
+        download_root(&state.settings.get()),
+    ))
+}
+
+/// Checks a page address before any request: it must be a URL, a trusted
+/// FitGirl page host and a post or paste. The message never repeats the
+/// address, which may carry a paste key.
+fn checked_page_url(text: &str) -> Result<Url, String> {
+    let url: Url = Url::parse(text.trim()).map_err(|_| "That is not a web address.".to_string())?;
+    if check_page_trusted(&url).is_err() {
+        return Err("That is not a FitGirl page.".to_string());
+    }
+    let kind: Option<PageKind> = page_kind(&url);
+    if kind.is_none() {
+        return Err("That FitGirl address is not a post or a paste.".to_string());
+    }
+    Ok(url)
+}
+
+/// Fetches one FitGirl post or paste and returns its links. A failure is
+/// part of the result (never an `Err`), so the dialog can show it on that
+/// page's row.
+#[tauri::command]
+pub async fn fetch_page(state: State<'_, AppState>, url: String) -> Result<FetchedPage, AppError> {
+    let result: Result<Vec<String>, String> = match checked_page_url(&url) {
+        Ok(checked) => state
+            .pages
+            .fetch(&checked)
+            .await
+            .map_err(|error| error.to_string()),
+        Err(message) => Err(message),
+    };
+    Ok(FetchedPage { url, result })
 }
 
 /// The suggested folder for a new game: the download root plus the suggested name.
@@ -86,12 +134,22 @@ fn validate_new_game(
     Ok((name.to_string(), parsed))
 }
 
+/// Longest page URL the app will store, in characters.
+const MAX_PAGE_URL_LEN: usize = 2_048;
+
 /// Checks the batch origin. A text file name is cut to its last path part,
-/// trimmed and capped at 255 chars; an empty result is refused.
+/// trimmed and capped at 255 chars; an empty result is refused. A page URL
+/// must be a trusted FitGirl page and at most 2,048 chars; the refusal never
+/// repeats the URL.
 fn clean_origin(origin: Origin) -> Result<Origin, AppError> {
-    let Origin::TextFile { name } = origin else {
-        return Ok(origin);
-    };
+    match origin {
+        Origin::Pasted => Ok(origin),
+        Origin::TextFile { name } => clean_text_file_origin(&name),
+        Origin::Page { url } => clean_page_origin(url),
+    }
+}
+
+fn clean_text_file_origin(name: &str) -> Result<Origin, AppError> {
     let file_name: &str = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
     if file_name.is_empty() {
         return Err(AppError::new(
@@ -102,6 +160,16 @@ fn clean_origin(origin: Origin) -> Result<Origin, AppError> {
     Ok(Origin::TextFile {
         name: file_name.chars().take(255).collect(),
     })
+}
+
+fn clean_page_origin(url: Url) -> Result<Origin, AppError> {
+    if check_page_trusted(&url).is_err() || url.as_str().chars().count() > MAX_PAGE_URL_LEN {
+        return Err(AppError::new(
+            "invalid_origin",
+            "The page address is not a FitGirl page.",
+        ));
+    }
+    Ok(Origin::Page { url })
 }
 
 /// Adds a game and starts it. If the start fails the game stays added, paused.
@@ -285,6 +353,39 @@ mod tests {
     }
 
     #[test]
+    fn clean_origin_refuses_untrusted_http_and_long_page_urls() {
+        let page = |text: &str| Origin::Page {
+            url: url::Url::parse(text).unwrap(),
+        };
+        let trusted = page("https://fitgirl-repacks.site/some-game/");
+        let long = page(&format!(
+            "https://fitgirl-repacks.site/{}",
+            "a".repeat(2_049 - "https://fitgirl-repacks.site/".len())
+        ));
+
+        assert_eq!(clean_origin(trusted.clone()).unwrap(), trusted);
+        for refused in [
+            page("http://fitgirl-repacks.site/x/"),
+            page("https://evil.example/x/"),
+            page("https://fuckingfast.co/abc#a.rar"),
+            long,
+        ] {
+            assert_eq!(clean_origin(refused).unwrap_err().kind, "invalid_origin");
+        }
+    }
+
+    #[test]
+    fn clean_origin_accepts_a_page_url_of_exactly_2048_chars() {
+        let prefix = "https://fitgirl-repacks.site/";
+        let url =
+            url::Url::parse(&format!("{prefix}{}", "a".repeat(2_048 - prefix.len()))).unwrap();
+        assert_eq!(url.as_str().chars().count(), 2_048);
+        let origin = Origin::Page { url };
+
+        assert_eq!(clean_origin(origin.clone()).unwrap(), origin);
+    }
+
+    #[test]
     fn a_long_text_file_name_is_cut_to_255_chars() {
         let origin = Origin::TextFile {
             name: "é".repeat(300),
@@ -319,6 +420,49 @@ mod tests {
         );
         assert_eq!(suggested_folder(root, None), None);
         assert_eq!(suggested_folder(None, Some("Elden Ring")), None);
+    }
+
+    #[test]
+    fn fetch_page_refuses_an_untrusted_url_without_a_request() {
+        for refused in [
+            "not a url",
+            "http://fitgirl-repacks.site/some-game/",
+            "https://evil.example/some-game/",
+            "https://fuckingfast.co/abc#a.rar",
+            "https://fitgirl-repacks.site/",
+            "https://paste.fitgirl-repacks.site/?nothex#key",
+        ] {
+            let message: String = checked_page_url(refused).unwrap_err();
+
+            assert!(!message.contains("some-game"), "{message}");
+            assert!(!message.contains("key"), "{message}");
+        }
+        assert!(checked_page_url("https://fitgirl-repacks.site/some-game/").is_ok());
+        assert!(
+            checked_page_url("https://paste.fitgirl-repacks.site/?0123456789abcdef#key").is_ok()
+        );
+    }
+
+    #[test]
+    fn parse_result_suggests_the_first_groups_folder() {
+        let group = |name: &str| BatchGroup {
+            release: None,
+            origin_url: None,
+            links: Vec::new(),
+            suggested_name: Some(name.to_string()),
+        };
+        let batch = ParsedBatch {
+            rows: Vec::new(),
+            suggested_name: Some("ignored".to_string()),
+            groups: vec![group("Elden Ring"), group("Other")],
+        };
+
+        let result: ParseResult = build_parse_result(batch, Some(PathBuf::from("/dl")));
+
+        assert_eq!(
+            result.suggested_folder,
+            Some(PathBuf::from("/dl/Elden Ring"))
+        );
     }
 
     #[test]

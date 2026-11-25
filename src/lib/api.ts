@@ -62,8 +62,11 @@ export interface FileView {
   last_error: string | null;
 }
 
-/** Where a batch of links came from: pasted text, or a text file (name only). */
-export type Origin = { kind: "pasted" } | { kind: "text_file"; name: string };
+/** Where a batch of links came from: pasted text, a text file (name only), or a FitGirl page. */
+export type Origin =
+  | { kind: "pasted" }
+  | { kind: "text_file"; name: string }
+  | { kind: "page"; url: string };
 
 export interface GameView {
   id: GameId;
@@ -95,6 +98,7 @@ export interface QueueSnapshot {
 /** `QueueEvent`: externally tagged (one key per event). */
 export type QueueEvent =
   | { GameAdded: GameView }
+  | { GameChanged: GameView }
   | { GameRemoved: GameId }
   | { FileRemoved: FileId }
   | { FileChanged: FileView }
@@ -109,14 +113,59 @@ export type RejectReason =
   | "duplicate"
   | "already_in_queue";
 
+/** `PageKind`: whether a page URL is a FitGirl post or a paste. */
+export type PageKind = "post" | "paste";
+
+/**
+ * `PageState`: internally tagged by `state`. `count` is the number of links
+ * the page gave BEFORE the usual checks, so the UI's "N links" must count the
+ * page's accepted rows, not `count`.
+ */
+export type PageState =
+  | { state: "fetching" }
+  | { state: "failed"; message: string }
+  | { state: "done"; count: number };
+
+/** A page row. The page kind is `page_kind` on the wire, because `kind` is the row's tag. */
+export interface PageRow {
+  kind: "page";
+  raw: string;
+  page_kind: PageKind;
+  state: PageState;
+}
+
 /** `BatchRow`: internally tagged by `kind`. */
 export type BatchRow =
-  | { kind: "accepted"; raw: string; file_id: string; filename: string }
-  | { kind: "rejected"; raw: string; reason: RejectReason; message: string };
+  | {
+      kind: "accepted";
+      raw: string;
+      file_id: string;
+      filename: string;
+      /** The page URL that supplied this link; null for a link pasted by hand. */
+      from_page: string | null;
+    }
+  | { kind: "rejected"; raw: string; reason: RejectReason; message: string }
+  | PageRow;
+
+/** What fetching one page gave: exactly one of `links` and `error` is present. */
+export interface FetchedPage {
+  url: string;
+  links?: string[];
+  error?: string;
+}
+
+/** One game's worth of accepted links. */
+export interface BatchGroup {
+  release: string | null;
+  origin_url: string | null;
+  links: string[];
+  suggested_name: string | null;
+}
 
 export interface ParseResult {
   rows: BatchRow[];
   suggested_name: string | null;
+  groups: BatchGroup[];
   suggested_folder: string | null;
 }
 
@@ -179,7 +228,9 @@ export function readClipboard(): Promise<string> {
 }
 
 export const snapshot = (): Promise<QueueSnapshot> => invoke("snapshot");
-export const parseLinks = (text: string): Promise<ParseResult> => invoke("parse_links", { text });
+export const parseLinks = (text: string, pages: FetchedPage[]): Promise<ParseResult> =>
+  invoke("parse_links", { text, pages });
+export const fetchPage = (url: string): Promise<FetchedPage> => invoke("fetch_page", { url });
 export const addGame = (
   name: string,
   folder: string,

@@ -122,6 +122,20 @@ describe("Queue", () => {
     expect(queue.games.length).toBe(1);
   });
 
+  it("game_changed_replaces_the_game", async () => {
+    const fake = fakeSource();
+    const queue = new Queue(fake.source, () => {});
+    const connecting = queue.connect();
+    await tick();
+    const tagged = { ...game("g1", [file("a"), file("b")]), release: "The Game" };
+    fake.pending[0].resolve(snap([tagged]));
+    await connecting;
+    fake.emit({ GameChanged: { ...game("g1", [file("a")]), release: null } });
+    expect(queue.games.length).toBe(1);
+    expect(queue.games[0].release).toBeNull();
+    expect(queue.games[0].files.length).toBe(1);
+  });
+
   it("runs one more round when a resync arrives during a refresh", async () => {
     const fake = fakeSource();
     const queue = new Queue(fake.source, () => {});

@@ -1,19 +1,25 @@
-//! The one allowlist of hosts the app may request (FR-2a).
+//! The allowlists of hosts the app may request (FR-2a).
 //!
-//! A URL is trusted when its scheme is `https` and its host, as parsed by the
-//! `url` crate (lowercased, IDNA as punycode), is exactly one of
-//! [`TRUSTED_HOSTS`]. There is no suffix or substring matching. An IP address
-//! or a URL with no host is never trusted. The port is not checked.
+//! There are two lists. [`TRUSTED_HOSTS`] holds the download hosts and
+//! [`PAGE_HOSTS`] holds the FitGirl page hosts; they never overlap. A URL is
+//! trusted when its scheme is `https` and its host, as parsed by the `url`
+//! crate (lowercased, IDNA as punycode), is exactly one of the list being
+//! checked. There is no suffix or substring matching. An IP address or a URL
+//! with no host is never trusted. The port is not checked.
 
 use url::Url;
 
-/// The only hosts we request: the two page hosts and the download host.
+/// The download-side hosts: the two link hosts and the download host.
 pub const TRUSTED_HOSTS: [&str; 3] = ["fuckingfast.co", "www.fuckingfast.co", "dl.fuckingfast.co"];
 
-/// The page hosts a pasted link may use; a subset of [`TRUSTED_HOSTS`].
+/// The `fuckingfast.co` hosts a pasted link may use; a subset of [`TRUSTED_HOSTS`].
 pub const LINK_HOSTS: [&str; 2] = ["fuckingfast.co", "www.fuckingfast.co"];
 
-/// A URL that failed [`check_trusted`]. Holds the host text only, never the
+/// The FitGirl hosts a page or paste may be fetched from. Separate from
+/// [`TRUSTED_HOSTS`]: nothing here is a download host.
+pub const PAGE_HOSTS: [&str; 2] = ["fitgirl-repacks.site", "paste.fitgirl-repacks.site"];
+
+/// A URL that failed [`check_trusted`] or [`check_page_trusted`]. Holds the host text only, never the
 /// path, query, fragment or userinfo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("untrusted domain: {host}")]
@@ -26,6 +32,18 @@ pub struct Untrusted {
 /// Checks that `url` is `https` and its host is exactly one of
 /// [`TRUSTED_HOSTS`].
 pub fn check_trusted(url: &Url) -> Result<(), Untrusted> {
+    check_against(url, &TRUSTED_HOSTS)
+}
+
+/// Checks that `url` is `https` and its host is exactly one of
+/// [`PAGE_HOSTS`]. Download hosts fail this check.
+pub fn check_page_trusted(url: &Url) -> Result<(), Untrusted> {
+    check_against(url, &PAGE_HOSTS)
+}
+
+/// The one rule behind both checks: `https`, and a host that is exactly in
+/// `hosts`.
+fn check_against(url: &Url, hosts: &[&str]) -> Result<(), Untrusted> {
     let Some(host) = url.host_str() else {
         return Err(Untrusted {
             host: "(none)".to_owned(),
@@ -36,7 +54,7 @@ pub fn check_trusted(url: &Url) -> Result<(), Untrusted> {
             host: format!("{host} (not https)"),
         });
     }
-    if TRUSTED_HOSTS.contains(&host) {
+    if hosts.contains(&host) {
         Ok(())
     } else {
         Err(Untrusted {
@@ -130,6 +148,55 @@ mod tests {
     fn link_hosts_are_a_subset_of_the_trusted_hosts() {
         for host in LINK_HOSTS {
             assert!(TRUSTED_HOSTS.contains(&host), "{host}");
+        }
+    }
+
+    #[test]
+    fn the_two_page_hosts_pass() {
+        for text in [
+            "https://fitgirl-repacks.site/some-game/",
+            "https://paste.fitgirl-repacks.site/?abc#key",
+        ] {
+            assert!(check_page_trusted(&url(text)).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn www_fitgirl_is_not_a_page_host() {
+        assert!(check_page_trusted(&url("https://www.fitgirl-repacks.site/a")).is_err());
+    }
+
+    #[test]
+    fn fitgirl_look_alikes_are_rejected() {
+        for text in [
+            "https://fitgirlrepacks.co/a",
+            "https://fitgirl-repacks.cc/a",
+            "https://fitgirl-repacks.website/a",
+            "https://fitgirl-repacks.site.evil.com/a",
+        ] {
+            assert!(check_page_trusted(&url(text)).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn http_page_is_rejected() {
+        let error = check_page_trusted(&url("http://fitgirl-repacks.site/a")).unwrap_err();
+        assert_eq!(error.host, "fitgirl-repacks.site (not https)");
+    }
+
+    #[test]
+    fn page_and_download_lists_do_not_overlap() {
+        for host in PAGE_HOSTS {
+            assert!(
+                check_trusted(&url(&format!("https://{host}/a"))).is_err(),
+                "{host}"
+            );
+        }
+        for host in TRUSTED_HOSTS {
+            assert!(
+                check_page_trusted(&url(&format!("https://{host}/a"))).is_err(),
+                "{host}"
+            );
         }
     }
 }

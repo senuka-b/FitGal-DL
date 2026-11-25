@@ -110,6 +110,8 @@ pub enum QueueError {
 pub enum QueueEvent {
     /// A game was added.
     GameAdded(GameView),
+    /// A game's own fields changed (its release label, after a file was removed).
+    GameChanged(GameView),
     /// A game was removed.
     GameRemoved(GameId),
     /// A file left its game (the game stays).

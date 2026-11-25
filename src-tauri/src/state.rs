@@ -3,6 +3,7 @@
 //! Nothing here is behind a lock. Each handle talks to a task that owns its
 //! data (the queue, the settings owner, the resolver worker).
 
+use fitgal_core::import::fetcher::PageFetcher;
 use fitgal_core::queue::QueueHandle;
 use fitgal_core::queue::worker::WindowControl;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -17,6 +18,8 @@ pub const MAIN_WINDOW: &str = "main";
 pub struct AppState {
     /// Talks to the download queue.
     pub queue: QueueHandle,
+    /// Fetches FitGirl posts and pastes for the page import.
+    pub pages: PageFetcher,
     /// Reads and changes the settings.
     pub settings: SettingsHandle,
     /// Asks the resolver worker to show the browser window.
