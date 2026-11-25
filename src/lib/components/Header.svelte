@@ -1,0 +1,83 @@
+<!-- Top bar of the main area: global speed, active file count, pause and resume all,
+     and the Settings toggle. -->
+<script lang="ts">
+  import * as api from "../api";
+  import { formatSpeed } from "../format";
+  import type { Run } from "../ui";
+
+  interface Props {
+    /** Sum of every file's current speed, bytes per second. */
+    speed: number;
+    activeFiles: number;
+    run: Run;
+    settingsOpen: boolean;
+    onToggleSettings: () => void;
+  }
+
+  let { speed, activeFiles, run, settingsOpen, onToggleSettings }: Props = $props();
+</script>
+
+<header>
+  <div class="figures">
+    <span class="speed num">{formatSpeed(speed)}</span>
+    <span class="active num">{activeFiles} active</span>
+  </div>
+  <div class="actions">
+    <button type="button" onclick={() => run(() => api.pause("all"))}>Pause all</button>
+    <button type="button" onclick={() => run(() => api.start("all"))}>Resume all</button>
+    <button type="button" aria-pressed={settingsOpen} onclick={onToggleSettings}>Settings</button>
+  </div>
+</header>
+
+<style>
+  header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-4);
+    padding: var(--sp-3) var(--sp-5);
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .figures {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-4);
+  }
+
+  .speed {
+    font-family: var(--font-figures);
+    font-weight: 600;
+    font-size: var(--fs-body);
+    color: var(--text);
+  }
+
+  .active {
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+  }
+
+  .actions {
+    display: flex;
+    gap: var(--sp-2);
+  }
+
+  button {
+    padding: var(--sp-1) var(--sp-3);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    font-size: var(--fs-small);
+    color: var(--text-muted);
+    transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+  }
+
+  button:hover {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
+
+  button[aria-pressed="true"] {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
+</style>

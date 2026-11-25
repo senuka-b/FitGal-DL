@@ -1,0 +1,111 @@
+<!-- Confirmation before removing a file or a game. The "also delete files" box
+     starts unchecked every time the dialog opens, and Cancel has focus first. -->
+<script lang="ts">
+  import * as api from "../api";
+  import type { RemoveRequest, Run } from "../ui";
+  import Modal from "./Modal.svelte";
+
+  interface Props {
+    /** What to remove; `null` keeps the dialog closed. */
+    request: RemoveRequest | null;
+    run: Run;
+    onClose: () => void;
+  }
+
+  let { request, run, onClose }: Props = $props();
+
+  let deleteFiles = $state(false);
+  /** True while the remove command runs, so a second click cannot send it twice. */
+  let busy = $state(false);
+
+  // A new request always starts with the box unchecked.
+  $effect(() => {
+    if (request !== null) deleteFiles = false;
+  });
+
+  /** Removes the target, then closes. A failure shows in the error strip. */
+  async function confirm(): Promise<void> {
+    if (request === null || busy) return;
+    const { target } = request;
+    busy = true;
+    try {
+      await run(() => api.remove(target, deleteFiles));
+    } finally {
+      busy = false;
+    }
+    onClose();
+  }
+</script>
+
+<Modal open={request !== null} label="Remove" {onClose}>
+  {#if request}
+    <div class="form">
+      <h2>Remove {request.name}?</h2>
+      <label class="check">
+        <input type="checkbox" bind:checked={deleteFiles} />
+        <span>Also delete downloaded files</span>
+      </label>
+      <div class="buttons">
+        <!-- svelte-ignore a11y_autofocus -->
+        <button type="button" class="secondary" autofocus onclick={onClose}>Cancel</button>
+        <button type="button" class="danger" disabled={busy} onclick={() => void confirm()}>
+          Remove
+        </button>
+      </div>
+    </div>
+  {/if}
+</Modal>
+
+<style>
+  .form {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+  }
+
+  h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: 0.04em;
+    overflow-wrap: anywhere;
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text-muted);
+  }
+
+  .buttons {
+    display: flex;
+    justify-content: flex-end;
+    gap: var(--sp-2);
+  }
+
+  .secondary,
+  .danger {
+    padding: var(--sp-2) var(--sp-4);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    color: var(--text-muted);
+    transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+  }
+
+  .secondary:hover {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
+
+  .danger {
+    border-color: var(--st-failed);
+    color: var(--st-failed-text);
+  }
+
+  .danger:disabled {
+    border-color: var(--rule-strong);
+    color: var(--text-faint);
+  }
+</style>

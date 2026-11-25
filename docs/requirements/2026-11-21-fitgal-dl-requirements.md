@@ -256,11 +256,11 @@ The visual direction is locked: **"A + B" mockup (owner)**. The mockups are kept
   - Primary buttons: Pause/Resume, Open Folder, Remove.
   - The file list below shows each file's name, a thin bar, and its percentage or status.
 - **Header.** The top-right shows global download speed and Settings.
-- **Palette:**
+- **Palette** (changed 2026-11-24 by `docs/specs/2026-11-24-ui-library.md`, owner):
   - Background: near-black `#0a0c0d`, with a sidebar of `#07080a`.
-  - Accent: one teal, `#7fd6c2`.
-  - Amber `#e0a84a` is reserved for "waiting for you".
-  - A muted red is used for errors only.
+  - **Each game has its own colour**, used for its identity on large surfaces (cover, cover fade, glow, selection stripe, primary button). Phase 1 derives it from the game's name; later it comes from the game's cover image.
+  - **A fixed set of status colours** marks state on small marks (dots, file bars, status words): teal `#7fd6c2` downloading, violet resolving, blue queued, grey paused, green done, red failed.
+  - Amber `#e0a84a` is reserved for "waiting for you", and the muted red for errors only; game colours avoid both hues.
   - No gradients, except the cover-art fade and a single subtle radial glow.
 - **Type.**
   - A condensed display face for titles and buttons, for example Rajdhani or Barlow Condensed.

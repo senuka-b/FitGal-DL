@@ -1,0 +1,343 @@
+import { describe, it, expect } from "vitest";
+import type { FailReason, FileStatus, FileView, GameView } from "./api";
+import {
+  activeFileCount,
+  barSegments,
+  countSummary,
+  failReasonWord,
+  fileActions,
+  fileStatusKey,
+  fileStatusText,
+  gameBytes,
+  gamePercent,
+  gameSecondsLeft,
+  gameSpeed,
+  gameStatus,
+  gameStatusKey,
+  isActive,
+  primaryAction,
+  sidebarLine,
+  totalSpeed,
+} from "./status";
+
+let counter = 0;
+function file(
+  status: FileStatus,
+  done = 0,
+  total: number | null = 100,
+  lastError: string | null = null,
+): FileView {
+  counter += 1;
+  return {
+    id: `f${counter}`,
+    game_id: "g",
+    filename: `file${counter}.bin`,
+    link_id: `l${counter}`,
+    status,
+    bytes_done: done,
+    bytes_total: total,
+    attempts: 0,
+    last_error: lastError,
+  };
+}
+
+const retrying: FileStatus = { Retrying: { attempt: 2 } };
+const failed: FileStatus = { Failed: "network" };
+
+describe("gameStatus", () => {
+  it("is Done for a game with no files", () => {
+    expect(gameStatus([])).toBe("Done");
+  });
+  it("puts WaitingForUser above Downloading", () => {
+    expect(gameStatus([file("WaitingForUser"), file("Downloading")])).toBe("WaitingForUser");
+  });
+  it("puts Active above Retrying", () => {
+    expect(gameStatus([file(retrying), file("Downloading")])).toBe("Active");
+  });
+  it("puts Retrying above Failed", () => {
+    expect(gameStatus([file(retrying), file(failed)])).toBe("Retrying");
+  });
+  it("counts failed files and puts Failed above Paused", () => {
+    expect(gameStatus([file(failed), file(failed), file("Paused")])).toEqual({
+      Failed: { count: 2 },
+    });
+  });
+  it("puts Paused above Queued", () => {
+    expect(gameStatus([file("Paused"), file("Queued")])).toBe("Paused");
+  });
+  it("puts Queued above Done", () => {
+    expect(gameStatus([file("Queued"), file("Done")])).toBe("Queued");
+  });
+});
+
+describe("status keys", () => {
+  it("maps file statuses to colour keys", () => {
+    expect(fileStatusKey("Downloading")).toBe("downloading");
+    expect(fileStatusKey("Verifying")).toBe("downloading");
+    expect(fileStatusKey("Resolving")).toBe("resolving");
+    expect(fileStatusKey(retrying)).toBe("resolving");
+    expect(fileStatusKey("WaitingForUser")).toBe("waiting");
+    expect(fileStatusKey(failed)).toBe("failed");
+    expect(fileStatusKey("Queued")).toBe("queued");
+    expect(fileStatusKey("Paused")).toBe("paused");
+    expect(fileStatusKey("Done")).toBe("done");
+  });
+  it("maps game statuses to colour keys", () => {
+    expect(gameStatusKey("Active")).toBe("downloading");
+    expect(gameStatusKey("Retrying")).toBe("resolving");
+    expect(gameStatusKey("WaitingForUser")).toBe("waiting");
+    expect(gameStatusKey({ Failed: { count: 1 } })).toBe("failed");
+    expect(gameStatusKey("Paused")).toBe("paused");
+    expect(gameStatusKey("Queued")).toBe("queued");
+    expect(gameStatusKey("Done")).toBe("done");
+  });
+  it("knows which file statuses are active", () => {
+    for (const status of ["Resolving", "WaitingForUser", "Downloading", "Verifying", retrying] as FileStatus[]) {
+      expect(isActive(status)).toBe(true);
+    }
+    for (const status of ["Queued", "Paused", "Done", failed] as FileStatus[]) {
+      expect(isActive(status)).toBe(false);
+    }
+  });
+});
+
+describe("fileStatusText", () => {
+  const speed = 3_200_000;
+  it("words the simple statuses", () => {
+    expect(fileStatusText(file("Queued"), speed)).toBe("queued");
+    expect(fileStatusText(file("Resolving"), speed)).toBe("resolving");
+    expect(fileStatusText(file("WaitingForUser"), speed)).toBe("waiting for you");
+    expect(fileStatusText(file("Verifying"), speed)).toBe("verifying");
+    expect(fileStatusText(file("Done"), speed)).toBe("done");
+  });
+  it("shows percent and speed while downloading", () => {
+    expect(fileStatusText(file("Downloading", 45), speed)).toBe("downloading · 45% · 3.2 MB/s");
+  });
+  it("leaves out the percent when the total is unknown", () => {
+    expect(fileStatusText(file("Downloading", 45, null), speed)).toBe("downloading · 3.2 MB/s");
+  });
+  it("leaves out the speed when there is none", () => {
+    expect(fileStatusText(file("Downloading", 45), null)).toBe("downloading · 45%");
+  });
+  it("shows the attempt while retrying", () => {
+    expect(fileStatusText(file(retrying), speed)).toBe("retrying, attempt 2");
+  });
+  it("shows kept progress while paused", () => {
+    expect(fileStatusText(file("Paused", 45), speed)).toBe("paused · 45%");
+    expect(fileStatusText(file("Paused", 0), speed)).toBe("paused");
+  });
+  it("shows the reason for a failure", () => {
+    expect(fileStatusText(file(failed), speed)).toBe("failed · network");
+  });
+});
+
+describe("failReasonWord", () => {
+  it("has a short word for every reason", () => {
+    const words: [FailReason, string][] = [
+      ["file_removed", "removed by host"],
+      [{ http_status: 503 }, "HTTP 503"],
+      ["size_mismatch", "size mismatch"],
+      ["incomplete", "incomplete"],
+      ["network", "network"],
+      ["unexpected_body", "unexpected page"],
+      ["destination_exists", "file already exists"],
+      ["io", "disk error"],
+      ["resolver_unavailable", "browser unavailable"],
+      ["retries_exhausted", "retries exhausted"],
+    ];
+    for (const [reason, word] of words) expect(failReasonWord(reason)).toBe(word);
+  });
+});
+
+describe("countSummary", () => {
+  it("groups files and leaves out empty groups", () => {
+    const files = [
+      ...Array.from({ length: 9 }, () => file("Done")),
+      file("Downloading"),
+      file("Resolving"),
+      file(retrying),
+      file("Queued"),
+      file(failed),
+    ];
+    expect(countSummary(files)).toEqual([
+      { key: "done", count: 9, word: "done" },
+      { key: "downloading", count: 3, word: "active" },
+      { key: "queued", count: 1, word: "queued" },
+      { key: "failed", count: 1, word: "failed" },
+    ]);
+  });
+});
+
+describe("barSegments", () => {
+  it("builds fractions per status group with a failed mark", () => {
+    const files = [file("Done"), file("Downloading", 50), file("Queued"), file(failed, 0)];
+    expect(barSegments(files)).toEqual([
+      { key: "done", fraction: 0.25, minMark: false },
+      { key: "downloading", fraction: 0.125, minMark: false },
+      { key: "failed", fraction: 0, minMark: true },
+    ]);
+  });
+  it("orders by status, not file order", () => {
+    const keys = barSegments([file("Paused", 50), file("Done")]).map((s) => s.key);
+    expect(keys).toEqual(["done", "paused"]);
+  });
+  it("adds nothing for a downloading file with unknown total", () => {
+    expect(barSegments([file("Downloading", 50, null)])).toEqual([]);
+  });
+  it("is empty for no files", () => {
+    expect(barSegments([])).toEqual([]);
+  });
+});
+
+describe("game totals", () => {
+  it("sums bytes and reports an unknown total", () => {
+    expect(gameBytes([file("Done", 100), file("Downloading", 50, 300)])).toEqual({
+      done: 150,
+      total: 400,
+    });
+    expect(gameBytes([file("Done", 100), file("Downloading", 50, null)])).toEqual({
+      done: 150,
+      total: null,
+    });
+  });
+  it("uses bytes for the percent when every total is known", () => {
+    expect(gamePercent([file("Done", 100), file("Downloading", 50, 300)])).toBe(0.375);
+  });
+  it("falls back to file share when a total is unknown", () => {
+    expect(gamePercent([file("Downloading", 50), file("Queued", 0, null)])).toBe(0.25);
+  });
+  it("is 0 for no files", () => {
+    expect(gamePercent([])).toBe(0);
+  });
+});
+
+describe("speed and time left", () => {
+  it("sums speeds and divides the remaining bytes", () => {
+    const a = file("Downloading", 100, 100);
+    const b = file("Downloading", 100, 300);
+    const files = [a, b];
+    const speeds = { [a.id]: 50, [b.id]: 0 };
+    expect(gameSpeed(files, speeds)).toBe(50);
+    // remaining: 0 + 200 bytes at 50 B/s
+    expect(gameSecondsLeft(files, speeds)).toBe(4);
+  });
+  it("is null when a total is unknown", () => {
+    const a = file("Downloading", 10, null);
+    expect(gameSecondsLeft([a], { [a.id]: 50 })).toBeNull();
+  });
+  it("is null when nothing moves", () => {
+    const a = file("Downloading", 10);
+    expect(gameSecondsLeft([a], { [a.id]: 0 })).toBeNull();
+    expect(gameSecondsLeft([a], {})).toBeNull();
+  });
+  it("sums all speeds", () => {
+    expect(totalSpeed({ a: 1, b: 2 })).toBe(3);
+  });
+});
+
+describe("fileActions", () => {
+  it("offers pause and remove while downloading", () => {
+    expect(fileActions(file("Downloading"))).toEqual(["pause", "remove"]);
+  });
+  it("offers start for a paused file", () => {
+    expect(fileActions(file("Paused"))).toEqual(["start", "redownload", "remove"]);
+  });
+  it("offers retry and copyError for a failed file", () => {
+    expect(fileActions(file(failed, 0, 100, "boom"))).toEqual([
+      "retry",
+      "redownload",
+      "remove",
+      "copyError",
+    ]);
+  });
+  it("offers redownload for a done file", () => {
+    expect(fileActions(file("Done"))).toEqual(["redownload", "remove"]);
+  });
+  it("puts copyError last whenever there is an error", () => {
+    const actions = fileActions(file("Paused", 0, 100, "boom"));
+    expect(actions[actions.length - 1]).toBe("copyError");
+  });
+});
+
+describe("primaryAction", () => {
+  it("pauses when anything is active or queued", () => {
+    expect(primaryAction([file("Queued"), file("Done")])).toBe("pause");
+    expect(primaryAction([file("WaitingForUser")])).toBe("pause");
+  });
+  it("resumes when something is paused", () => {
+    expect(primaryAction([file("Paused"), file(failed)])).toBe("resume");
+  });
+  it("retries when only failures remain", () => {
+    expect(primaryAction([file(failed), file("Done")])).toBe("retry");
+  });
+  it("is null when nothing can be done", () => {
+    expect(primaryAction([file("Done")])).toBeNull();
+    expect(primaryAction([])).toBeNull();
+  });
+});
+
+describe("sidebarLine", () => {
+  // Two files of 100 bytes each: 62% by bytes when 124 are done.
+  function pair(first: FileStatus, second: FileStatus = "Downloading") {
+    return [file(first, 62), file(second, 62)];
+  }
+
+  it("shows percent and time while active", () => {
+    const files = [file("Downloading", 62, 100)];
+    const line = sidebarLine(files, { [files[0].id]: 1 });
+    // 38 bytes left at 1 B/s -> 38 s
+    expect(line).toEqual({ text: "62% · 38 s", key: "downloading", failedNote: null });
+  });
+  it("shows only the percent when the time is unknown", () => {
+    const files = [file("Downloading", 62)];
+    expect(sidebarLine(files, {}).text).toBe("62%");
+  });
+  it("adds a failed note while still active", () => {
+    const files = [file("Downloading", 62), file(failed, 62), file(failed, 62)];
+    expect(sidebarLine(files, {}).failedNote).toBe("2 failed");
+  });
+  it("says waiting for you", () => {
+    expect(sidebarLine(pair("WaitingForUser"), {})).toMatchObject({
+      text: "waiting for you",
+      key: "waiting",
+    });
+  });
+  it("says retrying with the percent", () => {
+    expect(sidebarLine(pair(retrying, "Paused"), {})).toEqual({
+      text: "retrying · 62%",
+      key: "resolving",
+      failedNote: null,
+    });
+  });
+  it("counts failures when only failures are left", () => {
+    const files = [file(failed), file(failed), file(failed)];
+    expect(sidebarLine(files, {})).toEqual({ text: "3 failed", key: "failed", failedNote: null });
+  });
+  it("says paused with the percent", () => {
+    expect(sidebarLine(pair("Paused", "Paused"), {})).toMatchObject({
+      text: "paused · 62%",
+      key: "paused",
+    });
+  });
+  it("shows the size when done", () => {
+    const files = [file("Done", 9_200_000_000, 9_200_000_000), file("Done", 9_200_000_000, 9_200_000_000)];
+    expect(sidebarLine(files, {})).toMatchObject({ text: "done · 18.4 GB", key: "done" });
+  });
+  it("says done for no files", () => {
+    expect(sidebarLine([], {}).text).toBe("done");
+  });
+  it("says queued", () => {
+    expect(sidebarLine([file("Queued")], {})).toMatchObject({ text: "queued", key: "queued" });
+  });
+});
+
+describe("activeFileCount", () => {
+  it("counts active files across games but not queued or paused", () => {
+    const game = (files: FileView[]) => ({ files }) as GameView;
+    const games = [
+      game([file("Resolving"), file("WaitingForUser"), file("Queued")]),
+      game([file("Downloading"), file("Verifying"), file(retrying), file("Paused")]),
+    ];
+    expect(activeFileCount(games)).toBe(5);
+  });
+});
