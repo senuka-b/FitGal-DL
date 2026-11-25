@@ -1,0 +1,238 @@
+//! Integration tests for `PageFetcher` against a local mock server. Nothing
+//! here touches the network.
+//!
+//! The test check trusts only `http://127.0.0.1`, the way the downloader's
+//! tests do; the paste origin is pointed at the mock server so a paste link
+//! (which is always the real `https` paste host) reaches it.
+
+use fitgal_core::import::ImportError;
+use fitgal_core::import::fetcher::PageFetcher;
+use fitgal_core::trust::Untrusted;
+use url::Url;
+use wiremock::matchers::{header, method, path, query_param_is_missing};
+use wiremock::{Mock, MockServer, Request, ResponseTemplate};
+
+const PASTE_JSON: &str = include_str!("../fixtures/paste-tlou.json");
+const PASTE_KEY: &str = include_str!("../fixtures/paste-tlou.key");
+const PASTE_ID: &str = "4e9d5110a8fd8f09";
+
+/// Allows only `http://127.0.0.1`.
+fn loopback_only(url: &Url) -> Result<(), Untrusted> {
+    let host: &str = url.host_str().unwrap_or("(none)");
+    if url.scheme() == "http" && host == "127.0.0.1" {
+        Ok(())
+    } else {
+        Err(Untrusted {
+            host: host.to_owned(),
+        })
+    }
+}
+
+fn fetcher_for(server: &MockServer) -> PageFetcher {
+    PageFetcher::with_check(loopback_only)
+        .unwrap()
+        .with_paste_origin(Url::parse(&server.uri()).unwrap())
+}
+
+fn url_on(server: &MockServer, tail: &str) -> Url {
+    Url::parse(&format!("{}{tail}", server.uri())).unwrap()
+}
+
+fn html_response(body: &str) -> ResponseTemplate {
+    ResponseTemplate::new(200).set_body_string(body)
+}
+
+fn post_with_paste_link() -> String {
+    format!(
+        r#"<a href="https://paste.fitgirl-repacks.site/?{PASTE_ID}#{}">Filehoster: FuckingFast</a>"#,
+        PASTE_KEY.trim()
+    )
+}
+
+async fn mount_post(server: &MockServer, body: &str) {
+    Mock::given(method("GET"))
+        .and(path("/game/"))
+        .respond_with(html_response(body))
+        .mount(server)
+        .await;
+}
+
+#[tokio::test]
+async fn post_200_gives_its_links() {
+    let server = MockServer::start().await;
+    mount_post(
+        &server,
+        r#"<a href="https://fuckingfast.co/aaa111#one.rar">one</a>
+           <a href="https://datanodes.to/x">other</a>"#,
+    )
+    .await;
+    let links = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap();
+    assert_eq!(links, vec!["https://fuckingfast.co/aaa111#one.rar"]);
+}
+
+#[tokio::test]
+async fn http_404_is_reported() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(404))
+        .mount(&server)
+        .await;
+    let error = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap_err();
+    assert_eq!(error, ImportError::Http(404));
+}
+
+#[tokio::test]
+async fn body_over_4_mib_is_too_large() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(vec![b'a'; 4 * 1024 * 1024 + 1]))
+        .mount(&server)
+        .await;
+    let error = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap_err();
+    assert_eq!(error, ImportError::TooLarge);
+}
+
+#[tokio::test]
+async fn redirect_to_untrusted_host_is_never_requested() {
+    let untouched = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&untouched)
+        .await;
+    // `localhost` is not `127.0.0.1`, so `loopback_only` refuses this hop.
+    let target: String = format!("http://localhost:{}/loot", untouched.address().port());
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", target.as_str()))
+        .mount(&server)
+        .await;
+    let error = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ImportError::Untrusted {
+            host: "localhost".to_owned()
+        }
+    );
+    // `untouched` verifies `.expect(0)` when it is dropped.
+}
+
+#[tokio::test]
+async fn redirect_loop_stops_after_five_hops() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/game/"))
+        .mount(&server)
+        .await;
+    let error = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap_err();
+    assert_eq!(error, ImportError::Network);
+    let requests = server.received_requests().await.unwrap();
+    assert_eq!(requests.len(), 6);
+}
+
+#[tokio::test]
+async fn paste_request_sends_the_header_and_no_fragment() {
+    let server = MockServer::start().await;
+    mount_post(&server, &post_with_paste_link()).await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .and(header("x-requested-with", "JSONHttpRequest"))
+        .and(header(
+            "user-agent",
+            concat!("FitGal-DL/", env!("CARGO_PKG_VERSION")),
+        ))
+        .respond_with(ResponseTemplate::new(200).set_body_string(PASTE_JSON))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let links = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap();
+    assert_eq!(links.len(), 112);
+
+    let requests: Vec<Request> = server.received_requests().await.unwrap();
+    let paste_request: &Request = requests.last().unwrap();
+    assert_eq!(paste_request.url.query(), Some(PASTE_ID));
+    assert_eq!(paste_request.url.fragment(), None);
+    assert!(!paste_request.url.as_str().contains(PASTE_KEY.trim()));
+}
+
+#[tokio::test]
+async fn paste_status_1_is_gone() {
+    let server = MockServer::start().await;
+    mount_post(&server, &post_with_paste_link()).await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"{"status":1,"message":"Paste does not exist."}"#),
+        )
+        .mount(&server)
+        .await;
+    let error = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap_err();
+    assert_eq!(error, ImportError::PasteGone);
+}
+
+#[tokio::test]
+async fn post_without_links_follows_its_paste_link() {
+    let server = MockServer::start().await;
+    mount_post(&server, &post_with_paste_link()).await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .and(query_param_is_missing("other"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(PASTE_JSON))
+        .mount(&server)
+        .await;
+    let links = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap();
+    assert_eq!(links.len(), 112);
+    assert!(links[0].starts_with("https://fuckingfast.co/"));
+}
+
+#[tokio::test]
+async fn page_with_nothing_is_no_links() {
+    let server = MockServer::start().await;
+    mount_post(&server, "<p>nothing here</p>").await;
+    let error = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap_err();
+    assert_eq!(error, ImportError::NoLinks);
+}
+
+#[tokio::test]
+async fn first_url_is_checked_too() {
+    let fetcher = PageFetcher::new().unwrap();
+    let error = fetcher
+        .fetch(&Url::parse("https://example.com/game/").unwrap())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ImportError::Untrusted {
+            host: "example.com".to_owned()
+        }
+    );
+}

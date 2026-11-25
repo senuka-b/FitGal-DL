@@ -9,7 +9,7 @@ use crate::links::{href_values, is_link_host_url};
 const PASTE_LABEL: &str = "filehoster: fuckingfast";
 
 /// The host FitGirl's pastes live on.
-const PASTE_HOST: &str = "paste.fitgirl-repacks.site";
+pub(super) const PASTE_HOST: &str = "paste.fitgirl-repacks.site";
 
 /// Every `fuckingfast.co` link in the post, in page order.
 ///

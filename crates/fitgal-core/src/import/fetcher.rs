@@ -1,0 +1,326 @@
+//! Fetching a FitGirl post or paste over the network.
+//!
+//! The rules that keep this safe:
+//!
+//! - **Every URL is checked.** The first URL and every redirect hop go
+//!   through the same check (the page-host allowlist in production), so a
+//!   redirect can never lead the app to another host.
+//! - **Limits.** 20 s per request, a 4 MiB body (checked while streaming, and
+//!   early from `Content-Length`), and 5 redirect hops.
+//! - **Nothing secret is logged.** A failure logs the host and the error kind
+//!   only; the path, the paste id and the paste key never reach a log or an
+//!   error message. The key (the URL fragment) is never sent either.
+
+use std::time::Duration;
+
+use futures::StreamExt;
+use reqwest::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
+use serde::Serialize;
+use serde_json::Value;
+use url::Url;
+
+use super::ImportError;
+use super::paste::{decrypt_paste, paste_links};
+use super::post::{PASTE_HOST, post_links, post_paste_link};
+use crate::trust::{self, Untrusted};
+
+/// How long one request may take, redirects and body included.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
+
+/// The largest page or paste response we read, in bytes.
+const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
+
+/// The most redirect hops a page fetch follows.
+const MAX_REDIRECTS: usize = 5;
+
+/// The header that makes the paste site answer with JSON instead of HTML.
+const PASTE_HEADER: HeaderName = HeaderName::from_static("x-requested-with");
+const PASTE_HEADER_VALUE: HeaderValue = HeaderValue::from_static("JSONHttpRequest");
+
+/// A paste id is this many hex characters.
+const PASTE_ID_LEN: usize = 16;
+
+/// The two kinds of page the importer reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PageKind {
+    /// A FitGirl post (a page on `fitgirl-repacks.site`).
+    Post,
+    /// A paste on `paste.fitgirl-repacks.site`.
+    Paste,
+}
+
+/// Which kind of page `url` is, judged by its shape alone (no network).
+///
+/// A paste has the paste host, a 16-character hex id as its query and a
+/// non-empty fragment (the key). A post is any other host with a path past
+/// `/`. Anything else is `None`.
+pub fn page_kind(url: &Url) -> Option<PageKind> {
+    if url.host_str() == Some(PASTE_HOST) {
+        let id_ok: bool = url.query().is_some_and(is_paste_id);
+        let key_ok: bool = url.fragment().is_some_and(|key: &str| !key.is_empty());
+        return (id_ok && key_ok).then_some(PageKind::Paste);
+    }
+    (url.path() != "/").then_some(PageKind::Post)
+}
+
+/// True for exactly 16 hex characters.
+fn is_paste_id(text: &str) -> bool {
+    text.len() == PASTE_ID_LEN && text.bytes().all(|byte: u8| byte.is_ascii_hexdigit())
+}
+
+/// Fetches pages and pastes. Cloning is cheap: clones share one connection
+/// pool.
+#[derive(Clone)]
+pub struct PageFetcher {
+    client: reqwest::Client,
+    check: fn(&Url) -> Result<(), Untrusted>,
+    /// Where paste requests really go. `None` in production (the paste URL
+    /// itself); tests point it at a mock server.
+    paste_origin: Option<Url>,
+}
+
+impl PageFetcher {
+    /// A fetcher that only talks to the FitGirl page hosts over `https`.
+    pub fn new() -> Result<PageFetcher, ImportError> {
+        PageFetcher::with_check(trust::check_page_trusted)
+    }
+
+    /// Like [`PageFetcher::new`] but with a caller-chosen check, used for the
+    /// first URL and for every redirect hop. Tests use it to trust a local
+    /// server; production code uses `new()`.
+    pub fn with_check(
+        check: fn(&Url) -> Result<(), Untrusted>,
+    ) -> Result<PageFetcher, ImportError> {
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            if let Err(untrusted) = check(attempt.url()) {
+                return attempt.error(untrusted);
+            }
+            if attempt.previous().len() > MAX_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+            attempt.follow()
+        });
+        let client: reqwest::Client = reqwest::Client::builder()
+            .timeout(REQUEST_TIMEOUT)
+            .user_agent(concat!("FitGal-DL/", env!("CARGO_PKG_VERSION")))
+            // The paste key is in the URL, so no Referer may carry it.
+            .referer(false)
+            .redirect(policy)
+            .build()
+            .map_err(|_| ImportError::Network)?;
+        Ok(PageFetcher {
+            client,
+            check,
+            paste_origin: None,
+        })
+    }
+
+    /// Sends paste requests to `origin` instead of the paste host. For tests
+    /// only: a paste link is always the real `https` paste host, which a test
+    /// cannot serve.
+    pub fn with_paste_origin(mut self, origin: Url) -> PageFetcher {
+        self.paste_origin = Some(origin);
+        self
+    }
+
+    /// The `fuckingfast.co` links of a post or paste, in page order.
+    ///
+    /// A paste-host URL is read as a paste; any other URL as a post, which
+    /// falls back to the paste it links to when it lists nothing itself.
+    pub async fn fetch(&self, url: &Url) -> Result<Vec<String>, ImportError> {
+        let result: Result<Vec<String>, ImportError> = if url.host_str() == Some(PASTE_HOST) {
+            self.fetch_paste(url).await
+        } else {
+            self.fetch_post(url).await
+        };
+        if let Err(error) = &result {
+            tracing::warn!(
+                host = url.host_str().unwrap_or("(none)"),
+                error = error_kind(error),
+                "page import failed"
+            );
+        }
+        result
+    }
+
+    /// Reads a post: its own links, else the links of the paste it points at.
+    async fn fetch_post(&self, url: &Url) -> Result<Vec<String>, ImportError> {
+        let body: Vec<u8> = self.get_body(url, false).await?;
+        let html: String = String::from_utf8_lossy(&body).into_owned();
+        let links: Vec<String> = post_links(&html);
+        if !links.is_empty() {
+            return Ok(links);
+        }
+        match post_paste_link(&html) {
+            Some(paste_url) => self.fetch_paste(&paste_url).await,
+            None => Err(ImportError::NoLinks),
+        }
+    }
+
+    /// Reads a paste: downloads the encrypted JSON, decrypts it with the key
+    /// from the fragment, and picks the links out of the text.
+    async fn fetch_paste(&self, url: &Url) -> Result<Vec<String>, ImportError> {
+        let (Some(id), Some(key)) = (url.query(), url.fragment()) else {
+            return Err(ImportError::UnsupportedPaste("link"));
+        };
+        if id.is_empty() || key.is_empty() {
+            return Err(ImportError::UnsupportedPaste("link"));
+        }
+        let request_url: Url = self.paste_request_url(url, id);
+        let body: Vec<u8> = self.get_body(&request_url, true).await?;
+        let json: Value =
+            serde_json::from_slice(&body).map_err(|_| ImportError::UnsupportedPaste("response"))?;
+        if json["status"].as_u64() != Some(0) {
+            return Err(ImportError::PasteGone);
+        }
+
+        // Key stretching is CPU heavy, so keep it off the async threads.
+        let key: String = key.to_owned();
+        let text: String = tokio::task::spawn_blocking(move || decrypt_paste(&json, &key))
+            .await
+            .map_err(|_| ImportError::DecryptFailed)??;
+        let links: Vec<String> = paste_links(&text);
+        if links.is_empty() {
+            Err(ImportError::NoLinks)
+        } else {
+            Ok(links)
+        }
+    }
+
+    /// The URL a paste request is sent to: the id as the query and no
+    /// fragment, so the key never leaves the app.
+    fn paste_request_url(&self, paste_url: &Url, id: &str) -> Url {
+        let mut url: Url = match &self.paste_origin {
+            Some(origin) => origin.clone(),
+            None => paste_url.clone(),
+        };
+        url.set_path("/");
+        url.set_query(Some(id));
+        url.set_fragment(None);
+        url
+    }
+
+    /// GETs `url` (after the check) and returns its body, at most 4 MiB.
+    async fn get_body(&self, url: &Url, as_paste: bool) -> Result<Vec<u8>, ImportError> {
+        (self.check)(url).map_err(|untrusted: Untrusted| ImportError::Untrusted {
+            host: untrusted.host,
+        })?;
+        let mut request: reqwest::RequestBuilder = self.client.get(url.clone());
+        if as_paste {
+            request = request.header(PASTE_HEADER, PASTE_HEADER_VALUE);
+        }
+        let response: reqwest::Response = request.send().await.map_err(request_error)?;
+        if response.status().as_u16() != 200 {
+            return Err(ImportError::Http(response.status().as_u16()));
+        }
+        let announced: Option<u64> = response
+            .headers()
+            .get(CONTENT_LENGTH)
+            .and_then(|value: &HeaderValue| value.to_str().ok())
+            .and_then(|text: &str| text.trim().parse::<u64>().ok());
+        if announced.is_some_and(|length: u64| length > MAX_BODY_BYTES) {
+            return Err(ImportError::TooLarge);
+        }
+
+        let mut body: Vec<u8> = Vec::new();
+        let mut stream = response.bytes_stream();
+        while let Some(chunk) = stream.next().await {
+            let chunk = chunk.map_err(request_error)?;
+            if (body.len() + chunk.len()) as u64 > MAX_BODY_BYTES {
+                return Err(ImportError::TooLarge);
+            }
+            body.extend_from_slice(&chunk);
+        }
+        Ok(body)
+    }
+}
+
+/// Turns a reqwest error into an [`ImportError`] without keeping the URL: a
+/// redirect that the check refused becomes `Untrusted`, all else `Network`.
+fn request_error(error: reqwest::Error) -> ImportError {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(&error);
+    while let Some(inner) = cause {
+        if let Some(untrusted) = inner.downcast_ref::<Untrusted>() {
+            return ImportError::Untrusted {
+                host: untrusted.host.clone(),
+            };
+        }
+        cause = inner.source();
+    }
+    ImportError::Network
+}
+
+/// The variant's name, for logs (the messages may name a host or a field).
+fn error_kind(error: &ImportError) -> &'static str {
+    match error {
+        ImportError::Untrusted { .. } => "untrusted",
+        ImportError::Network => "network",
+        ImportError::Http(_) => "http",
+        ImportError::TooLarge => "too_large",
+        ImportError::NoLinks => "no_links",
+        ImportError::PasteGone => "paste_gone",
+        ImportError::UnsupportedPaste(_) => "unsupported_paste",
+        ImportError::DecryptFailed => "decrypt_failed",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn kind(text: &str) -> Option<PageKind> {
+        page_kind(&Url::parse(text).unwrap())
+    }
+
+    #[test]
+    fn a_post_url_is_a_post() {
+        assert_eq!(
+            kind("https://fitgirl-repacks.site/the-last-of-us/"),
+            Some(PageKind::Post)
+        );
+    }
+
+    #[test]
+    fn the_site_root_is_nothing() {
+        assert_eq!(kind("https://fitgirl-repacks.site/"), None);
+    }
+
+    #[test]
+    fn a_paste_with_id_and_key_is_a_paste() {
+        assert_eq!(
+            kind("https://paste.fitgirl-repacks.site/?4e9d5110a8fd8f09#JA22yHwq"),
+            Some(PageKind::Paste)
+        );
+    }
+
+    #[test]
+    fn a_paste_without_a_key_is_nothing() {
+        assert_eq!(
+            kind("https://paste.fitgirl-repacks.site/?4e9d5110a8fd8f09"),
+            None
+        );
+        assert_eq!(
+            kind("https://paste.fitgirl-repacks.site/?4e9d5110a8fd8f09#"),
+            None
+        );
+    }
+
+    #[test]
+    fn a_paste_with_a_non_hex_id_is_nothing() {
+        assert_eq!(
+            kind("https://paste.fitgirl-repacks.site/?4e9d5110a8fd8fzz#key"),
+            None
+        );
+        assert_eq!(kind("https://paste.fitgirl-repacks.site/?abc#key"), None);
+    }
+
+    #[test]
+    fn page_kind_serializes_in_snake_case() {
+        assert_eq!(serde_json::to_string(&PageKind::Post).unwrap(), "\"post\"");
+        assert_eq!(
+            serde_json::to_string(&PageKind::Paste).unwrap(),
+            "\"paste\""
+        );
+    }
+}

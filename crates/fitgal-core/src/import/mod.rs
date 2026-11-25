@@ -3,6 +3,7 @@
 //! The pure parts (decrypting a paste, picking links out of text) live apart
 //! from the network part, so they can be tested without a network.
 
+pub mod fetcher;
 pub mod paste;
 pub mod post;
 
