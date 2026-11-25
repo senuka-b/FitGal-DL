@@ -86,6 +86,17 @@ fn check_host(url: &Url) -> Result<(), LinkError> {
     }
 }
 
+/// True for an `https` URL whose host is one of [`crate::trust::LINK_HOSTS`].
+pub(crate) fn is_link_host_url(text: &str) -> bool {
+    match Url::parse(text) {
+        Ok(url) => {
+            url.scheme() == "https"
+                && crate::trust::LINK_HOSTS.contains(&url.host_str().unwrap_or(""))
+        }
+        Err(_) => false,
+    }
+}
+
 /// The file id is the one and only non-empty path segment, letters and digits only.
 ///
 /// Empty segments are dropped, so a trailing slash (`/abc/`) still works.
@@ -310,7 +321,7 @@ fn split_glued_links(word: &str) -> Vec<String> {
 /// A value is quoted (`"` or `'`, up to the matching quote) or bare (up to
 /// whitespace or `>`). The search ignores case. Lowercasing ASCII keeps every
 /// byte offset the same, so positions found in the copy index the original.
-fn href_values(text: &str) -> Vec<String> {
+pub(crate) fn href_values(text: &str) -> Vec<String> {
     const MARKER: &str = "href=";
     let lowered: String = text.to_ascii_lowercase();
     let mut values: Vec<String> = Vec::new();

@@ -4,6 +4,7 @@
 //! from the network part, so they can be tested without a network.
 
 pub mod paste;
+pub mod post;
 
 use thiserror::Error;
 
