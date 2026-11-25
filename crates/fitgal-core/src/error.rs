@@ -23,8 +23,8 @@ pub enum LinkError {
     #[error("only https links are supported (got {0})")]
     NotHttps(String),
 
-    /// The URL points at a host other than `fuckingfast.co` / `www.fuckingfast.co`.
-    #[error("only fuckingfast.co links are supported (got {0})")]
+    /// The URL points at a host that is not a pasteable link host (the value is the host).
+    #[error("untrusted domain: {0} (only fuckingfast.co links are accepted)")]
     WrongHost(String),
 
     /// The path is not a single alphanumeric file id (the value is the path).
@@ -247,6 +247,14 @@ impl From<ResolveError> for DownloadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrong_host_message_names_the_host_only() {
+        assert_eq!(
+            LinkError::WrongHost("fuckingfast.com".to_string()).to_string(),
+            "untrusted domain: fuckingfast.com (only fuckingfast.co links are accepted)"
+        );
+    }
 
     #[test]
     fn go_rejected_404_and_410_become_file_removed() {
