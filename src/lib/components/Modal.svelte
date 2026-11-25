@@ -8,10 +8,12 @@
     /** Accessible name of the dialog. */
     label: string;
     onClose: () => void;
+    /** `large` is a wide, tall dialog whose content manages its own scrolling. */
+    size?: "large";
     children: Snippet;
   }
 
-  let { open, label, onClose, children }: Props = $props();
+  let { open, label, onClose, size, children }: Props = $props();
 
   let dialog: HTMLDialogElement | undefined = $state();
   /** The element that had focus before the dialog opened. */
@@ -36,7 +38,12 @@
   }
 </script>
 
-<dialog bind:this={dialog} aria-label={label} oncancel={onCancel}>
+<dialog
+  bind:this={dialog}
+  class:large={size === "large"}
+  aria-label={label}
+  oncancel={onCancel}
+>
   {#if open}
     {@render children()}
   {/if}
@@ -56,6 +63,20 @@
 
   dialog::backdrop {
     background: rgb(0 0 0 / 0.6);
+  }
+
+  /* The large dialog is a column that fills the height, so one child can scroll
+     while its header and footer stay in view. */
+  dialog.large {
+    width: min(960px, calc(100vw - var(--sp-6)));
+    height: calc(100vh - var(--sp-6));
+    padding: 0;
+    overflow: hidden;
+  }
+
+  dialog.large[open] {
+    display: flex;
+    flex-direction: column;
   }
 
   dialog[open] {

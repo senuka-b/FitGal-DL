@@ -1,24 +1,23 @@
 <!-- Dialog for adding a batch: paste links, FitGirl page addresses (or HTML) or
      import a .txt file, see which links are accepted, set the game name and
-     folder, then add. Two or more games ask for a confirmation first. -->
+     folder, then add. One file in one game is added at once; anything else
+     opens the "Choose files" review first, so the user picks what is added. -->
 <script lang="ts">
   import { onDestroy } from "svelte";
   import * as api from "../api";
   import type { BatchRow, FetchedPage, GameId, Origin, ParseResult } from "../api";
   import { nextSource } from "../origin";
+  import { buildReview, plan } from "../choose";
   import {
     forget,
-    groupFolder,
     groupName,
     groupsSummary,
     isBusy,
-    fileCount,
-    originForAdd,
     pageCountLine,
     linkCount,
-    originForGroup,
     pagesToFetch,
   } from "../pages";
+  import ChooseFiles from "./ChooseFiles.svelte";
   import FileName from "./FileName.svelte";
   import Modal from "./Modal.svelte";
 
@@ -44,8 +43,10 @@
   let adding = $state(false);
   /** Where the batch came from: set by a paste or an import, kept while typing. */
   let source = $state<Origin>({ kind: "pasted" });
-  /** True while the "Add N games?" confirmation is open. */
-  let confirming = $state(false);
+  /** Links the user unchecked in the review; every other link is checked. */
+  let unchecked = $state<Set<string>>(new Set());
+  /** True while the "Choose files" review is open. */
+  let choosing = $state(false);
 
   /** What each page answered, by page URL, for the whole dialog session. */
   const known = new Map<string, FetchedPage>();
@@ -72,12 +73,14 @@
   const groups = $derived(result?.groups ?? []);
   const several = $derived(groups.length > 1);
   const busy = $derived(result !== null && isBusy(result.rows));
+  const review = $derived(buildReview(groups, result?.rows ?? [], folder));
 
   onDestroy(() => clearTimeout(timer));
 
   /** Parses the current text with the backend and fills in the suggestions. */
   async function parse(): Promise<void> {
     clearTimeout(timer);
+    timer = undefined;
     const current = ++parseCount;
     if (text.trim() === "") {
       result = null;
@@ -200,64 +203,52 @@
     folder = "";
     error = "";
     addError = "";
-    confirming = false;
+    unchecked = new Set();
+    choosing = false;
     nameEdited = false;
     folderEdited = false;
     parseNext = false;
     source = nextSource(source, { kind: "reset" });
   }
 
-  /** The Add button: one game is added at once, several ask first. */
-  function submit(): void {
-    if (adding || busy || accepted.length === 0) return;
-    if (several) confirming = true;
-    else void add();
-  }
-
-  async function add(): Promise<void> {
-    if (adding || busy || accepted.length === 0) return;
-    adding = true;
-    addError = "";
-    try {
-      const id = await api.addGame(
-        name,
-        folder,
-        accepted.map((row) => row.raw),
-        originForAdd(groups, source),
-      );
-      reset();
-      onAdded(id);
-      onClose();
-    } catch (failure) {
-      error = api.errorMessage(failure);
-    } finally {
-      adding = false;
+  /**
+   * The primary button: one file in one game is added at once, anything else is
+   * reviewed first. Text typed just before the click is parsed first, so the
+   * decision uses what the user sees.
+   */
+  async function submit(): Promise<void> {
+    if (adding) return;
+    if (timer !== undefined) {
+      await parse();
+      // A failed parse keeps the old rows; do not act on text the user has since edited.
+      if (error) return;
     }
+    if (adding || busy || accepted.length === 0) return;
+    if (several || accepted.length > 1) choosing = true;
+    else await addChosen(new Set());
   }
 
-  /** Adds each group as its own game, in order; a failure stops and parses again. */
-  async function addAll(): Promise<void> {
+  /**
+   * Adds the checked files, one `add_game` call per game with a checked file, in
+   * order. A failure stops the loop, closes the review and parses again.
+   */
+  async function addChosen(selection: ReadonlySet<string>): Promise<void> {
     if (adding || busy) return;
+    const calls = plan(review, selection, several, name, folder, source);
+    if (calls.length === 0) return;
     adding = true;
     addError = "";
-    const planned = groups;
     let first: GameId | null = null;
     try {
-      for (const group of planned) {
-        const gameName = groupName(group);
-        const id = await api.addGame(
-          gameName,
-          groupFolder(folder, gameName),
-          group.links,
-          originForGroup(group, source),
-        );
+      for (const call of calls) {
+        const id = await api.addGame(call.name, call.folder, call.links, call.origin);
         first ??= id;
       }
       reset();
       if (first !== null) onAdded(first);
       onClose();
     } catch (failure) {
-      confirming = false;
+      choosing = false;
       addError = api.errorMessage(failure);
       void parse();
     } finally {
@@ -267,7 +258,7 @@
 </script>
 
 <Modal {open} label="Add links" {onClose}>
-  <form onsubmit={(event) => { event.preventDefault(); submit(); }}>
+  <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
     <h2>Add links</h2>
 
     <!-- svelte-ignore a11y_autofocus -->
@@ -349,37 +340,24 @@
     <div class="buttons">
       <button type="button" class="secondary" onclick={onClose}>Cancel</button>
       <button type="submit" class="primary" disabled={accepted.length === 0 || adding || busy}>
-        {several ? `Add ${groups.length} games` : "Add"}
+        {accepted.length === 1 && !several ? "Add" : "Choose files"}
       </button>
     </div>
   </form>
 </Modal>
 
-<Modal open={confirming} label="Add {groups.length} games?" onClose={() => (confirming = false)}>
-  <div class="confirm">
-    <h2>Add {groups.length} games?</h2>
-    <ul class="games">
-      {#each groups as group (group.links[0])}
-        {@const gameName = groupName(group)}
-        <li>
-          <span class="game-name">{gameName}</span>
-          <span class="game-meta">
-            {fileCount(group.links.length)} · {groupFolder(folder, gameName)}
-          </span>
-        </li>
-      {/each}
-    </ul>
-    <div class="buttons">
-      <!-- svelte-ignore a11y_autofocus -->
-      <button type="button" class="secondary" autofocus onclick={() => (confirming = false)}>
-        Cancel
-      </button>
-      <button type="button" class="primary" disabled={adding} onclick={() => void addAll()}>
-        Make {groups.length} games
-      </button>
-    </div>
-  </div>
-</Modal>
+<ChooseFiles
+  open={choosing}
+  games={review}
+  {several}
+  {unchecked}
+  busy={adding || busy}
+  singleName={name}
+  singleFolder={folder}
+  onChange={(next) => (unchecked = next)}
+  onBack={() => (choosing = false)}
+  onAdd={() => void addChosen(unchecked)}
+/>
 
 <style>
   form {
@@ -489,42 +467,6 @@
 
   .summary {
     margin: 0;
-    color: var(--text-muted);
-    font-size: var(--fs-small);
-    overflow-wrap: anywhere;
-  }
-
-  .confirm {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-4);
-  }
-
-  .games {
-    margin: 0;
-    padding: 0;
-    list-style: none;
-    max-height: 240px;
-    overflow-y: auto;
-    border: 1px solid var(--rule);
-  }
-
-  .games li {
-    display: flex;
-    flex-direction: column;
-    gap: 2px;
-    padding: var(--sp-2) var(--sp-3);
-  }
-
-  .games li + li {
-    border-top: 1px solid var(--rule);
-  }
-
-  .game-name {
-    overflow-wrap: anywhere;
-  }
-
-  .game-meta {
     color: var(--text-muted);
     font-size: var(--fs-small);
     overflow-wrap: anywhere;
