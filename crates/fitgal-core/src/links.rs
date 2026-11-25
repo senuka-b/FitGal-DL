@@ -195,17 +195,20 @@ pub enum RejectReason {
 pub fn parse_batch(text: &str, known_ids: &HashSet<String>) -> ParsedBatch {
     let mut rows: Vec<BatchRow> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
-    let mut suggested_name: Option<String> = None;
 
     for raw in candidates(text) {
-        let row: Option<BatchRow> = row_for(raw, known_ids, &mut seen);
-        if let Some(BatchRow::Accepted { filename, .. }) = &row
-            && suggested_name.is_none()
-        {
-            suggested_name = suggest_name(filename);
-        }
-        rows.extend(row);
+        rows.extend(row_for(raw, known_ids, &mut seen));
     }
+
+    let accepted: Vec<&str> = rows
+        .iter()
+        .filter_map(|row| match row {
+            BatchRow::Accepted { filename, .. } => Some(filename.as_str()),
+            BatchRow::Rejected { .. } => None,
+        })
+        .collect();
+    let suggested_name: Option<String> = batch_release(accepted.iter().copied())
+        .or_else(|| accepted.iter().find_map(|name| suggest_name(name)));
 
     ParsedBatch {
         rows,
@@ -340,14 +343,34 @@ fn href_value_at(text: &str, start: usize) -> (&str, usize) {
     }
 }
 
+/// The tag the site puts between a game name and `.partNN.rar`.
+const SITE_TAG: &str = "_--_fitgirl-repacks.site_--_";
+
+/// The same tag when it opens the file name, so it has no leading `_`.
+const SITE_TAG_AT_START: &str = "fitgirl-repacks.site_--_";
+
+/// The game name from a file that carries the site tag, or `None` for any other file.
+///
+/// Untagged files (`setup-FIXED.exe`, `fg-optional-*.bin`) do not name the
+/// release. Tagged ones give the same text as [`suggest_name`].
+pub fn release_name(filename: &str) -> Option<String> {
+    if filename.contains(SITE_TAG) || filename.starts_with(SITE_TAG_AT_START) {
+        suggest_name(filename)
+    } else {
+        None
+    }
+}
+
+/// The first release name among `filenames`, in the order given.
+pub fn batch_release<'a>(filenames: impl IntoIterator<Item = &'a str>) -> Option<String> {
+    filenames.into_iter().find_map(release_name)
+}
+
 /// The part of a file name before the site tag and `.partNN.rar`, as a game name.
 ///
 /// `Elden_Ring_--_fitgirl-repacks.site_--_.part01.rar` gives `Elden Ring`.
 /// Returns `None` when nothing is left.
 pub fn suggest_name(filename: &str) -> Option<String> {
-    const SITE_TAG: &str = "_--_fitgirl-repacks.site_--_";
-    const SITE_TAG_AT_START: &str = "fitgirl-repacks.site_--_";
-
     let without_rar: &str = strip_suffix_ignoring_case(filename, ".rar");
     let without_part: &str = strip_part_number(without_rar);
     let without_tag: String = without_part.replace(SITE_TAG, "");
@@ -725,5 +748,83 @@ mod tests {
             })
             .collect();
         assert_eq!(names, ["a.exe", "b.dll", "c.rar"]);
+    }
+
+    #[test]
+    fn release_name_reads_tagged_part_archives() {
+        assert_eq!(
+            release_name("The_Last_of_Us_-_Part_I_--_fitgirl-repacks.site_--_.part01.rar"),
+            Some("The Last of Us - Part I".to_string())
+        );
+        for file in [
+            "RE4_Gold_--_fitgirl-repacks.site_--_.part1.rar",
+            "RE4_Gold_--_fitgirl-repacks.site_--_.part001.rar",
+            "RE4_Gold_--_fitgirl-repacks.site_--_.rar",
+        ] {
+            assert_eq!(release_name(file), Some("RE4 Gold".to_string()));
+        }
+    }
+
+    #[test]
+    fn release_name_accepts_the_tag_at_the_start() {
+        assert_eq!(
+            release_name("fitgirl-repacks.site_--_Foo.rar"),
+            Some("Foo".to_string())
+        );
+    }
+
+    #[test]
+    fn release_name_is_none_for_untagged_files() {
+        for file in [
+            "setup-FIXED.exe",
+            "steam_api64.dll",
+            "fg-optional-bonus-content.bin",
+            "fg-optional-videos.part1.rar",
+            "Elden Ring.rar",
+        ] {
+            assert_eq!(release_name(file), None, "{file}");
+        }
+    }
+
+    #[test]
+    fn batch_release_takes_the_first_tagged_file() {
+        let files = [
+            "setup-FIXED.exe",
+            "Phantom_Blade_Zero_CHANGED_SETUP_FILES_ONLY_--_fitgirl-repacks.site_--_.rar",
+            "Phantom_Blade_Zero_--_fitgirl-repacks.site_--_.part01.rar",
+        ];
+        assert_eq!(
+            batch_release(files),
+            Some("Phantom Blade Zero CHANGED SETUP FILES ONLY".to_string())
+        );
+        assert_eq!(batch_release([]), None);
+    }
+
+    #[test]
+    fn batch_suggests_the_first_tagged_name_not_the_first_file() {
+        let text = "https://fuckingfast.co/aaa#setup-FIXED.exe\nhttps://fuckingfast.co/bbb#The_Last_of_Us_-_Part_I_--_fitgirl-repacks.site_--_.part01.rar";
+        let batch = parse_batch(text, &no_known_ids());
+        assert_eq!(
+            batch.suggested_name,
+            Some("The Last of Us - Part I".to_string())
+        );
+    }
+
+    #[test]
+    fn batch_without_tags_still_suggests_from_the_first_file() {
+        let text = "https://fuckingfast.co/aaa#fg-optional-bonus-content.bin";
+        let batch = parse_batch(text, &no_known_ids());
+        assert_eq!(
+            batch.suggested_name,
+            Some("fg-optional-bonus-content.bin".to_string())
+        );
+    }
+
+    #[test]
+    fn batch_without_tags_falls_back_to_the_first_file_that_gives_a_name() {
+        let text = "https://fuckingfast.co/aaa#_.rar\nhttps://fuckingfast.co/bbb#Game.rar";
+        let batch = parse_batch(text, &no_known_ids());
+        assert_eq!(batch.rows.len(), 2);
+        assert_eq!(batch.suggested_name, Some("Game".to_string()));
     }
 }

@@ -77,6 +77,7 @@ Game 1──* File
 - `name` — suggested from the filenames, editable at add time.
 - `folder` — absolute path, default `<download root>/<name>`.
 - `files` — ordered.
+- `origin` — optional: where the links came from, either `pasted` (typed or pasted by hand) or `text_file` (with the file's name). It is empty for games saved before B1. Reserved for B2: the page URL, which must pass the trusted-domain check (FR-2a) before it is stored. The FitGirl release name is derived from the tagged filenames and never stored.
 - `created_at`.
 - Reserved for later phases: `install_dir`, `executable`. They are not stored yet, but nothing may assume they don't exist.
 - Its status, progress, speed and time left are **derived** from its files, never stored.
@@ -332,7 +333,7 @@ Phase 1 must keep `Game` as the central entity, so later phases add fields and m
 
 Each item gets its own spec before any code. Phase placement is decided at spec time.
 
-- **B1 — Where links came from.** Every game, and every file in it, shows a clear origin: the page or paste the links were taken from (for example the FitGirl page URL, a paste URL, a `.txt` file name, or "pasted by hand"). The origin is stored with the game, so the user can always tell which download belongs to what.
+- **B1 — Where links came from.** Every game, and every file in it, shows a clear origin: the page or paste the links were taken from (for example the FitGirl page URL, a paste URL, a `.txt` file name, or "pasted by hand"). The origin is stored with the game, so the user can always tell which download belongs to what. Specified in `docs/specs/2026-11-25-link-origin.md`.
 - **B2 — Import from a FitGirl page.** The user pastes a repack page link and the app collects its `fuckingfast.co` links.
   - **Only `https://fitgirl-repacks.site/…` is accepted** (with its `paste.fitgirl-repacks.site` link pages). Every other domain is rejected; look-alikes (`fitgirlrepacks.co`, `fitgirl-repacks.cc`, `fitgirl-repacks.website`, …) are fake sites **(owner)**.
   - Flow: open the page (for example `https://fitgirl-repacks.site/the-last-of-us-part-1/`) → under "Download Mirrors (Direct Links)", follow "Filehoster: FuckingFast" → a paste page opens (for example `https://paste.fitgirl-repacks.site/?<id>#<key>`) listing every `fuckingfast.co` link under "Download links" → those links feed the normal batch parser (FR-1–FR-4), with the page as the origin (B1).

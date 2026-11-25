@@ -128,7 +128,7 @@ mod tests {
     use fitgal_core::error::ResolveError;
     use fitgal_core::links::{ParsedLink, parse_link};
     use fitgal_core::queue::worker::spawn_resolver_worker;
-    use fitgal_core::queue::{FileStatus, QueueConfig, QueueHandle, spawn_queue};
+    use fitgal_core::queue::{FileStatus, Origin, QueueConfig, QueueHandle, spawn_queue};
     use fitgal_core::resolve::{
         BrowserLauncher, ChromeOptions, LazyResolver, LinkResolver, Resolved,
     };
@@ -195,7 +195,12 @@ mod tests {
         .unwrap();
         let link = parse_link("https://fuckingfast.co/abc#a.rar").unwrap();
         let game = queue
-            .add_game("Game".into(), dir.path().join("game"), vec![link])
+            .add_game(
+                "Game".into(),
+                dir.path().join("game"),
+                vec![link],
+                Origin::Pasted,
+            )
             .await
             .unwrap();
         queue

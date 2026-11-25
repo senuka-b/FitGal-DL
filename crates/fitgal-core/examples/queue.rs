@@ -28,8 +28,8 @@ use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
 use fitgal_core::links::{ParsedLink, parse_link};
 use fitgal_core::queue::worker::spawn_resolver_worker;
 use fitgal_core::queue::{
-    FileId, FileStatus, FileView, QueueConfig, QueueEvent, QueueHandle, QueueSnapshot, Target,
-    spawn_queue,
+    FileId, FileStatus, FileView, Origin, QueueConfig, QueueEvent, QueueHandle, QueueSnapshot,
+    Target, spawn_queue,
 };
 use fitgal_core::resolve::{ChromeOptions, ChromeResolver};
 use fitgal_core::store::{Settings, app_data_dir, load_settings};
@@ -55,6 +55,7 @@ const USAGE: &str = "usage: queue [--add <links.txt> [--name <name>] [--dir <fol
 
 /// A game read from the links file, ready to be added.
 struct NewGame {
+    origin: Origin,
     name: String,
     folder: PathBuf,
     links: Vec<ParsedLink>,
@@ -116,7 +117,10 @@ async fn main() {
     };
 
     if let Some(game) = new_game {
-        match queue.add_game(game.name, game.folder, game.links).await {
+        match queue
+            .add_game(game.name, game.folder, game.links, game.origin)
+            .await
+        {
             Ok(id) => println!("added game {id:?}"),
             Err(error) => eprintln!("could not add the game: {error}"),
         }
@@ -266,7 +270,14 @@ fn read_new_game(path: &PathBuf, args: &Args) -> NewGame {
         Some(dir) => std::env::current_dir().expect("current folder").join(dir),
         None => std::env::current_dir().expect("current folder").join(&name),
     };
+    let origin: Origin = match path.file_name() {
+        Some(file_name) => Origin::TextFile {
+            name: file_name.to_string_lossy().into_owned(),
+        },
+        None => Origin::Pasted,
+    };
     NewGame {
+        origin,
         name,
         folder,
         links,

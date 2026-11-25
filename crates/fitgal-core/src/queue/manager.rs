@@ -37,11 +37,12 @@ use super::api::{
 use super::schedule::{pick_next, pick_to_stop};
 use super::state::{FileEvent, apply, game_status};
 use super::worker::{ResolverClient, ResolverHandle, WorkerEvent};
-use super::{FailReason, File, FileId, FileStatus, Game, GameId};
+use super::{FailReason, File, FileId, FileStatus, Game, GameId, Origin};
 use crate::download::{
     Destination, DownloadOutcome, HttpFetcher, Progress, RetryPolicy, download_file,
 };
 use crate::error::{DownloadError, StoreError};
+use crate::links::batch_release;
 use crate::store::{
     MAX_CONCURRENT, MIN_CONCURRENT, STATE_FILE, encode_state, is_unreadable_link, load_state,
     write_atomic,
@@ -267,9 +268,10 @@ where
                 name,
                 folder,
                 links,
+                origin,
                 reply,
             } => {
-                let result: Result<GameId, AddError> = self.add_game(name, folder, links);
+                let result: Result<GameId, AddError> = self.add_game(name, folder, links, origin);
                 // The caller may have stopped waiting; nothing to do then.
                 let _ = reply.send(result);
             }
@@ -294,6 +296,7 @@ where
         name: String,
         folder: PathBuf,
         links: Vec<crate::links::ParsedLink>,
+        origin: Origin,
     ) -> Result<GameId, AddError> {
         if links.is_empty() {
             return Err(AddError::NoLinks);
@@ -340,6 +343,7 @@ where
             name,
             folder,
             created_at: unix_seconds(),
+            origin: Some(origin),
             files,
         };
         let id: GameId = game.id;
@@ -1065,6 +1069,8 @@ fn game_view(game: &Game) -> GameView {
         status: game_status(&game.files),
         bytes_done,
         bytes_total: totals.map(|totals| totals.iter().sum()),
+        origin: game.origin.clone(),
+        release: batch_release(game.files.iter().map(|file| file.link.filename())),
         files: game
             .files
             .iter()
@@ -1159,6 +1165,7 @@ mod tests {
             name: "Some Game".to_string(),
             folder: PathBuf::from("/nonexistent/fitgal-test"),
             created_at: 0,
+            origin: None,
             files: vec![file],
         };
         let (event_sender, _worker_events) = mpsc::unbounded_channel();
@@ -1312,6 +1319,7 @@ mod tests {
             name: "Other".to_string(),
             folder: PathBuf::from("/nonexistent/other"),
             links: vec![link],
+            origin: Origin::Pasted,
             reply,
         };
         f.manager.handle_command(add).await;

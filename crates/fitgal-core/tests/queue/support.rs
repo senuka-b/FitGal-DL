@@ -12,8 +12,8 @@ use fitgal_core::download::{FetchRequest, FetchResponse, HttpFetcher, RetryPolic
 use fitgal_core::links::{ParsedLink, parse_link};
 use fitgal_core::queue::worker::spawn_resolver_worker;
 use fitgal_core::queue::{
-    FileId, FileStatus, FileView, GameId, QueueConfig, QueueEvent, QueueHandle, QueueSnapshot,
-    spawn_queue,
+    FileId, FileStatus, FileView, GameId, Origin, QueueConfig, QueueEvent, QueueHandle,
+    QueueSnapshot, spawn_queue,
 };
 use fitgal_core::resolve::{LinkResolver, Resolved};
 use fitgal_core::store::DEFAULT_CONCURRENT;
@@ -345,7 +345,12 @@ pub fn link(name: &str) -> ParsedLink {
 pub async fn add_game(queue: &QueueHandle, folder: &Path, names: &[&str]) -> GameId {
     let links: Vec<ParsedLink> = names.iter().map(|name| link(name)).collect();
     queue
-        .add_game("Some Game".to_string(), folder.to_path_buf(), links)
+        .add_game(
+            "Some Game".to_string(),
+            folder.to_path_buf(),
+            links,
+            Origin::Pasted,
+        )
         .await
         .unwrap()
 }
