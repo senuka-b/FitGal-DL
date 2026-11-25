@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { originLine, sourceAfterImport, sourceAfterPaste } from "./origin";
+import type { Origin } from "./api";
+import { nextSource, originLine } from "./origin";
 
 describe("originLine", () => {
   it("shows a pasted batch with its release", () => {
@@ -19,12 +20,28 @@ describe("originLine", () => {
   });
 });
 
-describe("batch source rules", () => {
-  it("records a text file import with the file name", () => {
-    expect(sourceAfterImport("tlou.txt")).toEqual({ kind: "text_file", name: "tlou.txt" });
+describe("nextSource", () => {
+  const imported: Origin = { kind: "text_file", name: "tlou.txt" };
+  const pasted: Origin = { kind: "pasted" };
+
+  it("records an import with the file name", () => {
+    expect(nextSource(pasted, { kind: "import", name: "tlou.txt" })).toEqual(imported);
   });
 
-  it("records a paste as pasted", () => {
-    expect(sourceAfterPaste()).toEqual({ kind: "pasted" });
+  it("goes back to pasted when links are pasted after an import", () => {
+    expect(nextSource(imported, { kind: "paste" })).toEqual(pasted);
+  });
+
+  it("keeps the import while the user types", () => {
+    expect(nextSource(imported, { kind: "type" })).toEqual(imported);
+  });
+
+  it("records an import after a paste", () => {
+    expect(nextSource(pasted, { kind: "import", name: "tlou.txt" })).toEqual(imported);
+  });
+
+  it("goes back to pasted on reset from any source", () => {
+    expect(nextSource(imported, { kind: "reset" })).toEqual(pasted);
+    expect(nextSource(pasted, { kind: "reset" })).toEqual(pasted);
   });
 });
