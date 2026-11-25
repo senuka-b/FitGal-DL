@@ -329,6 +329,17 @@ mod tests {
     }
 
     #[test]
+    fn clean_origin_accepts_a_page_url_of_exactly_2048_chars() {
+        let prefix = "https://fitgirl-repacks.site/";
+        let url =
+            url::Url::parse(&format!("{prefix}{}", "a".repeat(2_048 - prefix.len()))).unwrap();
+        assert_eq!(url.as_str().chars().count(), 2_048);
+        let origin = Origin::Page { url };
+
+        assert_eq!(clean_origin(origin.clone()).unwrap(), origin);
+    }
+
+    #[test]
     fn a_long_text_file_name_is_cut_to_255_chars() {
         let origin = Origin::TextFile {
             name: "é".repeat(300),
