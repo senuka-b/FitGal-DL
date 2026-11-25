@@ -4,6 +4,7 @@ import {
   forget,
   groupFolder,
   groupName,
+  groupsSummary,
   isBusy,
   fileCount,
   linkCount,
@@ -76,6 +77,13 @@ describe("isBusy", () => {
     // The map still holds an answer for PASTE, but the text no longer has that page.
     const rows = [pageRow(POST, "done")];
     expect(isBusy(rows)).toBe(false);
+  });
+});
+
+describe("groupsSummary", () => {
+  it("summary_lists_the_group_names", () => {
+    const groups = [group("Game A", "Game A", null), group(null, "Game B", null)];
+    expect(groupsSummary(groups)).toBe("These links are 2 games: Game A, Game B");
   });
 });
 

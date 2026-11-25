@@ -60,12 +60,13 @@
     </header>
 
     <div class="toolbar">
-      <button type="button" class="secondary" onclick={() => onChange(selectAll())}>
+      <button type="button" class="secondary" disabled={busy} onclick={() => onChange(selectAll())}>
         Select all
       </button>
       <button
         type="button"
         class="secondary"
+        disabled={busy}
         onclick={() => onChange(selectNone(files.map((file) => file.link)))}
       >
         Select none
@@ -74,6 +75,7 @@
         <button
           type="button"
           class="secondary"
+          disabled={busy}
           onclick={() => onChange(skipOptional(files, unchecked))}
         >
           Skip optional files
@@ -85,8 +87,8 @@
       <p class="single">{singleLine}</p>
     {/if}
 
-    <div class="list">
-      {#each games as game (game.group.links[0])}
+    <div class="list" class:multi={several}>
+      {#each games as game, gi (game.group.links[0])}
         {#if several}
           <div class="game">
             <h3>{game.name}</h3>
@@ -97,17 +99,20 @@
           </div>
         {/if}
         <ul>
-          {#each game.files as file (file.link)}
+          {#each game.files as file, fi (file.link)}
+            {@const linkId = `choose-link-${gi}-${fi}`}
             <li>
               <label class:off={unchecked.has(file.link)}>
                 <input
                   type="checkbox"
+                  disabled={busy}
+                  aria-describedby={linkId}
                   checked={!unchecked.has(file.link)}
                   onchange={() => onChange(toggle(unchecked, file.link))}
                 />
                 <span class="name"><FileName name={file.filename} /></span>
                 {#if file.optional}<span class="optional">optional</span>{/if}
-                <span class="link" title={file.link}>{file.link}</span>
+                <span class="link" id={linkId} aria-hidden="true" title={file.link}>{file.link}</span>
               </label>
             </li>
           {/each}
@@ -181,6 +186,11 @@
     overflow-y: auto;
     border: 1px solid var(--rule-strong);
     background: var(--bg);
+  }
+
+  /* A focused row scrolls clear of the sticky game heading (about 58px tall). */
+  .list.multi {
+    scroll-padding-top: 64px;
   }
 
   .game {

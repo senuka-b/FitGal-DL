@@ -8,7 +8,15 @@
   import type { BatchRow, FetchedPage, GameId, Origin, ParseResult } from "../api";
   import { nextSource } from "../origin";
   import { buildReview, plan } from "../choose";
-  import { forget, groupName, isBusy, pageCountLine, linkCount, pagesToFetch } from "../pages";
+  import {
+    forget,
+    groupName,
+    groupsSummary,
+    isBusy,
+    pageCountLine,
+    linkCount,
+    pagesToFetch,
+  } from "../pages";
   import ChooseFiles from "./ChooseFiles.svelte";
   import FileName from "./FileName.svelte";
   import Modal from "./Modal.svelte";
@@ -72,6 +80,7 @@
   /** Parses the current text with the backend and fills in the suggestions. */
   async function parse(): Promise<void> {
     clearTimeout(timer);
+    timer = undefined;
     const current = ++parseCount;
     if (text.trim() === "") {
       result = null;
@@ -202,20 +211,26 @@
     source = nextSource(source, { kind: "reset" });
   }
 
-  /** The primary button: one file in one game is added at once, anything else is reviewed first. */
-  function submit(): void {
+  /**
+   * The primary button: one file in one game is added at once, anything else is
+   * reviewed first. Text typed just before the click is parsed first, so the
+   * decision uses what the user sees.
+   */
+  async function submit(): Promise<void> {
+    if (adding) return;
+    if (timer !== undefined) await parse();
     if (adding || busy || accepted.length === 0) return;
     if (several || accepted.length > 1) choosing = true;
-    else void addChosen();
+    else await addChosen(new Set());
   }
 
   /**
    * Adds the checked files, one `add_game` call per game with a checked file, in
    * order. A failure stops the loop, closes the review and parses again.
    */
-  async function addChosen(): Promise<void> {
+  async function addChosen(selection: ReadonlySet<string>): Promise<void> {
     if (adding || busy) return;
-    const calls = plan(review, unchecked, several, name, folder, source);
+    const calls = plan(review, selection, several, name, folder, source);
     if (calls.length === 0) return;
     adding = true;
     addError = "";
@@ -239,7 +254,7 @@
 </script>
 
 <Modal {open} label="Add links" {onClose}>
-  <form onsubmit={(event) => { event.preventDefault(); submit(); }}>
+  <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
     <h2>Add links</h2>
 
     <!-- svelte-ignore a11y_autofocus -->
@@ -298,9 +313,7 @@
       </ul>
 
       {#if several}
-        <p class="summary">
-          These links are {groups.length} games: {groups.map(groupName).join(", ")}
-        </p>
+        <p class="summary">{groupsSummary(groups)}</p>
       {:else}
         <label class="field">
           <span>Name</span>
@@ -334,12 +347,12 @@
   games={review}
   {several}
   {unchecked}
-  busy={adding}
+  busy={adding || busy}
   singleName={name}
   singleFolder={folder}
   onChange={(next) => (unchecked = next)}
   onBack={() => (choosing = false)}
-  onAdd={() => void addChosen()}
+  onAdd={() => void addChosen(unchecked)}
 />
 
 <style>
