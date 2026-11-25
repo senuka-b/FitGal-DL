@@ -106,8 +106,8 @@ export class Queue {
   }
 
   #handle(event: QueueEvent): void {
-    if ("GameAdded" in event) {
-      const view = event.GameAdded;
+    if ("GameAdded" in event || "GameChanged" in event) {
+      const view = "GameAdded" in event ? event.GameAdded : event.GameChanged;
       const index = this.games.findIndex((game) => game.id === view.id);
       if (index >= 0) this.games[index] = view;
       else this.games.push(view);

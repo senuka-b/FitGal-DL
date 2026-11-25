@@ -471,15 +471,25 @@ where
         if delete_files && let Some(destination) = self.destination_of(id) {
             self.delete_in_background(destination);
         }
-        let mut removed: bool = false;
+        let mut changed: Option<GameId> = None;
         for game in &mut self.games {
             let before: usize = game.files.len();
             game.files.retain(|file| file.id != id);
-            removed |= game.files.len() != before;
+            if game.files.len() != before {
+                changed = Some(game.id);
+            }
         }
-        if removed {
-            self.dirty = true;
-            self.emit(QueueEvent::FileRemoved(id));
+        let Some(game_id) = changed else {
+            return;
+        };
+        self.dirty = true;
+        self.emit(QueueEvent::FileRemoved(id));
+        // The release label comes from the files, so it may have changed. A game
+        // that is about to be removed needs no update.
+        if !self.pending_game_removal.contains(&game_id)
+            && let Some(game) = self.games.iter().find(|game| game.id == game_id)
+        {
+            self.emit(QueueEvent::GameChanged(game_view(game)));
         }
     }
 
