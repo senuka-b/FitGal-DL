@@ -150,6 +150,11 @@ struct StoredFile {
 ///
 /// The active variants exist only so that an older file that contains them
 /// still loads; saving never produces them (see [`StoredStatus::for_saving`]).
+///
+/// `WaitingForSchedule` and the per-game `scheduled` flag are new: if the user
+/// saves a scheduled game and then goes back to an older build, that build
+/// cannot read the status, so it sets the state file aside (see
+/// [`load_state`]) and starts empty. The files on disk are untouched.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum StoredStatus {

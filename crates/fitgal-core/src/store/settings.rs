@@ -234,6 +234,25 @@ mod tests {
     }
 
     #[test]
+    fn a_malformed_schedule_gives_the_defaults_for_everything_without_panicking() {
+        // Current policy: like any wrongly typed field, a schedule that does
+        // not fit (a short `days` list, a negative minute) makes the whole
+        // file fall back to the defaults, which the next save overwrites.
+        let dir = TempDir::new().unwrap();
+        for schedule in [
+            r#"{"enabled":true,"days":[true]}"#,
+            r#"{"enabled":true,"start_minute":-5}"#,
+        ] {
+            write_file(
+                &dir,
+                &format!(r#"{{"schema_version":1,"max_concurrent":5,"schedule":{schedule}}}"#),
+            );
+
+            assert_eq!(load_settings(dir.path()).unwrap(), Settings::default());
+        }
+    }
+
+    #[test]
     fn a_wrongly_typed_field_gives_the_defaults() {
         let dir = TempDir::new().unwrap();
         write_file(&dir, r#"{"schema_version":1,"notifications":"yes"}"#);

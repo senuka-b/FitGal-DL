@@ -18,9 +18,10 @@ use tokio::time::timeout;
 
 use crate::support::{
     Behavior, FakeClock, FakeFetcher, active_count, add_game, add_scheduled_game, daily_window,
-    file_named, game_dir, id_of, link, ms, pump, settle, start_queue, start_queue_counting,
-    start_queue_full, start_queue_windowed, start_queue_with_limit, status_of, wait_for_count,
-    wait_for_event, wait_for_part, wait_until, wait_until_gone,
+    file_named, game_dir, id_of, link, ms, pump, quick_retry, settle, start_queue,
+    start_queue_configured, start_queue_counting, start_queue_full, start_queue_windowed,
+    start_queue_with_limit, status_of, wait_for_count, wait_for_event, wait_for_part, wait_until,
+    wait_until_gone,
 };
 
 /// `<temp>/state`: where a test's queue keeps `state.json`.
@@ -1426,8 +1427,22 @@ async fn shutdown_saves_a_running_scheduled_file_as_waiting_for_the_schedule() {
     assert_eq!(saved["games"][0]["files"][0]["bytes_done"], 40);
 }
 
+/// The saved `status` of every file, in game and paste order.
+fn saved_statuses(dir: &TempDir) -> Vec<String> {
+    let saved: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(state_dir(dir).join(STATE_FILE)).unwrap())
+            .unwrap();
+    saved["games"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .flat_map(|game| game["files"].as_array().unwrap().iter())
+        .map(|file| file["status"].as_str().unwrap().to_string())
+        .collect()
+}
+
 #[tokio::test]
-async fn a_user_paused_file_of_a_scheduled_game_is_still_paused_after_shutdown() {
+async fn a_file_the_user_paused_in_a_scheduled_game_is_saved_paused_after_shutdown() {
     let dir = TempDir::new().unwrap();
     let clock = at_noon();
     let rig = start_queue_windowed(
@@ -1438,11 +1453,131 @@ async fn a_user_paused_file_of_a_scheduled_game_is_still_paused_after_shutdown()
     )
     .await;
     add_scheduled_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+    rig.queue.start(Target::All).await.unwrap();
+    wait_until(&rig.queue, "waiting for the schedule", |snapshot| {
+        status_of(snapshot, "a.rar") == FileStatus::WaitingForSchedule
+    })
+    .await;
+    rig.queue.pause(Target::All).await.unwrap();
 
     rig.queue.shutdown().await.unwrap();
 
-    let saved: serde_json::Value =
-        serde_json::from_str(&std::fs::read_to_string(state_dir(&dir).join(STATE_FILE)).unwrap())
-            .unwrap();
-    assert_eq!(saved["games"][0]["files"][0]["status"], "paused");
+    assert_eq!(saved_statuses(&dir), ["paused"]);
+}
+
+/// One slot, a stalled first file and a second file that stays `Queued`.
+async fn rig_with_a_running_and_a_queued_file(
+    dir: &TempDir,
+    scheduled: bool,
+    clock: &FakeClock,
+) -> crate::support::Rig {
+    let folder = game_dir(dir.path(), "g");
+    let fetcher = FakeFetcher::new().script("x.rar", vec![stall(100)]);
+    let rig = start_queue_configured(
+        &state_dir(dir),
+        fetcher,
+        quick_retry(),
+        None,
+        1,
+        daily_window(0, 5),
+        Arc::new(clock.clone()),
+    )
+    .await;
+    if scheduled {
+        add_scheduled_game(&rig.queue, &folder, &["x.rar", "y.rar"]).await;
+    } else {
+        add_game(&rig.queue, &folder, &["x.rar", "y.rar"]).await;
+    }
+    rig.queue.start(Target::All).await.unwrap();
+    wait_for_part(&folder.join("x.rar.part"), 40).await;
+    wait_until(&rig.queue, "second file queued", |snapshot| {
+        status_of(snapshot, "y.rar") == FileStatus::Queued
+    })
+    .await;
+    rig
+}
+
+#[tokio::test]
+async fn shutdown_saves_running_and_queued_files_of_a_scheduled_game_as_waiting() {
+    let dir = TempDir::new().unwrap();
+    let clock = at_one_am();
+    let rig = rig_with_a_running_and_a_queued_file(&dir, true, &clock).await;
+
+    rig.queue.shutdown().await.unwrap();
+
+    assert_eq!(
+        saved_statuses(&dir),
+        ["waiting_for_schedule", "waiting_for_schedule"]
+    );
+}
+
+#[tokio::test]
+async fn shutdown_saves_a_waiting_file_of_a_scheduled_game_as_waiting() {
+    let dir = TempDir::new().unwrap();
+    let clock = at_noon();
+    let rig = start_queue_windowed(
+        &state_dir(&dir),
+        FakeFetcher::new(),
+        daily_window(0, 5),
+        &clock,
+    )
+    .await;
+    add_scheduled_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+    rig.queue.start(Target::All).await.unwrap();
+    wait_until(&rig.queue, "waiting for the schedule", |snapshot| {
+        status_of(snapshot, "a.rar") == FileStatus::WaitingForSchedule
+    })
+    .await;
+
+    rig.queue.shutdown().await.unwrap();
+
+    assert_eq!(saved_statuses(&dir), ["waiting_for_schedule"]);
+}
+
+#[tokio::test]
+async fn shutdown_saves_running_and_queued_files_of_an_unscheduled_game_as_paused() {
+    let dir = TempDir::new().unwrap();
+    let clock = at_one_am();
+    let rig = rig_with_a_running_and_a_queued_file(&dir, false, &clock).await;
+
+    rig.queue.shutdown().await.unwrap();
+
+    assert_eq!(saved_statuses(&dir), ["paused", "paused"]);
+}
+
+#[tokio::test]
+async fn redownloading_a_scheduled_file_outside_the_window_ends_waiting_from_byte_zero() {
+    let dir = TempDir::new().unwrap();
+    let folder = game_dir(dir.path(), "g");
+    let fetcher = FakeFetcher::new().script("x.rar", vec![stall(100)]);
+    let probe = fetcher.clone();
+    let clock = at_one_am();
+    let rig = start_queue_windowed(&state_dir(&dir), fetcher, daily_window(0, 5), &clock).await;
+    add_scheduled_game(&rig.queue, &folder, &["x.rar"]).await;
+    rig.queue.start(Target::All).await.unwrap();
+    wait_for_part(&folder.join("x.rar.part"), 40).await;
+    clock.set(MONDAY, 12, 0);
+    let waiting = wait_until(&rig.queue, "waiting for the schedule", |snapshot| {
+        status_of(snapshot, "x.rar") == FileStatus::WaitingForSchedule
+    })
+    .await;
+    let requests_before: usize = probe.requests();
+
+    rig.queue
+        .redownload(Target::File(id_of(&waiting, "x.rar")))
+        .await
+        .unwrap();
+
+    wait_until_gone(&folder.join("x.rar.part")).await;
+    let snapshot = wait_until(&rig.queue, "waiting from byte zero", |snapshot| {
+        let file = file_named(snapshot, "x.rar");
+        file.status == FileStatus::WaitingForSchedule && file.bytes_done == 0
+    })
+    .await;
+    settle().await;
+    assert_eq!(
+        status_of(&snapshot, "x.rar"),
+        FileStatus::WaitingForSchedule
+    );
+    assert_eq!(probe.requests(), requests_before, "nothing restarted");
 }

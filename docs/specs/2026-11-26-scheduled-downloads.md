@@ -44,6 +44,7 @@ The user sets a daily time window, for example 00:00 to 05:00. Games the user ma
   - scheduled game, schedule enabled, window open: `WaitingForSchedule` to `Queued`;
   - scheduled game, schedule enabled, window closed: `Queued` to `WaitingForSchedule`; active files without a stop intent get `StopIntent::Defer`.
   The sweep does nothing while shutting down. `GameChanged` is emitted when `scheduled` changes.
+- Shutdown: unscheduled games are paused as before. In a scheduled game a running file is stopped with `StopIntent::Defer`, and a queued file is moved to `WaitingForSchedule` (a waiting file stays so); all are saved as `waiting_for_schedule`, so a restart inside the window starts them by itself. A file the user paused stays `Paused`. Pausing everything instead would turn every scheduled file `Paused` on each quit and defeat the restart rule above.
 
 ### 4.2 App shell (`src-tauri`)
 - `add_game` takes `scheduled: bool`; after adding it calls `set_game_scheduled` then `start` (ordered channel, so the first start already knows).
@@ -68,7 +69,7 @@ The user sets a daily time window, for example 00:00 to 05:00. Games the user ma
 
 ## 6. Testing
 - `window.rs`: `is_open` for a same-day window, a midnight-crossing window on both sides of midnight, the day-of-start rule (Friday-only overnight is open Saturday 02:00, closed Friday 02:00), `start == end` and no days (never open), boundary minutes (start inclusive, end exclusive), `clamped`.
-- Manager (fake clock, paused tokio time): window opens starts a waiting file; window closes stops a running file with its `.part` kept and status waiting; app start inside and outside the window; user pause wins; toggling a game's flag both ways; schedule disabled; unscheduled games unaffected.
+- Manager (integration tests run in real time with a fake `Clock`, not paused tokio time): window opens starts a waiting file; window closes stops a running file with its `.part` kept and status waiting; app start inside and outside the window; user pause wins; toggling a game's flag both ways; schedule disabled; unscheduled games unaffected; shutdown saving scheduled files as waiting and unscheduled ones as paused; redownload of a scheduled file outside the window.
 - Store: `scheduled` round trip, old file without it, `waiting_for_schedule` status round trip and restart mapping.
 - Frontend unit tests: status text, colour key, game status, actions, count summary, time and summary text helpers.
 - Live: the real app with a window a minute or two long and tiny files (total under 100 MB).

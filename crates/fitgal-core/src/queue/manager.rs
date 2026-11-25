@@ -107,7 +107,7 @@ where
         shutting_down: false,
         shutdown_replies: Vec::new(),
         save_counter,
-        schedule: schedule.clamped(),
+        window: schedule.clamped(),
         clock,
     };
     tokio::spawn(manager.run(commands, finished, deleted, worker_events));
@@ -209,7 +209,7 @@ struct Manager<F> {
     shutting_down: bool,
     shutdown_replies: Vec<oneshot::Sender<Result<(), QueueError>>>,
     /// The daily download window (kept in memory; the settings file owns it).
-    schedule: Schedule,
+    window: Schedule,
     /// Where the window rules read the local time from.
     clock: Arc<dyn Clock>,
     save_counter: Option<Arc<AtomicUsize>>,
@@ -298,7 +298,7 @@ where
                 delete_files,
             } => self.remove(target, delete_files),
             Command::SetMaxConcurrent(limit) => self.set_max_concurrent(limit),
-            Command::SetSchedule(schedule) => self.schedule = schedule.clamped(),
+            Command::SetSchedule(schedule) => self.window = schedule.clamped(),
             Command::SetGameScheduled { game, scheduled } => {
                 self.set_game_scheduled(game, scheduled);
             }
@@ -558,10 +558,9 @@ where
             return;
         }
         game.scheduled = scheduled;
+        let view: GameView = game_view(game);
         self.dirty = true;
-        if let Some(game) = self.games.iter().find(|game| game.id == game_id) {
-            self.emit(QueueEvent::GameChanged(game_view(game)));
-        }
+        self.emit(QueueEvent::GameChanged(view));
     }
 
     /// The one place the download window's rules are applied (see
@@ -572,15 +571,14 @@ where
         if self.shutting_down {
             return;
         }
-        let window_open: bool = self.schedule.is_open(self.clock.now());
+        let window_open: bool = self.window.is_open(self.clock.now());
         let stopping: HashSet<FileId> = self
             .running
             .iter()
             .filter(|(_, running)| running.stop.is_some())
             .map(|(id, _)| *id)
             .collect();
-        for (id, action) in pick_window_changes(&self.games, &self.schedule, window_open, &stopping)
-        {
+        for (id, action) in pick_window_changes(&self.games, &self.window, window_open, &stopping) {
             match action {
                 WindowAction::Queue => {
                     self.change_status(id, &FileEvent::WindowOpened);
@@ -612,7 +610,7 @@ where
     ///
     /// Files of unscheduled games are paused. In a scheduled game a running
     /// file is deferred (it ends as `WaitingForSchedule`) and a queued or
-    /// waiting file is left as it is, so the file is saved as waiting and
+    /// waiting file becomes (or stays) `WaitingForSchedule`, so the file is saved as waiting and
     /// starts by itself in the next window (the opt-in exception to FR-23).
     fn begin_shutdown(&mut self, reply: Option<oneshot::Sender<Result<(), QueueError>>>) {
         self.shutdown_replies.extend(reply);
@@ -623,7 +621,11 @@ where
         for id in self.file_ids(Target::All) {
             let scheduled: bool = self.find_file(id).is_some_and(|(game, _)| game.scheduled);
             if scheduled {
-                self.stop_running(id, StopIntent::Defer);
+                if !self.stop_running(id, StopIntent::Defer) {
+                    // A queued file waits for the next window too; paused,
+                    // failed and done files ignore the event.
+                    self.change_status(id, &FileEvent::WindowClosed);
+                }
                 continue;
             }
             if !self.stop_running(id, StopIntent::Pause) {
@@ -1301,7 +1303,7 @@ mod tests {
             shutting_down: false,
             shutdown_replies: Vec::new(),
             save_counter: None,
-            schedule: Schedule::default(),
+            window: Schedule::default(),
             clock: Arc::new(SystemClock),
         };
         Fixture {
@@ -1411,7 +1413,7 @@ mod tests {
     async fn the_window_sweep_does_not_stop_a_verifying_file() {
         let mut f = fixture(FileStatus::Verifying, None, Progress::default());
         f.manager.games[0].scheduled = true;
-        f.manager.schedule = Schedule {
+        f.manager.window = Schedule {
             enabled: true,
             start_minute: 0,
             end_minute: 0,
@@ -1428,7 +1430,7 @@ mod tests {
     async fn the_window_sweep_defers_a_downloading_file_when_the_window_is_closed() {
         let mut f = downloading(None);
         f.manager.games[0].scheduled = true;
-        f.manager.schedule = Schedule {
+        f.manager.window = Schedule {
             enabled: true,
             start_minute: 0,
             end_minute: 0,
