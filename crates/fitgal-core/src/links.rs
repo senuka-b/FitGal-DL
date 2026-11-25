@@ -208,7 +208,7 @@ pub fn parse_batch(text: &str, known_ids: &HashSet<String>) -> ParsedBatch {
         })
         .collect();
     let suggested_name: Option<String> = batch_release(accepted.iter().copied())
-        .or_else(|| accepted.first().and_then(|first| suggest_name(first)));
+        .or_else(|| accepted.iter().find_map(|name| suggest_name(name)));
 
     ParsedBatch {
         rows,
@@ -818,5 +818,13 @@ mod tests {
             batch.suggested_name,
             Some("fg-optional-bonus-content.bin".to_string())
         );
+    }
+
+    #[test]
+    fn batch_without_tags_falls_back_to_the_first_file_that_gives_a_name() {
+        let text = "https://fuckingfast.co/aaa#_.rar\nhttps://fuckingfast.co/bbb#Game.rar";
+        let batch = parse_batch(text, &no_known_ids());
+        assert_eq!(batch.rows.len(), 2);
+        assert_eq!(batch.suggested_name, Some("Game".to_string()));
     }
 }

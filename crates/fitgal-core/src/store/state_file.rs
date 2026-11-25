@@ -740,6 +740,27 @@ mod tests {
     }
 
     #[test]
+    fn a_hand_written_origin_loads_as_the_matching_origin() {
+        let cases = [
+            (
+                r#""origin": {"kind":"text_file","name":"tlou.txt"},"#,
+                Origin::TextFile {
+                    name: "tlou.txt".into(),
+                },
+            ),
+            (r#""origin": {"kind":"pasted"},"#, Origin::Pasted),
+        ];
+        for (extra, expected) in cases {
+            let dir = TempDir::new().unwrap();
+            write_game_json(dir.path(), extra);
+
+            let loaded = load_state(dir.path()).unwrap();
+
+            assert_eq!(loaded[0].origin, Some(expected));
+        }
+    }
+
+    #[test]
     fn a_missing_origin_is_not_written() {
         let dir = TempDir::new().unwrap();
         let games = vec![game_with_file(dir.path(), FileStatus::Paused, 0, None)];

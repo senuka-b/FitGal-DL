@@ -354,4 +354,21 @@ mod tests {
         let back: FailReason = serde_json::from_str(&json).unwrap();
         assert_eq!(back, FailReason::UntrustedDomain);
     }
+
+    #[test]
+    fn origin_uses_its_kind_tag_in_the_state_file_and_the_ui() {
+        let pasted = serde_json::to_string(&Origin::Pasted).unwrap();
+        assert_eq!(pasted, r#"{"kind":"pasted"}"#);
+        let file = Origin::TextFile {
+            name: "tlou.txt".into(),
+        };
+        let from_file = serde_json::to_string(&file).unwrap();
+        assert_eq!(from_file, r#"{"kind":"text_file","name":"tlou.txt"}"#);
+
+        assert_eq!(
+            serde_json::from_str::<Origin>(&pasted).unwrap(),
+            Origin::Pasted
+        );
+        assert_eq!(serde_json::from_str::<Origin>(&from_file).unwrap(), file);
+    }
 }

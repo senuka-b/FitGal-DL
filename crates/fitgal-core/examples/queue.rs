@@ -55,6 +55,7 @@ const USAGE: &str = "usage: queue [--add <links.txt> [--name <name>] [--dir <fol
 
 /// A game read from the links file, ready to be added.
 struct NewGame {
+    origin: Origin,
     name: String,
     folder: PathBuf,
     links: Vec<ParsedLink>,
@@ -117,7 +118,7 @@ async fn main() {
 
     if let Some(game) = new_game {
         match queue
-            .add_game(game.name, game.folder, game.links, Origin::Pasted)
+            .add_game(game.name, game.folder, game.links, game.origin)
             .await
         {
             Ok(id) => println!("added game {id:?}"),
@@ -269,7 +270,14 @@ fn read_new_game(path: &PathBuf, args: &Args) -> NewGame {
         Some(dir) => std::env::current_dir().expect("current folder").join(dir),
         None => std::env::current_dir().expect("current folder").join(&name),
     };
+    let origin: Origin = match path.file_name() {
+        Some(file_name) => Origin::TextFile {
+            name: file_name.to_string_lossy().into_owned(),
+        },
+        None => Origin::Pasted,
+    };
     NewGame {
+        origin,
         name,
         folder,
         links,
