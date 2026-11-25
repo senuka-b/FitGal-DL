@@ -77,6 +77,15 @@ button:disabled {
   cursor: default;
 }
 
+/* WebKitGTK gives a native checkbox a very wide intrinsic size, which pushes
+   its label to the far side of a flex row. A fixed box keeps it next to it. */
+input[type="checkbox"] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+
 /* Digits line up in columns. */
 .num {
   font-variant-numeric: tabular-nums;
