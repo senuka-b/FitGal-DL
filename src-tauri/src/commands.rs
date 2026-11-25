@@ -86,6 +86,24 @@ fn validate_new_game(
     Ok((name.to_string(), parsed))
 }
 
+/// Checks the batch origin. A text file name is cut to its last path part,
+/// trimmed and capped at 255 chars; an empty result is refused.
+fn clean_origin(origin: Origin) -> Result<Origin, AppError> {
+    let Origin::TextFile { name } = origin else {
+        return Ok(origin);
+    };
+    let file_name: &str = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
+    if file_name.is_empty() {
+        return Err(AppError::new(
+            "invalid_origin",
+            "The text file name is empty.",
+        ));
+    }
+    Ok(Origin::TextFile {
+        name: file_name.chars().take(255).collect(),
+    })
+}
+
 /// Adds a game and starts it. If the start fails the game stays added, paused.
 #[tauri::command]
 pub async fn add_game(
@@ -93,12 +111,11 @@ pub async fn add_game(
     name: String,
     folder: PathBuf,
     links: Vec<String>,
+    origin: Origin,
 ) -> Result<GameId, AppError> {
     let (name, links) = validate_new_game(&name, &folder, &links)?;
-    let id: GameId = state
-        .queue
-        .add_game(name, folder, links, Origin::Pasted)
-        .await?;
+    let origin: Origin = clean_origin(origin)?;
+    let id: GameId = state.queue.add_game(name, folder, links, origin).await?;
     state.queue.start(Target::Game(id)).await?;
     Ok(id)
 }
@@ -240,6 +257,44 @@ mod tests {
         assert_eq!(empty_name.kind, "invalid_name");
         assert_eq!(relative.kind, "invalid_folder");
         assert_eq!(bad_link.kind, "invalid_link");
+    }
+
+    #[test]
+    fn a_text_file_origin_keeps_only_the_file_name() {
+        for path in [r"C:\Users\x\tlou.txt", "/tmp/a/tlou.txt"] {
+            let origin = Origin::TextFile {
+                name: path.to_string(),
+            };
+
+            assert_eq!(
+                clean_origin(origin).unwrap(),
+                Origin::TextFile {
+                    name: "tlou.txt".to_string()
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn a_blank_text_file_name_is_refused() {
+        let origin = Origin::TextFile {
+            name: "   ".to_string(),
+        };
+
+        assert_eq!(clean_origin(origin).unwrap_err().kind, "invalid_origin");
+    }
+
+    #[test]
+    fn a_long_text_file_name_is_cut_to_255_chars() {
+        let origin = Origin::TextFile {
+            name: "é".repeat(300),
+        };
+
+        let Origin::TextFile { name } = clean_origin(origin).unwrap() else {
+            panic!("expected a text file origin");
+        };
+
+        assert_eq!(name.chars().count(), 255);
     }
 
     #[test]

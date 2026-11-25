@@ -62,6 +62,9 @@ export interface FileView {
   last_error: string | null;
 }
 
+/** Where a batch of links came from: pasted text, or a text file (name only). */
+export type Origin = { kind: "pasted" } | { kind: "text_file"; name: string };
+
 export interface GameView {
   id: GameId;
   name: string;
@@ -71,6 +74,8 @@ export interface GameView {
   bytes_done: number;
   bytes_total: number | null;
   files: FileView[];
+  origin: Origin | null;
+  release: string | null;
 }
 
 export interface FileProgress {
@@ -175,8 +180,12 @@ export function readClipboard(): Promise<string> {
 
 export const snapshot = (): Promise<QueueSnapshot> => invoke("snapshot");
 export const parseLinks = (text: string): Promise<ParseResult> => invoke("parse_links", { text });
-export const addGame = (name: string, folder: string, links: string[]): Promise<GameId> =>
-  invoke("add_game", { name, folder, links });
+export const addGame = (
+  name: string,
+  folder: string,
+  links: string[],
+  origin: Origin,
+): Promise<GameId> => invoke("add_game", { name, folder, links, origin });
 export const start = (target: Target): Promise<void> => invoke("start", { target });
 export const pause = (target: Target): Promise<void> => invoke("pause", { target });
 export const retry = (target: Target): Promise<void> => invoke("retry", { target });

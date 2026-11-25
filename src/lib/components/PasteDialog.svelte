@@ -146,6 +146,7 @@
         name,
         folder,
         accepted.map((row) => row.raw),
+        { kind: "pasted" },
       );
       reset();
       onAdded(id);
