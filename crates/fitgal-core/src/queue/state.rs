@@ -32,6 +32,12 @@ pub enum FileEvent {
     /// The task was stopped because `max_concurrent` was lowered; the file
     /// waits for a slot again instead of pausing.
     Requeued,
+    /// The download window closed: a queued file, or a running file whose
+    /// task has stopped, waits for the next window.
+    WindowClosed,
+    /// The download window opened (or the game stopped being scheduled): a
+    /// waiting file goes back to the queue.
+    WindowOpened,
     /// Redownload: the files are deleted and the file starts from scratch.
     Reset,
 }
@@ -61,11 +67,18 @@ pub fn apply(status: &FileStatus, event: &FileEvent) -> Option<FileStatus> {
         }
 
         (current, FileEvent::Paused) if current.is_active() => Some(FileStatus::Paused),
+        (FileStatus::WaitingForSchedule, FileEvent::Paused) => Some(FileStatus::Paused),
         (FileStatus::Queued, FileEvent::Paused) => Some(FileStatus::Paused),
 
         (FileStatus::Paused, FileEvent::Start) => Some(FileStatus::Queued),
         (FileStatus::Failed(_), FileEvent::Retry) => Some(FileStatus::Queued),
         (current, FileEvent::Requeued) if current.is_active() => Some(FileStatus::Queued),
+
+        (current, FileEvent::WindowClosed) if current.is_active() => {
+            Some(FileStatus::WaitingForSchedule)
+        }
+        (FileStatus::Queued, FileEvent::WindowClosed) => Some(FileStatus::WaitingForSchedule),
+        (FileStatus::WaitingForSchedule, FileEvent::WindowOpened) => Some(FileStatus::Queued),
 
         (_, FileEvent::Reset) => Some(FileStatus::Queued),
 
@@ -101,12 +114,15 @@ pub enum GameStatus {
     Paused,
     /// Nothing above, and at least one file is queued.
     Queued,
+    /// Nothing above, and at least one file waits for the download window.
+    WaitingForSchedule,
     /// Every file is done (also true for a game with no files).
     Done,
 }
 
 /// The game status for `files`, from the highest precedence down:
-/// waiting for the user, active, retrying, failed, paused, queued, done.
+/// waiting for the user, active, retrying, failed, waiting for the schedule,
+/// paused, queued, done.
 pub fn game_status(files: &[File]) -> GameStatus {
     let any = |wanted: fn(&FileStatus) -> bool| files.iter().any(|file| wanted(&file.status));
 
@@ -131,6 +147,9 @@ pub fn game_status(files: &[File]) -> GameStatus {
     if failed > 0 {
         return GameStatus::Failed { count: failed };
     }
+    if any(|status| matches!(status, FileStatus::WaitingForSchedule)) {
+        return GameStatus::WaitingForSchedule;
+    }
     if any(|status| matches!(status, FileStatus::Paused)) {
         return GameStatus::Paused;
     }
@@ -140,14 +159,22 @@ pub fn game_status(files: &[File]) -> GameStatus {
     GameStatus::Done
 }
 
-/// The status a file has after the app restarts (FR-23): nothing may start
-/// by itself, so an active file (its task is gone) and a `Queued` file (the
-/// scheduler would start it) both become `Paused`. Other statuses are kept.
-pub fn status_after_restart(status: &FileStatus) -> FileStatus {
-    if status.is_active() || *status == FileStatus::Queued {
-        FileStatus::Paused
+/// The status a file has after the app restarts.
+///
+/// Nothing may start by itself (FR-23), with one opt-in exception: in a
+/// *scheduled* game, an active, `Queued` or waiting file becomes
+/// `WaitingForSchedule`, and the queue starts it when the window is open.
+/// In any other game those statuses become `Paused`. Other statuses are kept.
+pub fn status_after_restart(status: &FileStatus, scheduled: bool) -> FileStatus {
+    let was_running_or_waiting: bool =
+        status.is_active() || matches!(status, FileStatus::Queued | FileStatus::WaitingForSchedule);
+    if !was_running_or_waiting {
+        return *status;
+    }
+    if scheduled {
+        FileStatus::WaitingForSchedule
     } else {
-        *status
+        FileStatus::Paused
     }
 }
 
@@ -488,10 +515,10 @@ mod tests {
     // --- restart rule ---
 
     #[test]
-    fn active_states_become_paused_after_restart() {
+    fn active_states_become_paused_after_restart_in_an_unscheduled_game() {
         for status in ACTIVE {
             assert_eq!(
-                status_after_restart(&status),
+                status_after_restart(&status, false),
                 FileStatus::Paused,
                 "{status:?}"
             );
@@ -499,17 +526,134 @@ mod tests {
     }
 
     #[test]
-    fn queued_becomes_paused_after_restart() {
-        assert_eq!(
-            status_after_restart(&FileStatus::Queued),
-            FileStatus::Paused
-        );
+    fn queued_and_waiting_become_paused_after_restart_in_an_unscheduled_game() {
+        for status in [FileStatus::Queued, FileStatus::WaitingForSchedule] {
+            assert_eq!(
+                status_after_restart(&status, false),
+                FileStatus::Paused,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn running_queued_and_waiting_files_wait_for_the_schedule_after_restart_in_a_scheduled_game() {
+        let before = ACTIVE
+            .iter()
+            .chain(&[FileStatus::Queued, FileStatus::WaitingForSchedule]);
+        for status in before {
+            assert_eq!(
+                status_after_restart(status, true),
+                FileStatus::WaitingForSchedule,
+                "{status:?}"
+            );
+        }
     }
 
     #[test]
     fn other_idle_states_are_kept_after_restart() {
-        for status in [FileStatus::Paused, failed(), FileStatus::Done] {
-            assert_eq!(status_after_restart(&status), status);
+        for scheduled in [false, true] {
+            for status in [FileStatus::Paused, failed(), FileStatus::Done] {
+                assert_eq!(status_after_restart(&status, scheduled), status);
+            }
         }
+    }
+
+    // --- the download window ---
+
+    #[test]
+    fn closing_the_window_sends_queued_and_active_files_to_waiting() {
+        for status in ACTIVE.iter().chain(&[FileStatus::Queued]) {
+            assert_eq!(
+                apply(status, &FileEvent::WindowClosed),
+                Some(FileStatus::WaitingForSchedule),
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn closing_the_window_leaves_other_files_alone() {
+        for status in [
+            FileStatus::WaitingForSchedule,
+            FileStatus::Paused,
+            failed(),
+            FileStatus::Done,
+        ] {
+            assert_eq!(apply(&status, &FileEvent::WindowClosed), None, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn opening_the_window_queues_only_a_waiting_file() {
+        assert_eq!(
+            apply(&FileStatus::WaitingForSchedule, &FileEvent::WindowOpened),
+            Some(FileStatus::Queued)
+        );
+        for status in ACTIVE.iter().chain(&[
+            FileStatus::Queued,
+            FileStatus::Paused,
+            failed(),
+            FileStatus::Done,
+        ]) {
+            assert_eq!(apply(status, &FileEvent::WindowOpened), None, "{status:?}");
+        }
+    }
+
+    #[test]
+    fn a_waiting_file_becomes_paused_when_the_user_pauses_it() {
+        assert_eq!(
+            apply(&FileStatus::WaitingForSchedule, &FileEvent::Paused),
+            Some(FileStatus::Paused)
+        );
+    }
+
+    #[test]
+    fn a_waiting_file_cannot_be_started_scheduled_or_retried_directly() {
+        for event in [FileEvent::Start, FileEvent::Scheduled, FileEvent::Retry] {
+            assert_eq!(
+                apply(&FileStatus::WaitingForSchedule, &event),
+                None,
+                "{event:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_redownloaded_waiting_file_is_reset_to_queued() {
+        assert_eq!(
+            apply(&FileStatus::WaitingForSchedule, &FileEvent::Reset),
+            Some(FileStatus::Queued)
+        );
+    }
+
+    #[test]
+    fn waiting_for_schedule_beats_paused_and_queued_but_not_failed() {
+        let list = files(&[
+            FileStatus::Queued,
+            FileStatus::Paused,
+            FileStatus::WaitingForSchedule,
+        ]);
+        assert_eq!(game_status(&list), GameStatus::WaitingForSchedule);
+
+        let with_failure = files(&[FileStatus::WaitingForSchedule, failed()]);
+        assert_eq!(game_status(&with_failure), GameStatus::Failed { count: 1 });
+    }
+
+    #[test]
+    fn active_retrying_and_waiting_for_the_user_beat_waiting_for_schedule() {
+        let waiting = FileStatus::WaitingForSchedule;
+        assert_eq!(
+            game_status(&files(&[waiting, FileStatus::Downloading])),
+            GameStatus::Active
+        );
+        assert_eq!(
+            game_status(&files(&[waiting, FileStatus::Retrying { attempt: 2 }])),
+            GameStatus::Retrying
+        );
+        assert_eq!(
+            game_status(&files(&[waiting, FileStatus::WaitingForUser])),
+            GameStatus::WaitingForUser
+        );
     }
 }

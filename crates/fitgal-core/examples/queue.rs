@@ -22,6 +22,7 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
@@ -33,6 +34,7 @@ use fitgal_core::queue::{
 };
 use fitgal_core::resolve::{ChromeOptions, ChromeResolver};
 use fitgal_core::store::{Settings, app_data_dir, load_settings};
+use fitgal_core::window::SystemClock;
 use tokio::sync::{broadcast, mpsc};
 
 /// One mebibyte, for the progress lines.
@@ -103,6 +105,8 @@ async fn main() {
         resolver: client,
         worker_events,
         save_counter: None,
+        schedule: settings.schedule,
+        clock: Arc::new(SystemClock),
     })
     .await
     {

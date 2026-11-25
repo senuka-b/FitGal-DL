@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "parse_links",
     "fetch_page",
     "add_game",
+    "set_game_scheduled",
     "start",
     "pause",
     "retry",

@@ -7,6 +7,7 @@
 
 use std::error::Error;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
 use fitgal_core::import::fetcher::PageFetcher;
@@ -14,6 +15,7 @@ use fitgal_core::queue::worker::{WindowControl, spawn_resolver_worker};
 use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
 use fitgal_core::resolve::LazyResolver;
 use fitgal_core::store::{Settings, app_data_dir, load_settings};
+use fitgal_core::window::SystemClock;
 use tauri::{App, Manager};
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{mpsc, watch};
@@ -106,6 +108,8 @@ fn start_core(
             resolver: client,
             worker_events,
             save_counter: None,
+            schedule: settings.schedule,
+            clock: Arc::new(SystemClock),
         })
         .await?;
         Ok(Core {

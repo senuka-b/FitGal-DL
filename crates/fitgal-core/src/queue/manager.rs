@@ -12,8 +12,8 @@
 //! 5. a 1 s tick: save the state if it changed (the debounce of FR-22);
 //! 6. a finished background delete (the files of a removed or redownloaded file).
 //!
-//! After each of them it runs the scheduler, which starts queued files while
-//! there are free slots.
+//! After each of them it runs the window sweep ([`Manager::apply_schedule`]),
+//! then the scheduler, which starts queued files while there are free slots.
 //!
 //! A running file has a [`Running`] entry. Stopping it only cancels its token
 //! and records *why* ([`StopIntent`]); the file gets its new status when the
@@ -34,7 +34,7 @@ use super::api::{
     AddError, Command, FileProgress, FileView, GameView, QueueConfig, QueueError, QueueEvent,
     QueueHandle, QueueSnapshot, Target,
 };
-use super::schedule::{pick_next, pick_to_stop};
+use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
 use super::state::{FileEvent, apply, game_status};
 use super::worker::{ResolverClient, ResolverHandle, WorkerEvent};
 use super::{FailReason, File, FileId, FileStatus, Game, GameId, Origin};
@@ -47,6 +47,7 @@ use crate::store::{
     MAX_CONCURRENT, MIN_CONCURRENT, STATE_FILE, encode_state, is_unreadable_link, load_state,
     write_atomic,
 };
+use crate::window::{Clock, Schedule};
 
 /// How many commands may wait for the manager.
 const COMMAND_BUFFER: usize = 256;
@@ -78,6 +79,8 @@ where
         resolver,
         worker_events,
         save_counter,
+        schedule,
+        clock,
     } = config;
     let games: Vec<Game> = load_games(state_dir.clone()).await?;
 
@@ -104,6 +107,8 @@ where
         shutting_down: false,
         shutdown_replies: Vec::new(),
         save_counter,
+        schedule: schedule.clamped(),
+        clock,
     };
     tokio::spawn(manager.run(commands, finished, deleted, worker_events));
     Ok(QueueHandle::new(command_sender, events))
@@ -122,6 +127,9 @@ async fn load_games(state_dir: PathBuf) -> Result<Vec<Game>, StoreError> {
 enum StopIntent {
     /// The user paused it (or the app is shutting down).
     Pause,
+    /// The download window closed (or the app is shutting down and the game
+    /// is scheduled): the file ends as `WaitingForSchedule`.
+    Defer,
     /// The download limit was lowered: back to `Queued`.
     Requeue,
     /// The user removed it.
@@ -134,16 +142,17 @@ impl StopIntent {
     /// How strong the intent is: a destructive one beats a gentle one.
     fn strength(self) -> u8 {
         match self {
-            StopIntent::Remove { .. } => 3,
-            StopIntent::Redownload => 2,
-            StopIntent::Pause => 1,
+            StopIntent::Remove { .. } => 4,
+            StopIntent::Redownload => 3,
+            StopIntent::Pause => 2,
+            StopIntent::Defer => 1,
             StopIntent::Requeue => 0,
         }
     }
 
     /// The intent to keep when a second stop arrives before the task has ended:
-    /// `Remove` beats `Redownload` beats `Pause` beats `Requeue`. Two removes
-    /// delete the files if either one asked for it.
+    /// `Remove` beats `Redownload` beats `Pause` beats `Defer` beats `Requeue`.
+    /// Two removes delete the files if either one asked for it.
     fn or(self, other: StopIntent) -> StopIntent {
         match (self, other) {
             (
@@ -199,6 +208,10 @@ struct Manager<F> {
     dirty: bool,
     shutting_down: bool,
     shutdown_replies: Vec<oneshot::Sender<Result<(), QueueError>>>,
+    /// The daily download window (kept in memory; the settings file owns it).
+    schedule: Schedule,
+    /// Where the window rules read the local time from.
+    clock: Arc<dyn Clock>,
     save_counter: Option<Arc<AtomicUsize>>,
 }
 
@@ -246,6 +259,7 @@ where
                 _ = progress_tick.tick() => self.poll_progress(),
                 _ = save_tick.tick() => self.save_if_dirty().await,
             }
+            self.apply_schedule();
             self.schedule();
             if self.shutting_down && self.running.is_empty() && self.deleting.is_empty() {
                 self.finish_shutdown().await;
@@ -284,6 +298,10 @@ where
                 delete_files,
             } => self.remove(target, delete_files),
             Command::SetMaxConcurrent(limit) => self.set_max_concurrent(limit),
+            Command::SetSchedule(schedule) => self.schedule = schedule.clamped(),
+            Command::SetGameScheduled { game, scheduled } => {
+                self.set_game_scheduled(game, scheduled);
+            }
             Command::Snapshot(reply) => {
                 let _ = reply.send(self.snapshot());
             }
@@ -344,6 +362,7 @@ where
             folder,
             created_at: unix_seconds(),
             origin: Some(origin),
+            scheduled: false,
             files,
         };
         let id: GameId = game.id;
@@ -529,6 +548,56 @@ where
         }
     }
 
+    /// Turns a game's scheduling on or off and tells the listeners. The file
+    /// moves that follow are the window sweep's job.
+    fn set_game_scheduled(&mut self, game_id: GameId, scheduled: bool) {
+        let Some(game) = self.games.iter_mut().find(|game| game.id == game_id) else {
+            return;
+        };
+        if game.scheduled == scheduled {
+            return;
+        }
+        game.scheduled = scheduled;
+        self.dirty = true;
+        if let Some(game) = self.games.iter().find(|game| game.id == game_id) {
+            self.emit(QueueEvent::GameChanged(game_view(game)));
+        }
+    }
+
+    /// The one place the download window's rules are applied (see
+    /// [`pick_window_changes`]). It reads the clock every time, so it
+    /// corrects itself after the computer sleeps. Does nothing while shutting
+    /// down: shutdown decides what happens to each file.
+    fn apply_schedule(&mut self) {
+        if self.shutting_down {
+            return;
+        }
+        let window_open: bool = self.schedule.is_open(self.clock.now());
+        let stopping: HashSet<FileId> = self
+            .running
+            .iter()
+            .filter(|(_, running)| running.stop.is_some())
+            .map(|(id, _)| *id)
+            .collect();
+        for (id, action) in pick_window_changes(&self.games, &self.schedule, window_open, &stopping)
+        {
+            match action {
+                WindowAction::Queue => {
+                    self.change_status(id, &FileEvent::WindowOpened);
+                }
+                WindowAction::Pause => {
+                    self.change_status(id, &FileEvent::Paused);
+                }
+                WindowAction::Wait => {
+                    self.change_status(id, &FileEvent::WindowClosed);
+                }
+                WindowAction::Defer => {
+                    self.stop_running(id, StopIntent::Defer);
+                }
+            }
+        }
+    }
+
     fn snapshot(&self) -> QueueSnapshot {
         QueueSnapshot {
             games: self.games.iter().map(game_view).collect(),
@@ -539,12 +608,27 @@ where
 
     // ----- shutdown -----
 
-    /// Pauses everything. The loop ends once every task has stopped.
+    /// Stops everything. The loop ends once every task has stopped.
+    ///
+    /// Files of unscheduled games are paused. In a scheduled game a running
+    /// file is deferred (it ends as `WaitingForSchedule`) and a queued or
+    /// waiting file is left as it is, so the file is saved as waiting and
+    /// starts by itself in the next window (the opt-in exception to FR-23).
     fn begin_shutdown(&mut self, reply: Option<oneshot::Sender<Result<(), QueueError>>>) {
         self.shutdown_replies.extend(reply);
-        if !self.shutting_down {
-            self.shutting_down = true;
-            self.pause(Target::All);
+        if self.shutting_down {
+            return;
+        }
+        self.shutting_down = true;
+        for id in self.file_ids(Target::All) {
+            let scheduled: bool = self.find_file(id).is_some_and(|(game, _)| game.scheduled);
+            if scheduled {
+                self.stop_running(id, StopIntent::Defer);
+                continue;
+            }
+            if !self.stop_running(id, StopIntent::Pause) {
+                self.change_status(id, &FileEvent::Paused);
+            }
         }
     }
 
@@ -622,6 +706,9 @@ where
             Some(StopIntent::Redownload) => self.redownload_idle(id),
             Some(StopIntent::Requeue) => {
                 self.change_status(id, &FileEvent::Requeued);
+            }
+            Some(StopIntent::Defer) => {
+                self.change_status(id, &FileEvent::WindowClosed);
             }
             Some(StopIntent::Pause) => {
                 self.change_status(id, &FileEvent::Paused);
@@ -1081,6 +1168,7 @@ fn game_view(game: &Game) -> GameView {
         bytes_total: totals.map(|totals| totals.iter().sum()),
         origin: game.origin.clone(),
         release: batch_release(game.files.iter().map(|file| file.link.filename())),
+        scheduled: game.scheduled,
         files: game
             .files
             .iter()
@@ -1100,6 +1188,7 @@ mod tests {
     use crate::links::{ParsedLink, parse_link};
     use crate::queue::worker::spawn_resolver_worker;
     use crate::resolve::{LinkResolver, Resolved};
+    use crate::window::SystemClock;
 
     #[derive(Clone)]
     struct NoFetcher;
@@ -1176,6 +1265,7 @@ mod tests {
             folder: PathBuf::from("/nonexistent/fitgal-test"),
             created_at: 0,
             origin: None,
+            scheduled: false,
             files: vec![file],
         };
         let (event_sender, _worker_events) = mpsc::unbounded_channel();
@@ -1211,6 +1301,8 @@ mod tests {
             shutting_down: false,
             shutdown_replies: Vec::new(),
             save_counter: None,
+            schedule: Schedule::default(),
+            clock: Arc::new(SystemClock),
         };
         Fixture {
             manager,
@@ -1248,6 +1340,105 @@ mod tests {
         f.finish(done_outcome());
 
         assert_eq!(f.status(), FileStatus::Done);
+    }
+
+    #[tokio::test]
+    async fn done_beats_a_late_defer() {
+        let mut f = downloading(Some(StopIntent::Defer));
+
+        f.finish(done_outcome());
+
+        assert_eq!(f.status(), FileStatus::Done);
+    }
+
+    #[tokio::test]
+    async fn a_deferred_download_that_stops_ends_waiting_for_the_schedule_with_its_bytes() {
+        let mut f = downloading(Some(StopIntent::Defer));
+
+        f.finish(Ok(DownloadOutcome::Cancelled { bytes_done: 40 }));
+
+        assert_eq!(f.status(), FileStatus::WaitingForSchedule);
+        assert_eq!(f.file().bytes_done, 40);
+        assert!(f.manager.running.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_pause_beats_a_defer_in_either_order() {
+        let mut pause_first = downloading(None);
+        pause_first
+            .manager
+            .stop_running(pause_first.id, StopIntent::Pause);
+        pause_first
+            .manager
+            .stop_running(pause_first.id, StopIntent::Defer);
+        assert_eq!(
+            pause_first.manager.running[&pause_first.id].stop,
+            Some(StopIntent::Pause)
+        );
+
+        let mut defer_first = downloading(None);
+        defer_first
+            .manager
+            .stop_running(defer_first.id, StopIntent::Defer);
+        defer_first
+            .manager
+            .stop_running(defer_first.id, StopIntent::Pause);
+        assert_eq!(
+            defer_first.manager.running[&defer_first.id].stop,
+            Some(StopIntent::Pause)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_defer_beats_a_requeue_and_loses_to_remove_and_redownload() {
+        assert_eq!(StopIntent::Requeue.or(StopIntent::Defer), StopIntent::Defer);
+        assert_eq!(StopIntent::Defer.or(StopIntent::Requeue), StopIntent::Defer);
+        assert_eq!(
+            StopIntent::Defer.or(StopIntent::Redownload),
+            StopIntent::Redownload
+        );
+        assert_eq!(
+            StopIntent::Redownload.or(StopIntent::Remove {
+                delete_files: false
+            }),
+            StopIntent::Remove {
+                delete_files: false
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn the_window_sweep_does_not_stop_a_verifying_file() {
+        let mut f = fixture(FileStatus::Verifying, None, Progress::default());
+        f.manager.games[0].scheduled = true;
+        f.manager.schedule = Schedule {
+            enabled: true,
+            start_minute: 0,
+            end_minute: 0,
+            days: [true; 7],
+        };
+
+        f.manager.apply_schedule();
+
+        assert_eq!(f.manager.running[&f.id].stop, None);
+        assert!(!f.manager.running[&f.id].cancel.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn the_window_sweep_defers_a_downloading_file_when_the_window_is_closed() {
+        let mut f = downloading(None);
+        f.manager.games[0].scheduled = true;
+        f.manager.schedule = Schedule {
+            enabled: true,
+            start_minute: 0,
+            end_minute: 0,
+            days: [true; 7],
+        };
+
+        f.manager.apply_schedule();
+
+        assert_eq!(f.manager.running[&f.id].stop, Some(StopIntent::Defer));
+        assert!(f.manager.running[&f.id].cancel.is_cancelled());
     }
 
     #[tokio::test]

@@ -190,6 +190,8 @@ mod tests {
             resolver: client,
             worker_events,
             save_counter: None,
+            schedule: fitgal_core::window::Schedule::default(),
+            clock: std::sync::Arc::new(fitgal_core::window::SystemClock),
         })
         .await
         .unwrap();

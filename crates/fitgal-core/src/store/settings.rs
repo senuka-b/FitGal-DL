@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{SCHEMA_VERSION, read_schema_version, refuse_newer, write_atomic};
 use crate::error::StoreError;
+use crate::window::Schedule;
 
 /// The settings file's name inside the app-data folder.
 pub const SETTINGS_FILE: &str = "settings.json";
@@ -48,6 +49,8 @@ pub struct Settings {
     pub show_browser: bool,
     /// Show a notification when a file needs a click.
     pub notifications: bool,
+    /// The daily download window for scheduled games.
+    pub schedule: Schedule,
 }
 
 impl Default for Settings {
@@ -59,6 +62,7 @@ impl Default for Settings {
             browser_path: None,
             show_browser: false,
             notifications: true,
+            schedule: Schedule::default(),
         }
     }
 }
@@ -71,6 +75,7 @@ impl Settings {
             token_wait_secs: self
                 .token_wait_secs
                 .clamp(MIN_TOKEN_WAIT_SECS, MAX_TOKEN_WAIT_SECS),
+            schedule: self.schedule.clamped(),
             ..self
         }
     }
@@ -174,6 +179,12 @@ mod tests {
             browser_path: Some(PathBuf::from("/usr/bin/chromium")),
             show_browser: true,
             notifications: false,
+            schedule: Schedule {
+                enabled: true,
+                start_minute: 22 * 60,
+                end_minute: 5 * 60,
+                days: [true, true, true, true, true, false, false],
+            },
         };
 
         save_settings(&dir.path().join("nested"), &settings).unwrap();
@@ -254,6 +265,7 @@ mod tests {
             browser_path: None,
             show_browser: false,
             notifications: true,
+            schedule: Schedule::default(),
         };
 
         save_settings(dir.path(), &settings).unwrap();
@@ -269,7 +281,13 @@ mod tests {
                 "token_wait_secs": 15,
                 "browser_path": null,
                 "show_browser": false,
-                "notifications": true
+                "notifications": true,
+                "schedule": {
+                    "enabled": false,
+                    "start_minute": 0,
+                    "end_minute": 300,
+                    "days": [true, true, true, true, true, true, true]
+                }
             })
         );
     }
@@ -280,5 +298,41 @@ mod tests {
         std::fs::write(dir.path().join(SETTINGS_FILE), b"not json").unwrap();
 
         assert_eq!(load_settings(dir.path()).unwrap(), Settings::default());
+    }
+
+    #[test]
+    fn a_file_without_a_schedule_loads_the_default_schedule() {
+        let dir = TempDir::new().unwrap();
+        write_file(&dir, r#"{"schema_version":1,"max_concurrent":4}"#);
+
+        let settings = load_settings(dir.path()).unwrap();
+
+        assert_eq!(settings.schedule, Schedule::default());
+        assert!(!settings.schedule.enabled);
+    }
+
+    #[test]
+    fn the_schedule_minutes_are_clamped_on_load_and_save() {
+        let dir = TempDir::new().unwrap();
+        write_file(
+            &dir,
+            r#"{"schema_version":1,"schedule":{"enabled":true,"start_minute":3000,"end_minute":1440}}"#,
+        );
+        let loaded = load_settings(dir.path()).unwrap();
+        assert_eq!(loaded.schedule.start_minute, 1439);
+        assert_eq!(loaded.schedule.end_minute, 1439);
+
+        let wild = Settings {
+            schedule: Schedule {
+                start_minute: 9999,
+                ..Schedule::default()
+            },
+            ..Settings::default()
+        };
+        save_settings(dir.path(), &wild).unwrap();
+        assert_eq!(
+            load_settings(dir.path()).unwrap().schedule.start_minute,
+            1439
+        );
     }
 }

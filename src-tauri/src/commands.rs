@@ -172,7 +172,9 @@ fn clean_page_origin(url: Url) -> Result<Origin, AppError> {
     Ok(Origin::Page { url })
 }
 
-/// Adds a game and starts it. If the start fails the game stays added, paused.
+/// Adds a game and starts it. If `scheduled`, the game is switched to the
+/// download window before the start, so the first start already knows. If
+/// the start fails the game stays added, paused.
 #[tauri::command]
 pub async fn add_game(
     state: State<'_, AppState>,
@@ -180,12 +182,26 @@ pub async fn add_game(
     folder: PathBuf,
     links: Vec<String>,
     origin: Origin,
+    scheduled: bool,
 ) -> Result<GameId, AppError> {
     let (name, links) = validate_new_game(&name, &folder, &links)?;
     let origin: Origin = clean_origin(origin)?;
     let id: GameId = state.queue.add_game(name, folder, links, origin).await?;
+    if scheduled {
+        state.queue.set_game_scheduled(id, true).await?;
+    }
     state.queue.start(Target::Game(id)).await?;
     Ok(id)
+}
+
+/// Switches a game's "only download in the schedule window" on or off.
+#[tauri::command]
+pub async fn set_game_scheduled(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    scheduled: bool,
+) -> Result<(), AppError> {
+    Ok(state.queue.set_game_scheduled(game_id, scheduled).await?)
 }
 
 /// Resumes paused files (and retries failed ones for a game or all).
