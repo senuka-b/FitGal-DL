@@ -10,6 +10,7 @@
     "clipboard-manager:allow-write-text",
     "allow-snapshot",
     "allow-parse-links",
+    "allow-fetch-page",
     "allow-add-game",
     "allow-start",
     "allow-pause",

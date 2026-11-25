@@ -57,7 +57,7 @@
       return;
     }
     try {
-      const parsed = await api.parseLinks(text);
+      const parsed = await api.parseLinks(text, []);
       if (current !== parseCount) return;
       result = parsed;
       error = "";
@@ -199,10 +199,13 @@
             {#if row.kind === "accepted"}
               <span class="word"><span aria-hidden="true">✓</span> ok</span>
               <span class="detail"><FileName name={row.filename} /></span>
-            {:else}
+            {:else if row.kind === "rejected"}
               <span class="word">{row.reason.replaceAll("_", " ")}</span>
               <span class="detail">{row.raw}</span>
               <span class="message">{row.message}</span>
+            {:else}
+              <span class="word">page</span>
+              <span class="detail">{row.raw}</span>
             {/if}
           </li>
         {/each}

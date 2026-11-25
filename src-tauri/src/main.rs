@@ -82,6 +82,7 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
             commands::parse_links,
+            commands::fetch_page,
             commands::add_game,
             commands::start,
             commands::pause,

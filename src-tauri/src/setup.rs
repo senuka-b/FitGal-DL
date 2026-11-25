@@ -9,6 +9,7 @@ use std::error::Error;
 use std::path::{Path, PathBuf};
 
 use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+use fitgal_core::import::fetcher::PageFetcher;
 use fitgal_core::queue::worker::{WindowControl, spawn_resolver_worker};
 use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
 use fitgal_core::resolve::LazyResolver;
@@ -27,6 +28,7 @@ use crate::state::{AppState, LogGuard, MAIN_WINDOW};
 /// What starting the resolver worker and the queue produced.
 struct Core {
     queue: QueueHandle,
+    pages: PageFetcher,
     window: WindowControl,
     /// The resolver worker. It ends once the queue lets go of its client, and
     /// then hands back the resolver so the browser can be closed.
@@ -75,6 +77,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     );
     app.manage(AppState {
         queue: core.queue,
+        pages: core.pages,
         settings: settings_handle,
         window: core.window,
         shutdown,
@@ -107,6 +110,7 @@ fn start_core(
         .await?;
         Ok(Core {
             queue,
+            pages: PageFetcher::new()?,
             window,
             worker,
         })

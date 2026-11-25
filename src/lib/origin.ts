@@ -32,11 +32,25 @@ export function nextSource(current: Origin, event: SourceEvent): Origin {
  * were recorded (or with a kind this version does not know).
  */
 export function originLine(origin: Origin | null, release: string | null): string {
-  const source =
-    origin === null
-      ? "Origin not recorded"
-      : origin.kind === "pasted"
-        ? "Pasted by hand"
-        : `From ${origin.name}`;
+  const source = origin === null ? "Origin not recorded" : describeOrigin(origin);
   return release === null ? source : `${source} · FitGirl release: ${release}`;
+}
+
+function describeOrigin(origin: Origin): string {
+  switch (origin.kind) {
+    case "pasted":
+      return "Pasted by hand";
+    case "text_file":
+      return `From ${origin.name}`;
+    case "page":
+      return describePage(origin.url);
+  }
+}
+
+/** A paste shows no address (its key is secret); a post shows host and path. */
+function describePage(address: string): string {
+  const url = new URL(address);
+  return url.hostname === "paste.fitgirl-repacks.site"
+    ? "From a FitGirl paste"
+    : `From ${url.hostname}${url.pathname}`;
 }

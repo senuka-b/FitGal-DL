@@ -8,7 +8,10 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use fitgal_core::links::{ParsedBatch, ParsedLink, parse_batch, parse_link};
+use fitgal_core::import::fetcher::{PageKind, page_kind};
+use fitgal_core::links::{
+    BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
+};
 use fitgal_core::queue::{GameId, Origin, QueueSnapshot, Target};
 use fitgal_core::store::Settings;
 use fitgal_core::trust::check_page_trusted;
@@ -21,14 +24,28 @@ use crate::error::AppError;
 use crate::settings::download_root;
 use crate::state::AppState;
 
-/// What `parse_links` returns: the parsed rows plus a folder to suggest.
+/// What `parse_links` returns: the parsed rows, the games they make and a
+/// folder to suggest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParseResult {
-    /// The rows and the suggested game name.
+    /// The rows, the groups and the suggested game name.
     #[serde(flatten)]
     pub batch: ParsedBatch,
-    /// The download root joined with the suggested name, if both are known.
+    /// The download root joined with the first group's suggested name, if both are known.
     pub suggested_folder: Option<PathBuf>,
+}
+
+/// Joins a parsed batch with the folder to suggest for its first group.
+fn build_parse_result(batch: ParsedBatch, root: Option<PathBuf>) -> ParseResult {
+    let name: Option<&str> = batch
+        .groups
+        .first()
+        .and_then(|group: &BatchGroup| group.suggested_name.as_deref());
+    let suggested_folder: Option<PathBuf> = suggested_folder(root, name);
+    ParseResult {
+        batch,
+        suggested_folder,
+    }
 }
 
 /// A copy of everything the queue holds.
@@ -37,11 +54,13 @@ pub async fn snapshot(state: State<'_, AppState>) -> Result<QueueSnapshot, AppEr
     Ok(state.queue.snapshot().await?)
 }
 
-/// Reads pasted text (lines or HTML) into rows, flagging links already in the queue.
+/// Reads pasted text (lines or HTML) into rows, flagging links already in
+/// the queue. `pages` are the page fetches the dialog already holds.
 #[tauri::command]
 pub async fn parse_links(
     state: State<'_, AppState>,
     text: String,
+    pages: Vec<FetchedPage>,
 ) -> Result<ParseResult, AppError> {
     let queue: QueueSnapshot = state.queue.snapshot().await?;
     let known_ids: HashSet<String> = queue
@@ -49,15 +68,42 @@ pub async fn parse_links(
         .iter()
         .flat_map(|game| game.files.iter().map(|file| file.link_id.clone()))
         .collect();
-    let batch: ParsedBatch = parse_batch(&text, &known_ids);
-    let suggested_folder: Option<PathBuf> = suggested_folder(
-        download_root(&state.settings.get()),
-        batch.suggested_name.as_deref(),
-    );
-    Ok(ParseResult {
+    let batch: ParsedBatch = parse_input(&text, &pages, &known_ids);
+    Ok(build_parse_result(
         batch,
-        suggested_folder,
-    })
+        download_root(&state.settings.get()),
+    ))
+}
+
+/// Checks a page address before any request: it must be a URL, a trusted
+/// FitGirl page host and a post or paste. The message never repeats the
+/// address, which may carry a paste key.
+fn checked_page_url(text: &str) -> Result<Url, String> {
+    let url: Url = Url::parse(text.trim()).map_err(|_| "That is not a web address.".to_string())?;
+    if check_page_trusted(&url).is_err() {
+        return Err("That is not a FitGirl page.".to_string());
+    }
+    let kind: Option<PageKind> = page_kind(&url);
+    if kind.is_none() {
+        return Err("That FitGirl address is not a post or a paste.".to_string());
+    }
+    Ok(url)
+}
+
+/// Fetches one FitGirl post or paste and returns its links. A failure is
+/// part of the result (never an `Err`), so the dialog can show it on that
+/// page's row.
+#[tauri::command]
+pub async fn fetch_page(state: State<'_, AppState>, url: String) -> Result<FetchedPage, AppError> {
+    let result: Result<Vec<String>, String> = match checked_page_url(&url) {
+        Ok(checked) => state
+            .pages
+            .fetch(&checked)
+            .await
+            .map_err(|error| error.to_string()),
+        Err(message) => Err(message),
+    };
+    Ok(FetchedPage { url, result })
 }
 
 /// The suggested folder for a new game: the download root plus the suggested name.
@@ -374,6 +420,49 @@ mod tests {
         );
         assert_eq!(suggested_folder(root, None), None);
         assert_eq!(suggested_folder(None, Some("Elden Ring")), None);
+    }
+
+    #[test]
+    fn fetch_page_refuses_an_untrusted_url_without_a_request() {
+        for refused in [
+            "not a url",
+            "http://fitgirl-repacks.site/some-game/",
+            "https://evil.example/some-game/",
+            "https://fuckingfast.co/abc#a.rar",
+            "https://fitgirl-repacks.site/",
+            "https://paste.fitgirl-repacks.site/?nothex#key",
+        ] {
+            let message: String = checked_page_url(refused).unwrap_err();
+
+            assert!(!message.contains("some-game"), "{message}");
+            assert!(!message.contains("key"), "{message}");
+        }
+        assert!(checked_page_url("https://fitgirl-repacks.site/some-game/").is_ok());
+        assert!(
+            checked_page_url("https://paste.fitgirl-repacks.site/?0123456789abcdef#key").is_ok()
+        );
+    }
+
+    #[test]
+    fn parse_result_suggests_the_first_groups_folder() {
+        let group = |name: &str| BatchGroup {
+            release: None,
+            origin_url: None,
+            links: Vec::new(),
+            suggested_name: Some(name.to_string()),
+        };
+        let batch = ParsedBatch {
+            rows: Vec::new(),
+            suggested_name: Some("ignored".to_string()),
+            groups: vec![group("Elden Ring"), group("Other")],
+        };
+
+        let result: ParseResult = build_parse_result(batch, Some(PathBuf::from("/dl")));
+
+        assert_eq!(
+            result.suggested_folder,
+            Some(PathBuf::from("/dl/Elden Ring"))
+        );
     }
 
     #[test]

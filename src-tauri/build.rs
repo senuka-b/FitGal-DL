@@ -8,6 +8,7 @@ use tauri_build::{AppManifest, Attributes};
 const COMMANDS: &[&str] = &[
     "snapshot",
     "parse_links",
+    "fetch_page",
     "add_game",
     "start",
     "pause",
