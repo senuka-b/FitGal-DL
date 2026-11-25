@@ -16,6 +16,7 @@ use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 
 use super::{SCHEMA_VERSION, read_schema_version, refuse_newer};
 use crate::download::Destination;
@@ -23,6 +24,7 @@ use crate::error::StoreError;
 use crate::links::{ParsedLink, parse_link};
 use crate::queue::state::status_after_restart;
 use crate::queue::{FailReason, File, FileId, FileStatus, Game, GameId, Origin};
+use crate::trust::check_page_trusted;
 
 /// The state file's name inside the app-data folder.
 pub const STATE_FILE: &str = "state.json";
@@ -56,12 +58,14 @@ struct StoredGame {
     files: Vec<StoredFile>,
 }
 
-/// The saved origin: a lowercase `kind` tag, plus `name` for `text_file`.
+/// The saved origin: a lowercase `kind` tag, plus `name` for `text_file` and
+/// `url` for `page`.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredOrigin {
     Pasted,
     TextFile { name: String },
+    Page { url: String },
 }
 
 impl From<&Origin> for StoredOrigin {
@@ -69,22 +73,31 @@ impl From<&Origin> for StoredOrigin {
         match origin {
             Origin::Pasted => StoredOrigin::Pasted,
             Origin::TextFile { name } => StoredOrigin::TextFile { name: name.clone() },
+            Origin::Page { url } => StoredOrigin::Page {
+                url: url.as_str().to_owned(),
+            },
         }
     }
 }
 
-impl From<StoredOrigin> for Origin {
-    fn from(stored: StoredOrigin) -> Origin {
-        match stored {
-            StoredOrigin::Pasted => Origin::Pasted,
-            StoredOrigin::TextFile { name } => Origin::TextFile { name },
+impl StoredOrigin {
+    /// The in-memory origin. A page URL was checked when it was loaded, so a
+    /// failed parse here (which cannot happen) just yields no origin.
+    fn into_origin(self) -> Option<Origin> {
+        match self {
+            StoredOrigin::Pasted => Some(Origin::Pasted),
+            StoredOrigin::TextFile { name } => Some(Origin::TextFile { name }),
+            StoredOrigin::Page { url } => Url::parse(&url).ok().map(|url| Origin::Page { url }),
         }
     }
 }
 
 /// Reads a game's origin without ever failing the whole file: a value this
-/// build cannot read (for example a kind added by a later version) is logged
-/// and loads as `None`, so the game and its files are kept.
+/// build cannot read (for example a kind added by a later version), or a page
+/// URL that is not a trusted FitGirl page, is logged and loads as `None`, so
+/// the game and its files are kept. A page URL can carry a secret (a paste
+/// link's `#key`), so the log lines never include the URL or a parser error
+/// that quotes it: only the host of an untrusted one.
 fn lenient_origin<'de, D>(deserializer: D) -> Result<Option<StoredOrigin>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -94,9 +107,22 @@ where
         return Ok(None);
     };
     match serde_json::from_value::<StoredOrigin>(value) {
+        Ok(StoredOrigin::Page { url }) => match Url::parse(&url) {
+            Ok(parsed) => match check_page_trusted(&parsed) {
+                Ok(()) => Ok(Some(StoredOrigin::Page { url })),
+                Err(untrusted) => {
+                    tracing::warn!(host = %untrusted.host, "untrusted page origin; loading the game without it");
+                    Ok(None)
+                }
+            },
+            Err(_) => {
+                tracing::warn!("unreadable page origin; loading the game without it");
+                Ok(None)
+            }
+        },
         Ok(origin) => Ok(Some(origin)),
-        Err(error) => {
-            tracing::warn!(%error, "unknown game origin; loading the game without it");
+        Err(_) => {
+            tracing::warn!("unknown game origin; loading the game without it");
             Ok(None)
         }
     }
@@ -257,7 +283,7 @@ fn restore_game(stored: StoredGame) -> Game {
         name: stored.name,
         folder: stored.folder,
         created_at: stored.created_at,
-        origin: stored.origin.map(Origin::from),
+        origin: stored.origin.and_then(StoredOrigin::into_origin),
         files,
     }
 }
@@ -719,11 +745,101 @@ mod tests {
     }
 
     #[test]
+    fn page_origin_round_trips_through_state_file() {
+        let dir = TempDir::new().unwrap();
+        let mut from_post = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        from_post.origin = Some(Origin::Page {
+            url: url::Url::parse("https://fitgirl-repacks.site/some-game/").unwrap(),
+        });
+        let mut from_paste = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        from_paste.origin = Some(Origin::Page {
+            url: url::Url::parse("https://paste.fitgirl-repacks.site/?abc#key").unwrap(),
+        });
+        let games = vec![from_post, from_paste];
+        write_state(dir.path(), &games);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded, games);
+    }
+
+    #[test]
+    fn untrusted_stored_page_url_loads_as_none_and_keeps_files() {
+        for url in [
+            "http://fitgirl-repacks.site/x/",
+            "https://evil.example/x/",
+            "https://fuckingfast.co/abc#a.rar",
+            "not a url",
+        ] {
+            let dir = TempDir::new().unwrap();
+            write_game_json(
+                dir.path(),
+                &format!(r#""origin": {{"kind": "page", "url": "{url}"}},"#),
+            );
+
+            let loaded = load_state(dir.path()).unwrap();
+
+            assert_eq!(loaded.len(), 1, "{url}");
+            assert_eq!(loaded[0].origin, None, "{url}");
+            assert_eq!(loaded[0].files.len(), 1, "{url}");
+        }
+    }
+
+    /// A `Write` that appends to a shared buffer, to capture log output.
+    #[derive(Clone, Default)]
+    struct LogBuffer(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+    impl std::io::Write for LogBuffer {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0.lock().unwrap().extend_from_slice(bytes);
+            Ok(bytes.len())
+        }
+
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn a_bad_stored_page_url_is_never_logged() {
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let dispatch = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .finish(),
+        );
+
+        for url in [
+            "https://exa mple.com/secret/path#SECRETKEY",
+            "https://evil.example/secret/path#SECRETKEY",
+            "http://fitgirl-repacks.site/secret/path#SECRETKEY",
+        ] {
+            let dir = TempDir::new().unwrap();
+            write_game_json(
+                dir.path(),
+                &format!(r#""origin": {{"kind": "page", "url": "{url}"}},"#),
+            );
+
+            let loaded =
+                tracing::dispatcher::with_default(&dispatch, || load_state(dir.path()).unwrap());
+
+            assert_eq!(loaded[0].origin, None, "{url}");
+        }
+
+        let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert!(!logs.is_empty(), "the refusal should still be logged");
+        assert!(!logs.contains("SECRETKEY"), "{logs}");
+        assert!(!logs.contains("secret"), "{logs}");
+    }
+
+    #[test]
     fn an_unknown_origin_kind_loads_the_game_without_it() {
         let dir = TempDir::new().unwrap();
         write_game_json(
             dir.path(),
-            r#""origin": {"kind": "page", "url": "https://fitgirl-repacks.site/x/"},"#,
+            r#""origin": {"kind": "from_the_future", "url": "https://fitgirl-repacks.site/x/"},"#,
         );
 
         let loaded = load_state(dir.path()).unwrap();

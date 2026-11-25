@@ -30,6 +30,7 @@ pub use manager::spawn_queue;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use url::Url;
 use uuid::Uuid;
 
 use crate::error::DownloadError;
@@ -72,13 +73,9 @@ impl Default for FileId {
 
 /// Where a game's links came from.
 ///
-/// Written to `state.json` and sent over IPC as `{"kind":"pasted"}` or
-/// `{"kind":"text_file","name":"…"}`; the variant names are part of the file
-/// format.
-///
-/// B2 note: a future `Page { url }` variant (a game imported from a FitGirl
-/// page) must pass `trust::check_trusted` before its URL is stored. B1 adds no
-/// such variant and stores no URL.
+/// Written to `state.json` and sent over IPC as `{"kind":"pasted"}`,
+/// `{"kind":"text_file","name":"…"}` or `{"kind":"page","url":"…"}`; the
+/// variant names are part of the file format.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
@@ -88,6 +85,14 @@ pub enum Origin {
     TextFile {
         /// The file's name (no folders), as shown to the user.
         name: String,
+    },
+    /// The links were imported from a FitGirl post or paste.
+    ///
+    /// The URL passed `trust::check_page_trusted` (https, a FitGirl page
+    /// host) before it was stored. A paste's URL keeps its `#key` fragment.
+    Page {
+        /// The post or paste address.
+        url: Url,
     },
 }
 
@@ -370,5 +375,19 @@ mod tests {
             Origin::Pasted
         );
         assert_eq!(serde_json::from_str::<Origin>(&from_file).unwrap(), file);
+    }
+
+    #[test]
+    fn page_origin_wire_shape_is_pinned() {
+        let url = url::Url::parse("https://paste.fitgirl-repacks.site/?abc#key").unwrap();
+        let page = Origin::Page { url };
+
+        let json = serde_json::to_string(&page).unwrap();
+
+        assert_eq!(
+            json,
+            r#"{"kind":"page","url":"https://paste.fitgirl-repacks.site/?abc#key"}"#
+        );
+        assert_eq!(serde_json::from_str::<Origin>(&json).unwrap(), page);
     }
 }
