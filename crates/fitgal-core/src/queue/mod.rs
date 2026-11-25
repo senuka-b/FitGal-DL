@@ -177,6 +177,8 @@ pub enum FailReason {
     ResolverUnavailable,
     /// Every retry failed. The error text holds the last cause.
     RetriesExhausted,
+    /// The link's host is not on the trusted list.
+    UntrustedDomain,
 }
 
 impl FailReason {
@@ -199,6 +201,7 @@ impl FailReason {
             DownloadError::DestinationExists(_) => FailReason::DestinationExists,
             DownloadError::Io(_) => FailReason::Io,
             DownloadError::RetriesExhausted { .. } => FailReason::RetriesExhausted,
+            DownloadError::UntrustedDomain { .. } => FailReason::UntrustedDomain,
         }
     }
 }
@@ -308,9 +311,23 @@ mod tests {
                 },
                 FailReason::RetriesExhausted,
             ),
+            (
+                DownloadError::UntrustedDomain {
+                    host: "evil.example".to_string(),
+                },
+                FailReason::UntrustedDomain,
+            ),
         ];
         for (error, expected) in cases {
             assert_eq!(FailReason::from_error(&error), expected, "{error}");
         }
+    }
+
+    #[test]
+    fn untrusted_domain_reason_uses_its_snake_case_name_in_the_state_file() {
+        let json = serde_json::to_string(&FailReason::UntrustedDomain).unwrap();
+        assert_eq!(json, "\"untrusted_domain\"");
+        let back: FailReason = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, FailReason::UntrustedDomain);
     }
 }
