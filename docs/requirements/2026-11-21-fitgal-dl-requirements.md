@@ -111,7 +111,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
 ### 5.1 Adding links
 - **FR-1.** A paste box accepts plain text with one link per line. Leading `- ` bullets and blank lines are tolerated. HTML pasted from a web page is also accepted, with links taken from `href` attributes.
 - **FR-2.** Only `https://fuckingfast.co/…` and `https://www.fuckingfast.co/…` links are accepted. Each other line is listed as rejected, with a reason. Duplicates within the batch, or links already in the queue, are flagged.
-- **FR-2a. Trusted domains only (must, owner 2026-11-25).** The app never fetches or downloads from an untrusted domain. One fixed allowlist, in code, defines the trusted domains:
+- **FR-2a. Trusted domains only (must, owner 2026-11-25).** The app never fetches or downloads from an untrusted domain. Two fixed allowlists, in code (downloads and pages), define the trusted domains:
   - Links and downloads: `fuckingfast.co`, `www.fuckingfast.co`, and the download host `dl.fuckingfast.co`.
   - Page import (B2): `fitgirl-repacks.site` and `paste.fitgirl-repacks.site`, a separate page allowlist.
   - Matching is exact on the host name after URL parsing, over `https` only. No suffix or substring matching, so `fuckingfast.co.evil.com`, `fitgirl-repacks.site.cc` and `fuckingfast.com` are all untrusted.

@@ -9,17 +9,17 @@
 
 use url::Url;
 
-/// The only hosts we request: the two page hosts and the download host.
+/// The download-side hosts: the two link hosts and the download host.
 pub const TRUSTED_HOSTS: [&str; 3] = ["fuckingfast.co", "www.fuckingfast.co", "dl.fuckingfast.co"];
 
-/// The page hosts a pasted link may use; a subset of [`TRUSTED_HOSTS`].
+/// The `fuckingfast.co` hosts a pasted link may use; a subset of [`TRUSTED_HOSTS`].
 pub const LINK_HOSTS: [&str; 2] = ["fuckingfast.co", "www.fuckingfast.co"];
 
 /// The FitGirl hosts a page or paste may be fetched from. Separate from
 /// [`TRUSTED_HOSTS`]: nothing here is a download host.
 pub const PAGE_HOSTS: [&str; 2] = ["fitgirl-repacks.site", "paste.fitgirl-repacks.site"];
 
-/// A URL that failed [`check_trusted`]. Holds the host text only, never the
+/// A URL that failed [`check_trusted`] or [`check_page_trusted`]. Holds the host text only, never the
 /// path, query, fragment or userinfo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("untrusted domain: {host}")]
