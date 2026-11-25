@@ -177,7 +177,7 @@ pub enum FailReason {
     ResolverUnavailable,
     /// Every retry failed. The error text holds the last cause.
     RetriesExhausted,
-    /// The link's host is not on the trusted list.
+    /// The download URL or one of its redirects pointed at a host that is not on the trusted list.
     UntrustedDomain,
 }
 
