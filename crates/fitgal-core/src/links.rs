@@ -40,9 +40,6 @@ impl ParsedLink {
     }
 }
 
-/// The only hosts we accept. `url` lowercases hosts, so `FuckingFast.CO` matches too.
-const ALLOWED_HOSTS: [&str; 2] = ["fuckingfast.co", "www.fuckingfast.co"];
-
 /// Characters Windows forbids in file names. Control characters are handled separately.
 const ILLEGAL_FILENAME_CHARS: [char; 9] = ['<', '>', ':', '"', '/', '\\', '|', '?', '*'];
 
@@ -78,10 +75,11 @@ fn strip_bullet(text: &str) -> &str {
     }
 }
 
-/// Accepts only `fuckingfast.co` and `www.fuckingfast.co`.
+/// Accepts only the hosts in [`crate::trust::LINK_HOSTS`]; anything else, including
+/// the download host, is a wrong host.
 fn check_host(url: &Url) -> Result<(), LinkError> {
     let host: &str = url.host_str().unwrap_or("");
-    if ALLOWED_HOSTS.contains(&host) {
+    if crate::trust::LINK_HOSTS.contains(&host) {
         Ok(())
     } else {
         Err(LinkError::WrongHost(host.to_string()))
@@ -444,6 +442,35 @@ mod tests {
             parse_link("https://fuckingfast.co.evil.net/abc123def456#a.rar"),
             Err(LinkError::WrongHost(_))
         ));
+    }
+
+    #[test]
+    fn the_download_host_cannot_be_pasted() {
+        assert_eq!(
+            parse_link("https://dl.fuckingfast.co/abc#f.rar"),
+            Err(LinkError::WrongHost("dl.fuckingfast.co".to_string()))
+        );
+    }
+
+    #[test]
+    fn look_alike_link_hosts_are_wrong_host() {
+        for link in [
+            "https://fuckingfast.co.evil.com/a#x",
+            "https://evilfuckingfast.co/a#x",
+            "https://fuckingfast.co./a#x",
+        ] {
+            assert!(matches!(parse_link(link), Err(LinkError::WrongHost(_))));
+        }
+    }
+
+    #[test]
+    fn a_batch_row_for_the_download_host_is_wrong_host() {
+        let batch = parse_batch("https://dl.fuckingfast.co/a#x", &no_known_ids());
+        assert_eq!(batch.rows.len(), 1);
+        let (_, reason, message) = rejection(&batch.rows[0]);
+        assert_eq!(reason, RejectReason::WrongHost);
+        assert!(message.contains("dl.fuckingfast.co"));
+        assert!(!message.contains("/a"));
     }
 
     #[test]

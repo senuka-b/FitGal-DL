@@ -23,8 +23,8 @@ pub enum LinkError {
     #[error("only https links are supported (got {0})")]
     NotHttps(String),
 
-    /// The URL points at a host other than `fuckingfast.co` / `www.fuckingfast.co`.
-    #[error("only fuckingfast.co links are supported (got {0})")]
+    /// The URL points at a host that is not a pasteable link host (the value is the host).
+    #[error("untrusted domain: {0} (only fuckingfast.co links are accepted)")]
     WrongHost(String),
 
     /// The path is not a single alphanumeric file id (the value is the path).
@@ -90,6 +90,14 @@ pub enum ResolveError {
     /// it exists so a cancel cannot be mistaken for a dead worker.
     #[error("the resolution was cancelled")]
     Cancelled,
+
+    /// The URL's host is not on the trusted list. The value is the host
+    /// only, never the path.
+    #[error("untrusted domain: {host}")]
+    UntrustedDomain {
+        /// The offending host.
+        host: String,
+    },
 }
 
 /// Why the queue's files could not be read or written.
@@ -182,6 +190,14 @@ pub enum DownloadError {
         /// Why the last attempt failed.
         last: Box<DownloadError>,
     },
+
+    /// The URL's host is not on the trusted list. The value is the host
+    /// only, never the path. Retrying cannot help.
+    #[error("untrusted domain: {host}")]
+    UntrustedDomain {
+        /// The offending host.
+        host: String,
+    },
 }
 
 impl DownloadError {
@@ -202,7 +218,8 @@ impl DownloadError {
             | DownloadError::SizeMismatch { .. }
             | DownloadError::DestinationExists(_)
             | DownloadError::Io(_)
-            | DownloadError::RetriesExhausted { .. } => false,
+            | DownloadError::RetriesExhausted { .. }
+            | DownloadError::UntrustedDomain { .. } => false,
         }
     }
 }
@@ -216,6 +233,7 @@ impl From<ResolveError> for DownloadError {
             ResolveError::GoRejected {
                 status: 404 | 410, ..
             } => DownloadError::FileRemoved,
+            ResolveError::UntrustedDomain { host } => DownloadError::UntrustedDomain { host },
             ResolveError::BrowserNotFound
             | ResolveError::NoAppDataDir
             | ResolveError::BadConfig(_)
@@ -229,6 +247,14 @@ impl From<ResolveError> for DownloadError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn wrong_host_message_names_the_host_only() {
+        assert_eq!(
+            LinkError::WrongHost("fuckingfast.com".to_string()).to_string(),
+            "untrusted domain: fuckingfast.com (only fuckingfast.co links are accepted)"
+        );
+    }
 
     #[test]
     fn go_rejected_404_and_410_become_file_removed() {
@@ -319,9 +345,32 @@ mod tests {
                 attempts: 5,
                 last: Box::new(DownloadError::Network("x".to_string())),
             },
+            DownloadError::UntrustedDomain {
+                host: "evil.example".to_string(),
+            },
         ];
         for error in &not_retryable {
             assert!(!error.is_retryable(), "{error} should not be retryable");
         }
+    }
+
+    #[test]
+    fn untrusted_domain_resolve_error_becomes_the_download_error() {
+        let error = DownloadError::from(ResolveError::UntrustedDomain {
+            host: "evil.example".into(),
+        });
+        assert!(
+            matches!(&error, DownloadError::UntrustedDomain { host } if host == "evil.example")
+        );
+        assert!(!error.is_retryable());
+        assert_eq!(error.to_string(), "untrusted domain: evil.example");
+    }
+
+    #[test]
+    fn untrusted_domain_is_not_swallowed_by_the_catch_all_resolve_arm() {
+        let error = DownloadError::from(ResolveError::UntrustedDomain {
+            host: "evil.example".into(),
+        });
+        assert!(!matches!(error, DownloadError::Resolve(_)));
     }
 }

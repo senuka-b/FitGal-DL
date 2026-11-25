@@ -10,5 +10,6 @@ pub mod links;
 pub mod queue;
 pub mod resolve;
 pub mod store;
+pub mod trust;
 
 pub use error::{DownloadError, LinkError, ResolveError, StoreError};

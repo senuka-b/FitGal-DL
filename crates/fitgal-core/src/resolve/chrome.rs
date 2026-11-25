@@ -32,6 +32,7 @@ use super::{BrowserCookie, LinkResolver, Resolved};
 use crate::error::ResolveError;
 use crate::links::ParsedLink;
 use crate::store::{DEFAULT_TOKEN_WAIT_SECS, Settings};
+use crate::trust::{Untrusted, check_trusted};
 
 /// Environment variable that overrides browser discovery with an explicit path.
 pub const BROWSER_ENV_VAR: &str = "FITGAL_BROWSER";
@@ -586,7 +587,11 @@ async fn post_go(page: &Page, link: &ParsedLink, token: &str) -> Result<Url, Res
 
     match response.redirect {
         Some(redirect) if response.status == 200 && !redirect.is_empty() => {
-            direct_url_from(link, &redirect)
+            direct_url_from(link, &redirect).inspect_err(|error| {
+                if let ResolveError::UntrustedDomain { host } = error {
+                    tracing::warn!(host = %host, "untrusted domain rejected");
+                }
+            })
         }
         _ => Err(ResolveError::GoRejected {
             status: response.status,
@@ -597,10 +602,15 @@ async fn post_go(page: &Page, link: &ParsedLink, token: &str) -> Result<Url, Res
 
 /// Turns the `Hx-Redirect` value into a URL. htmx allows a redirect relative to
 /// the page, so it is joined onto the link (an absolute value stays as it is).
+/// The result must also be on the trusted list, so a host answer cannot choose
+/// where the file is downloaded from.
 fn direct_url_from(link: &ParsedLink, redirect: &str) -> Result<Url, ResolveError> {
-    link.url()
+    let url = link
+        .url()
         .join(redirect)
-        .map_err(|_| ResolveError::BadRedirect)
+        .map_err(|_| ResolveError::BadRedirect)?;
+    check_trusted(&url).map_err(|Untrusted { host }| ResolveError::UntrustedDomain { host })?;
+    Ok(url)
 }
 
 /// Wraps a JSON value as a CDP call argument.
@@ -737,6 +747,28 @@ mod tests {
         let error = direct_url_from(&link(), "https://[::1/secret").unwrap_err();
         assert!(matches!(error, ResolveError::BadRedirect));
         assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn an_outside_host_is_untrusted() {
+        let error = direct_url_from(&link(), "https://evil.example/dl/secret").unwrap_err();
+        assert!(matches!(&error, ResolveError::UntrustedDomain { host } if host == "evil.example"));
+        assert!(!error.to_string().contains("secret"));
+    }
+
+    #[test]
+    fn a_protocol_relative_url_to_an_outside_host_is_untrusted() {
+        let error = direct_url_from(&link(), "//evil.example/dl/secret").unwrap_err();
+        assert!(matches!(&error, ResolveError::UntrustedDomain { host } if host == "evil.example"));
+    }
+
+    #[test]
+    fn an_http_download_url_is_untrusted() {
+        let error = direct_url_from(&link(), "http://dl.fuckingfast.co/dl/secret").unwrap_err();
+        assert!(matches!(
+            &error,
+            ResolveError::UntrustedDomain { host } if host == "dl.fuckingfast.co (not https)"
+        ));
     }
 
     #[test]

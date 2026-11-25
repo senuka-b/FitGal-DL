@@ -110,6 +110,12 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
 ### 5.1 Adding links
 - **FR-1.** A paste box accepts plain text with one link per line. Leading `- ` bullets and blank lines are tolerated. HTML pasted from a web page is also accepted, with links taken from `href` attributes.
 - **FR-2.** Only `https://fuckingfast.co/…` and `https://www.fuckingfast.co/…` links are accepted. Each other line is listed as rejected, with a reason. Duplicates within the batch, or links already in the queue, are flagged.
+- **FR-2a. Trusted domains only (must, owner 2026-11-25).** The app never fetches or downloads from an untrusted domain. One fixed allowlist, in code, defines the trusted domains:
+  - Links and downloads: `fuckingfast.co`, `www.fuckingfast.co`, and the download host `dl.fuckingfast.co`.
+  - Page import (B2, when built): `fitgirl-repacks.site` and `paste.fitgirl-repacks.site`.
+  - Matching is exact on the host name after URL parsing, over `https` only. No suffix or substring matching, so `fuckingfast.co.evil.com`, `fitgirl-repacks.site.cc` and `fuckingfast.com` are all untrusted.
+  - Every URL is checked at each step where it enters: pasted or imported links, links read from an imported page, and the direct URL from `Hx-Redirect` (including any HTTP redirect the download follows). A URL that fails is never requested.
+  - A rejected URL shows a visible warning naming the untrusted domain: in the paste or import list for links, and as a non-retryable file error for a direct URL or redirect. It is also logged (path redacted, §3).
 - **FR-3.** `file_id` is parsed with a URL parser (the `url` crate): the first path segment, ignoring any query string or trailing slash. The filename is the percent-decoded fragment, with characters illegal on Windows (`<>:"/\|?*` and control characters) replaced by `_`. A link with no fragment is rejected in Phase 1 **(builder call)**.
 - **FR-4.** The game name is suggested from the first filename. The app strips `.partNN.rar` / `.rar`, `_--_fitgirl-repacks.site_--_`, and replaces `_` with a space. The user can edit the name and the folder before confirming.
 - **FR-5.** Text files of links can also be imported, with the same rules.
@@ -321,6 +327,20 @@ These are deliberately left open. Each is a time-boxed spike, and its result goe
 | 4 — Launcher | Run games. On Linux, run Windows games through Wine/Proton |
 
 Phase 1 must keep `Game` as the central entity, so later phases add fields and modules rather than migrations of concept. The state file carries a `schema_version`.
+
+### 11.1 Backlog (owner, 2026-11-25; not yet specified)
+
+Each item gets its own spec before any code. Phase placement is decided at spec time.
+
+- **B1 — Where links came from.** Every game, and every file in it, shows a clear origin: the page or paste the links were taken from (for example the FitGirl page URL, a paste URL, a `.txt` file name, or "pasted by hand"). The origin is stored with the game, so the user can always tell which download belongs to what.
+- **B2 — Import from a FitGirl page.** The user pastes a repack page link and the app collects its `fuckingfast.co` links.
+  - **Only `https://fitgirl-repacks.site/…` is accepted** (with its `paste.fitgirl-repacks.site` link pages). Every other domain is rejected; look-alikes (`fitgirlrepacks.co`, `fitgirl-repacks.cc`, `fitgirl-repacks.website`, …) are fake sites **(owner)**.
+  - Flow: open the page (for example `https://fitgirl-repacks.site/the-last-of-us-part-1/`) → under "Download Mirrors (Direct Links)", follow "Filehoster: FuckingFast" → a paste page opens (for example `https://paste.fitgirl-repacks.site/?<id>#<key>`) listing every `fuckingfast.co` link under "Download links" → those links feed the normal batch parser (FR-1–FR-4), with the page as the origin (B1).
+  - The paste page decrypts its content in the browser using the key after `#` (the key never reaches the server). How the app reads it, through the CDP browser or by decrypting itself, is an experiment for the spec.
+  - B2 widens NFR-7: traffic to `fitgirl-repacks.site` and `paste.fitgirl-repacks.site` is allowed, and only when the user imports a page.
+- **B3 — Selective download.** Before anything starts, a large, clear screen lists every file of the batch with a checkbox (checked by default), showing the filename prominently and the URL as secondary detail. Only checked files are added. The layout is decided at spec time.
+- **Test data limit (owner).** No test session downloads more than 100 MB, and no test download runs without the owner's explicit permission. Import tests (B2) fetch pages only.
+- B1–B3 are bound by FR-2a: nothing outside the trusted-domain allowlist is fetched.
 
 ## 12. Development process and tooling
 
