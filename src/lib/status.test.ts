@@ -307,6 +307,11 @@ describe("scheduled statuses", () => {
     expect(fileStatusText(waiting, null)).toBe("waiting for schedule");
     expect(fileStatusText(waiting, null, "05:00")).toBe("waiting for schedule · opens 05:00");
   });
+  it("leaves out the word opens when the opening is on another day", () => {
+    const waiting = file("WaitingForSchedule", 45);
+    expect(fileStatusText(waiting, null, "Fri 01:26")).toBe("waiting for schedule · Fri 01:26");
+    expect(sidebarLine([waiting], {}, "Fri 01:26").text).toBe("waiting for schedule · Fri 01:26");
+  });
   it("counts waiting files after active and before queued", () => {
     const files = [file("Queued"), file("WaitingForSchedule"), file("WaitingForSchedule"), file("Downloading")];
     expect(countSummary(files)).toEqual([

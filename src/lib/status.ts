@@ -126,6 +126,13 @@ export function failReasonWord(reason: FailReason): string {
   }
 }
 
+/** "waiting for schedule", with the next opening: `· opens 05:00` today, `· Fri 05:00` on another day (it must fit a narrow column). */
+function waitingText(opensAt: string | null): string {
+  if (opensAt === null) return "waiting for schedule";
+  const opening = /^\d/.test(opensAt) ? `opens ${opensAt}` : opensAt;
+  return `waiting for schedule · ${opening}`;
+}
+
 /** Percent text for a file, or `null` when it has no bytes yet or the total is unknown. */
 function filePercentText(file: FileView): string | null {
   if (file.bytes_total === null || file.bytes_total <= 0 || file.bytes_done <= 0) return null;
@@ -152,7 +159,7 @@ export function fileStatusText(file: FileView, speed: number | null, opensAt: st
     case "Done":
       return "done";
     case "WaitingForSchedule":
-      return opensAt === null ? "waiting for schedule" : `waiting for schedule · opens ${opensAt}`;
+      return waitingText(opensAt);
     case "Paused":
       return ["paused", filePercentText(file)].filter(Boolean).join(" · ");
     case "Downloading": {
@@ -331,7 +338,7 @@ export function sidebarLine(files: FileView[], speeds: Speeds, opensAt: string |
     case "Retrying":
       return { text: `retrying · ${percent}`, key, failedNote };
     case "WaitingForSchedule": {
-      const text = opensAt === null ? "waiting for schedule" : `waiting for schedule · opens ${opensAt}`;
+      const text = waitingText(opensAt);
       return { text, key, failedNote: null };
     }
     case "Paused":

@@ -161,11 +161,10 @@
     color: var(--text);
   }
 
+  /* Wraps rather than clipping: "waiting for schedule · Fri 01:26" must keep its time. */
   .line {
     font-size: var(--fs-small);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   .paste {
