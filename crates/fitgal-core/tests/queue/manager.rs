@@ -7,7 +7,8 @@ use std::time::{Duration, Instant};
 use fitgal_core::download::RetryPolicy;
 use fitgal_core::links::parse_link;
 use fitgal_core::queue::{
-    AddError, FailReason, File, FileId, FileStatus, Game, GameId, QueueError, QueueEvent, Target,
+    AddError, FailReason, File, FileId, FileStatus, Game, GameId, Origin, QueueError, QueueEvent,
+    Target,
 };
 use fitgal_core::store::{DEFAULT_CONCURRENT, SETTINGS_FILE, STATE_FILE, encode_state};
 use tempfile::TempDir;
@@ -52,6 +53,36 @@ async fn a_file_view_carries_the_links_file_id() {
 
     let snapshot = rig.queue.snapshot().await.unwrap();
     assert_eq!(file_named(&snapshot, "a.rar").link_id, "idarar");
+}
+
+#[tokio::test]
+async fn a_game_view_shows_its_origin_and_release() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let links = vec![
+        link("setup-FIXED.exe"),
+        link("The_Last_of_Us_-_Part_I_--_fitgirl-repacks.site_--_.part01.rar"),
+    ];
+    let origin = Origin::TextFile {
+        name: "tlou.txt".to_string(),
+    };
+
+    rig.queue
+        .add_game(
+            "The Last of Us".to_string(),
+            game_dir(dir.path(), "tlou"),
+            links,
+            origin.clone(),
+        )
+        .await
+        .unwrap();
+
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    assert_eq!(snapshot.games[0].origin, Some(origin));
+    assert_eq!(
+        snapshot.games[0].release.as_deref(),
+        Some("The Last of Us - Part I")
+    );
 }
 
 // ---------- slots ----------
@@ -490,7 +521,12 @@ async fn add_game_rejects_a_folder_in_use_a_duplicate_link_and_no_links() {
 
     let same_folder = rig
         .queue
-        .add_game("Two".to_string(), folder, vec![link("b.rar")])
+        .add_game(
+            "Two".to_string(),
+            folder,
+            vec![link("b.rar")],
+            Origin::Pasted,
+        )
         .await;
     let same_link = rig
         .queue
@@ -498,6 +534,7 @@ async fn add_game_rejects_a_folder_in_use_a_duplicate_link_and_no_links() {
             "Three".to_string(),
             game_dir(dir.path(), "three"),
             vec![link("a.rar")],
+            Origin::Pasted,
         )
         .await;
     let twice = rig
@@ -506,11 +543,17 @@ async fn add_game_rejects_a_folder_in_use_a_duplicate_link_and_no_links() {
             "Four".to_string(),
             game_dir(dir.path(), "four"),
             vec![link("c.rar"), link("c.rar")],
+            Origin::Pasted,
         )
         .await;
     let none = rig
         .queue
-        .add_game("Five".to_string(), game_dir(dir.path(), "five"), Vec::new())
+        .add_game(
+            "Five".to_string(),
+            game_dir(dir.path(), "five"),
+            Vec::new(),
+            Origin::Pasted,
+        )
         .await;
 
     assert_eq!(same_folder, Err(QueueError::Add(AddError::FolderInUse)));
@@ -535,6 +578,7 @@ async fn add_game_rejects_two_links_with_the_same_file_name() {
             "One".to_string(),
             game_dir(dir.path(), "one"),
             vec![first, second],
+            Origin::Pasted,
         )
         .await;
     let cased = rig
@@ -543,6 +587,7 @@ async fn add_game_rejects_two_links_with_the_same_file_name() {
             "Two".to_string(),
             game_dir(dir.path(), "two"),
             vec![shouting, quiet],
+            Origin::Pasted,
         )
         .await;
 

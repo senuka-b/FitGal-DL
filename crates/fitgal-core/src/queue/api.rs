@@ -15,7 +15,7 @@ use tokio::sync::{broadcast, mpsc, oneshot};
 
 use super::state::GameStatus;
 use super::worker::{ResolverClient, WorkerEvent};
-use super::{FileId, FileStatus, GameId};
+use super::{FileId, FileStatus, GameId, Origin};
 use crate::download::RetryPolicy;
 use crate::links::ParsedLink;
 
@@ -43,6 +43,8 @@ pub enum Command {
         folder: PathBuf,
         /// The files' links, in paste order.
         links: Vec<ParsedLink>,
+        /// Where the links came from.
+        origin: Origin,
         /// Receives the new game's id, or why it was refused.
         reply: oneshot::Sender<Result<GameId, AddError>>,
     },
@@ -162,6 +164,11 @@ pub struct GameView {
     pub bytes_total: Option<u64>,
     /// The files, in paste order.
     pub files: Vec<FileView>,
+    /// Where the links came from; `None` for a game saved before origins were recorded.
+    pub origin: Option<Origin>,
+    /// The release name taken from the tagged file names, if any carries one.
+    /// Derived each time the view is built, never stored.
+    pub release: Option<String>,
 }
 
 /// The numbers that change while a file downloads.
@@ -236,12 +243,14 @@ impl QueueHandle {
         name: String,
         folder: PathBuf,
         links: Vec<ParsedLink>,
+        origin: Origin,
     ) -> Result<GameId, QueueError> {
         let (reply, answer) = oneshot::channel();
         self.send(Command::AddGame {
             name,
             folder,
             links,
+            origin,
             reply,
         })
         .await?;

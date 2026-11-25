@@ -28,8 +28,8 @@ use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
 use fitgal_core::links::{ParsedLink, parse_link};
 use fitgal_core::queue::worker::spawn_resolver_worker;
 use fitgal_core::queue::{
-    FileId, FileStatus, FileView, QueueConfig, QueueEvent, QueueHandle, QueueSnapshot, Target,
-    spawn_queue,
+    FileId, FileStatus, FileView, Origin, QueueConfig, QueueEvent, QueueHandle, QueueSnapshot,
+    Target, spawn_queue,
 };
 use fitgal_core::resolve::{ChromeOptions, ChromeResolver};
 use fitgal_core::store::{Settings, app_data_dir, load_settings};
@@ -116,7 +116,10 @@ async fn main() {
     };
 
     if let Some(game) = new_game {
-        match queue.add_game(game.name, game.folder, game.links).await {
+        match queue
+            .add_game(game.name, game.folder, game.links, Origin::Pasted)
+            .await
+        {
             Ok(id) => println!("added game {id:?}"),
             Err(error) => eprintln!("could not add the game: {error}"),
         }

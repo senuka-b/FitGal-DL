@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use fitgal_core::links::{ParsedBatch, ParsedLink, parse_batch, parse_link};
-use fitgal_core::queue::{GameId, QueueSnapshot, Target};
+use fitgal_core::queue::{GameId, Origin, QueueSnapshot, Target};
 use fitgal_core::store::Settings;
 use serde::Serialize;
 use tauri::{AppHandle, State};
@@ -95,7 +95,10 @@ pub async fn add_game(
     links: Vec<String>,
 ) -> Result<GameId, AppError> {
     let (name, links) = validate_new_game(&name, &folder, &links)?;
-    let id: GameId = state.queue.add_game(name, folder, links).await?;
+    let id: GameId = state
+        .queue
+        .add_game(name, folder, links, Origin::Pasted)
+        .await?;
     state.queue.start(Target::Game(id)).await?;
     Ok(id)
 }
