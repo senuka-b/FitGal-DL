@@ -10,11 +10,13 @@
   interface Props {
     files: FileView[];
     speeds: Speeds;
+    /** Opening time of the download window (`HH:MM`), or null when it is off. */
+    opensAt: string | null;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
   }
 
-  let { files, speeds, run, onRemove }: Props = $props();
+  let { files, speeds, opensAt, run, onRemove }: Props = $props();
 
   const summary = $derived(countSummary(files));
 </script>
@@ -30,7 +32,7 @@
   </header>
   <ul>
     {#each files as file (file.id)}
-      <FileRow {file} speed={speeds[file.id] ?? null} {run} {onRemove} />
+      <FileRow {file} speed={speeds[file.id] ?? null} {opensAt} {run} {onRemove} />
     {/each}
   </ul>
 </section>

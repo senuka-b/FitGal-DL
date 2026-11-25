@@ -14,11 +14,13 @@
     file: FileView;
     /** Current speed in bytes per second, or null when unknown. */
     speed: number | null;
+    /** Opening time of the download window (`HH:MM`), or null when it is off. */
+    opensAt: string | null;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
   }
 
-  let { file, speed, run, onRemove }: Props = $props();
+  let { file, speed, opensAt, run, onRemove }: Props = $props();
 
   const key = $derived(fileStatusKey(file.status));
   const percent = $derived(
@@ -75,7 +77,7 @@
   <div class="bar">
     <ProgressBar {segments} accent="var(--status)" size="thin" {percent} label={file.filename} />
   </div>
-  <span class="status num">{fileStatusText(file, speed)}</span>
+  <span class="status num">{fileStatusText(file, speed, opensAt)}</span>
   <span class="actions">
     {#each fileActions(file) as action (action)}
       <button type="button" aria-describedby="file-{file.id}" onclick={() => perform(action)}>

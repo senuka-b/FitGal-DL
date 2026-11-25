@@ -3,14 +3,24 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "../api";
-  import type { Settings } from "../api";
+  import type { Schedule, Settings } from "../api";
+  import {
+    DAY_NAMES,
+    isEmptyWindow,
+    minutesToTime,
+    timeToMinutes,
+    toggleDay,
+    windowSummary,
+  } from "../window";
 
   interface Props {
     /** Back to the library. */
     onClose: () => void;
+    /** Called with the window setting the backend kept after a save. */
+    onSaved: (schedule: Schedule) => void;
   }
 
-  let { onClose }: Props = $props();
+  let { onClose, onSaved }: Props = $props();
 
   let settings: Settings | null = $state(null);
   let errorText = $state("");
@@ -34,6 +44,19 @@
     saved = false;
   }
 
+  /** Sets the window's start or end from a time input; an unfinished time is ignored. */
+  function setMinute(field: "start_minute" | "end_minute", text: string): void {
+    const minutes = timeToMinutes(text);
+    if (settings && minutes !== null) settings.schedule[field] = minutes;
+  }
+
+  /** Flips one weekday button. */
+  function flipDay(index: number): void {
+    if (!settings) return;
+    settings.schedule.days = toggleDay(settings.schedule.days, index);
+    touched();
+  }
+
   /** Lets the user choose the download root in the system folder dialog. */
   async function pickRoot(): Promise<void> {
     try {
@@ -55,6 +78,7 @@
     errorText = "";
     try {
       settings = await api.setSettings({ ...settings });
+      onSaved(settings.schedule);
       saved = true;
     } catch (error) {
       errorText = api.errorMessage(error);
@@ -152,6 +176,54 @@
         </label>
         <p class="hint">Applies now.</p>
       </div>
+
+      <fieldset>
+        <legend>Download window</legend>
+        <label class="check">
+          <input type="checkbox" bind:checked={settings.schedule.enabled} />
+          Use a download window
+        </label>
+        <div class="times">
+          <label>
+            From
+            <input
+              type="time"
+              value={minutesToTime(settings.schedule.start_minute)}
+              disabled={!settings.schedule.enabled}
+              oninput={(event) => setMinute("start_minute", event.currentTarget.value)}
+            />
+          </label>
+          <label>
+            To
+            <input
+              type="time"
+              value={minutesToTime(settings.schedule.end_minute)}
+              disabled={!settings.schedule.enabled}
+              oninput={(event) => setMinute("end_minute", event.currentTarget.value)}
+            />
+          </label>
+        </div>
+        <div class="days" role="group" aria-label="Days the window opens">
+          {#each DAY_NAMES as day, index (day)}
+            <button
+              type="button"
+              aria-pressed={settings.schedule.days[index]}
+              disabled={!settings.schedule.enabled}
+              onclick={() => flipDay(index)}
+            >
+              {day}
+            </button>
+          {/each}
+        </div>
+        <p class="hint" class:never={settings.schedule.enabled && isEmptyWindow(settings.schedule)} role="status">
+          {#if settings.schedule.enabled}
+            {windowSummary(settings.schedule)}
+          {:else}
+            Off: games run whenever you start them.
+          {/if}
+        </p>
+        <p class="hint">Applies now.</p>
+      </fieldset>
 
       <div class="actions">
         <button type="submit" class="save" disabled={saving}>Save</button>
@@ -268,6 +340,75 @@
   .saved {
     color: var(--st-done-text);
     font-size: var(--fs-small);
+  }
+
+  fieldset {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  legend {
+    padding: 0;
+    margin-bottom: var(--sp-2);
+    font-size: var(--fs-body);
+  }
+
+  .times {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-4);
+  }
+
+  .times label {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  input[type="time"] {
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--text-faint);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font-figures);
+    font-size: var(--fs-body);
+    font-variant-numeric: tabular-nums;
+  }
+
+  input:disabled {
+    opacity: 0.5;
+  }
+
+  .days {
+    display: flex;
+    flex-wrap: wrap;
+    gap: var(--sp-1);
+  }
+
+  .days button {
+    min-width: 48px;
+    padding: var(--sp-2) var(--sp-3);
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+  }
+
+  .days button[aria-pressed="true"] {
+    border-color: var(--st-scheduled);
+    color: var(--st-scheduled-text);
+  }
+
+  button:disabled {
+    opacity: 0.5;
+  }
+
+  .never {
+    color: var(--st-failed-text);
   }
 
   button {

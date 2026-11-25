@@ -5,7 +5,7 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import * as api from "../api";
-  import type { BatchRow, FetchedPage, GameId, Origin, ParseResult } from "../api";
+  import type { BatchRow, FetchedPage, GameId, Origin, ParseResult, Schedule } from "../api";
   import { nextSource } from "../origin";
   import { buildReview, plan } from "../choose";
   import {
@@ -26,9 +26,11 @@
     onClose: () => void;
     /** Called with the id of the game that was just added. */
     onAdded: (id: GameId) => void;
+    /** The download window setting; the switch needs it turned on. */
+    schedule: Schedule;
   }
 
-  let { open, onClose, onAdded }: Props = $props();
+  let { open, onClose, onAdded, schedule }: Props = $props();
 
   /** How long typing must pause before the text is parsed. */
   const DEBOUNCE_MS = 300;
@@ -47,6 +49,8 @@
   let unchecked = $state<Set<string>>(new Set());
   /** True while the "Choose files" review is open. */
   let choosing = $state(false);
+  /** The "Only download in the schedule window" switch; applies to every game added. */
+  let scheduled = $state(false);
 
   /** What each page answered, by page URL, for the whole dialog session. */
   const known = new Map<string, FetchedPage>();
@@ -204,6 +208,7 @@
     error = "";
     addError = "";
     unchecked = new Set();
+    scheduled = false;
     choosing = false;
     nameEdited = false;
     folderEdited = false;
@@ -236,12 +241,13 @@
     if (adding || busy) return;
     const calls = plan(review, selection, several, name, folder, source);
     if (calls.length === 0) return;
+    const onlyInWindow: boolean = scheduled && schedule.enabled;
     adding = true;
     addError = "";
     let first: GameId | null = null;
     try {
       for (const call of calls) {
-        const id = await api.addGame(call.name, call.folder, call.links, call.origin);
+        const id = await api.addGame(call.name, call.folder, call.links, call.origin, onlyInWindow);
         first ??= id;
       }
       reset();
@@ -331,6 +337,16 @@
           </div>
         </div>
       {/if}
+
+      <div class="schedule">
+        <label class="check">
+          <input type="checkbox" bind:checked={scheduled} disabled={!schedule.enabled} />
+          Only download in the schedule window
+        </label>
+        {#if !schedule.enabled}
+          <p class="summary">Turn on the download window in Settings first</p>
+        {/if}
+      </div>
     {/if}
 
     {#if error || addError}
@@ -470,6 +486,28 @@
     color: var(--text-muted);
     font-size: var(--fs-small);
     overflow-wrap: anywhere;
+  }
+
+  .schedule {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
+  .check {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-2);
+    font-size: var(--fs-body);
+  }
+
+  .check input {
+    width: auto;
+    margin: 0;
+  }
+
+  .check:has(input:disabled) {
+    color: var(--text-faint);
   }
 
   .visually-hidden {

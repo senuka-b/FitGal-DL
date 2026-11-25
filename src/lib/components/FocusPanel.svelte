@@ -2,7 +2,7 @@
      progress bar, game buttons, and the list of its files. -->
 <script lang="ts">
   import * as api from "../api";
-  import type { GameView } from "../api";
+  import type { GameView, Schedule } from "../api";
   import { gameAccent } from "../color";
   import { DASH, formatBytes, formatDuration, formatPercent, formatSpeed } from "../format";
   import {
@@ -16,6 +16,7 @@
   } from "../status";
   import type { PrimaryAction, Speeds } from "../status";
   import { originLine, originTooltip } from "../origin";
+  import { opensAtText, windowLabel } from "../window";
   import type { RemoveRequest, Run } from "../ui";
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
@@ -26,9 +27,14 @@
     speeds: Speeds;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
+    /** The download window setting. */
+    schedule: Schedule;
   }
 
-  let { game, speeds, run, onRemove }: Props = $props();
+  let { game, speeds, run, onRemove, schedule }: Props = $props();
+  const opensAt = $derived(opensAtText(schedule));
+  /** The switch cannot be turned on while the window is off; a scheduled game can always be turned off. */
+  const scheduleLocked = $derived(!schedule.enabled && !game.scheduled);
 
   const accent = $derived(gameAccent(game));
   const files = $derived(game.files);
@@ -156,6 +162,16 @@
         </button>
         <button
           type="button"
+          class:scheduled={game.scheduled}
+          disabled={scheduleLocked}
+          aria-describedby={scheduleLocked ? "schedule-hint" : undefined}
+          onclick={() => void run(() => api.setGameScheduled(game.id, !game.scheduled))}
+        >
+          {game.scheduled ? "SCHEDULED" : "NOT SCHEDULED"}
+          <span class="window num">{windowLabel(schedule)}</span>
+        </button>
+        <button
+          type="button"
           title="Shortcut: Delete"
           aria-keyshortcuts="Delete"
           onclick={() => onRemove({ target: { game: game.id }, name: game.name })}
@@ -163,9 +179,12 @@
           REMOVE
         </button>
       </div>
+      {#if scheduleLocked}
+        <p class="hint" id="schedule-hint">Turn on the download window in Settings first</p>
+      {/if}
     </div>
 
-    <FileList {files} {speeds} {run} {onRemove} />
+    <FileList {files} {speeds} {opensAt} {run} {onRemove} />
   {/if}
 </section>
 
@@ -334,5 +353,32 @@
 
   .buttons .amber:hover {
     background: color-mix(in srgb, var(--st-waiting) 14%, transparent);
+  }
+
+  /* Scheduled: orchid outline, the same way the amber button marks "waiting for you". */
+  .buttons .scheduled,
+  .buttons .scheduled:hover {
+    border-color: var(--st-scheduled);
+    color: var(--st-scheduled-text);
+  }
+
+  .buttons button:disabled {
+    border-color: var(--rule-strong);
+    color: var(--text-faint);
+    cursor: not-allowed;
+  }
+
+  .window {
+    margin-left: var(--sp-2);
+    font-family: var(--font-figures);
+    font-weight: 500;
+    letter-spacing: 0;
+  }
+
+  .hint {
+    align-self: center;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
   }
 </style>
