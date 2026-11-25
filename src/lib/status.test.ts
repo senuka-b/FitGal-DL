@@ -129,6 +129,11 @@ describe("fileStatusText", () => {
   it("shows the reason for a failure", () => {
     expect(fileStatusText(file(failed), speed)).toBe("failed · network");
   });
+  it("shows untrusted domain as the reason for a failure", () => {
+    expect(fileStatusText(file({ Failed: "untrusted_domain" }), speed)).toBe(
+      "failed · untrusted domain",
+    );
+  });
 });
 
 describe("failReasonWord", () => {
@@ -144,6 +149,7 @@ describe("failReasonWord", () => {
       ["io", "disk error"],
       ["resolver_unavailable", "browser unavailable"],
       ["retries_exhausted", "retries exhausted"],
+      ["untrusted_domain", "untrusted domain"],
     ];
     for (const [reason, word] of words) expect(failReasonWord(reason)).toBe(word);
   });

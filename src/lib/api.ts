@@ -25,7 +25,8 @@ export type FailReason =
   | "destination_exists"
   | "io"
   | "resolver_unavailable"
-  | "retries_exhausted";
+  | "retries_exhausted"
+  | "untrusted_domain";
 
 /** `FileStatus`: externally tagged, variant names as written in Rust. */
 export type FileStatus =

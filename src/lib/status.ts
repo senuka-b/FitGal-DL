@@ -115,6 +115,8 @@ export function failReasonWord(reason: FailReason): string {
       return "browser unavailable";
     case "retries_exhausted":
       return "retries exhausted";
+    case "untrusted_domain":
+      return "untrusted domain";
   }
 }
 
