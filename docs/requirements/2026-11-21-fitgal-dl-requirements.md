@@ -322,6 +322,19 @@ These are deliberately left open. Each is a time-boxed spike, and its result goe
 
 Phase 1 must keep `Game` as the central entity, so later phases add fields and modules rather than migrations of concept. The state file carries a `schema_version`.
 
+### 11.1 Backlog (owner, 2026-11-25; not yet specified)
+
+Each item gets its own spec before any code. Phase placement is decided at spec time.
+
+- **B1 — Where links came from.** Every game, and every file in it, shows a clear origin: the page or paste the links were taken from (for example the FitGirl page URL, a paste URL, a `.txt` file name, or "pasted by hand"). The origin is stored with the game, so the user can always tell which download belongs to what.
+- **B2 — Import from a FitGirl page.** The user pastes a repack page link and the app collects its `fuckingfast.co` links.
+  - **Only `https://fitgirl-repacks.site/…` is accepted** (with its `paste.fitgirl-repacks.site` link pages). Every other domain is rejected; look-alikes (`fitgirlrepacks.co`, `fitgirl-repacks.cc`, `fitgirl-repacks.website`, …) are fake sites **(owner)**.
+  - Flow: open the page (for example `https://fitgirl-repacks.site/the-last-of-us-part-1/`) → under "Download Mirrors (Direct Links)", follow "Filehoster: FuckingFast" → a paste page opens (for example `https://paste.fitgirl-repacks.site/?<id>#<key>`) listing every `fuckingfast.co` link under "Download links" → those links feed the normal batch parser (FR-1–FR-4), with the page as the origin (B1).
+  - The paste page decrypts its content in the browser using the key after `#` (the key never reaches the server). How the app reads it, through the CDP browser or by decrypting itself, is an experiment for the spec.
+  - B2 widens NFR-7: traffic to `fitgirl-repacks.site` and `paste.fitgirl-repacks.site` is allowed, and only when the user imports a page.
+- **B3 — Selective download.** Before anything starts, a large, clear screen lists every file of the batch with a checkbox (checked by default), showing the filename prominently and the URL as secondary detail. Only checked files are added. The layout is decided at spec time.
+- **Test data limit (owner).** No test session downloads more than 100 MB, and no test download runs without the owner's explicit permission. Import tests (B2) fetch pages only.
+
 ## 12. Development process and tooling
 
 - **Loop.** Requirements (this doc) → specs (`docs/specs/`, one per feature slice) → plan → implement with TDD → review → update the guide → commit. Repeat.
