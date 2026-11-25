@@ -218,7 +218,11 @@
    */
   async function submit(): Promise<void> {
     if (adding) return;
-    if (timer !== undefined) await parse();
+    if (timer !== undefined) {
+      await parse();
+      // A failed parse keeps the old rows; do not act on text the user has since edited.
+      if (error) return;
+    }
     if (adding || busy || accepted.length === 0) return;
     if (several || accepted.length > 1) choosing = true;
     else await addChosen(new Set());
