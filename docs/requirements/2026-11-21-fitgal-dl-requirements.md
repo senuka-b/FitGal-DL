@@ -77,7 +77,7 @@ Game 1──* File
 - `name` — suggested from the filenames, editable at add time.
 - `folder` — absolute path, default `<download root>/<name>`.
 - `files` — ordered.
-- `origin` — optional: where the links came from, either `pasted` (typed or pasted by hand) or `text_file` (with the file's name). It is empty for games saved before B1. Reserved for B2: the page URL, which must pass the trusted-domain check (FR-2a) before it is stored. The FitGirl release name is derived from the tagged filenames and never stored.
+- `origin` — optional: where the links came from, either `pasted` (typed or pasted by hand), `text_file` (with the file's name) or `page` (B2: `{kind:"page", url}`, the FitGirl post or paste URL the links were read from). It is empty for games saved before B1. A `page` URL must pass the page trust check (FR-2a) before it is stored, and a stored one that fails it loads as empty. A paste URL keeps its `#key`, which is never logged. The FitGirl release name is derived from the tagged filenames and never stored.
 - `created_at`.
 - Reserved for later phases: `install_dir`, `executable`. They are not stored yet, but nothing may assume they don't exist.
 - Its status, progress, speed and time left are **derived** from its files, never stored.
@@ -113,7 +113,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
 - **FR-2.** Only `https://fuckingfast.co/…` and `https://www.fuckingfast.co/…` links are accepted. Each other line is listed as rejected, with a reason. Duplicates within the batch, or links already in the queue, are flagged.
 - **FR-2a. Trusted domains only (must, owner 2026-11-25).** The app never fetches or downloads from an untrusted domain. One fixed allowlist, in code, defines the trusted domains:
   - Links and downloads: `fuckingfast.co`, `www.fuckingfast.co`, and the download host `dl.fuckingfast.co`.
-  - Page import (B2, when built): `fitgirl-repacks.site` and `paste.fitgirl-repacks.site`.
+  - Page import (B2): `fitgirl-repacks.site` and `paste.fitgirl-repacks.site`, a separate page allowlist.
   - Matching is exact on the host name after URL parsing, over `https` only. No suffix or substring matching, so `fuckingfast.co.evil.com`, `fitgirl-repacks.site.cc` and `fuckingfast.com` are all untrusted.
   - Every URL is checked at each step where it enters: pasted or imported links, links read from an imported page, and the direct URL from `Hx-Redirect` (including any HTTP redirect the download follows). A URL that fails is never requested.
   - A rejected URL shows a visible warning naming the untrusted domain: in the paste or import list for links, and as a non-retryable file error for a direct URL or redirect. It is also logged (path redacted, §3).
@@ -206,7 +206,7 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
   - Pure logic (link parsing, name suggestion, state machine, Range/resume decisions, backoff) has unit tests.
   - The download engine is tested against a local mock HTTP server (`wiremock`) for: resume with 206, server ignoring Range (200), 416, mid-stream disconnect, and size mismatch.
   - The resolver is tested manually against the real site, with the results recorded in the guide.
-- **NFR-7 Privacy.** No telemetry. The only network traffic goes to `fuckingfast.co` and its download hosts.
+- **NFR-7 Privacy.** No telemetry. The only network traffic goes to `fuckingfast.co` and its download hosts. The one exception is page import (B2): `fitgirl-repacks.site` and `paste.fitgirl-repacks.site`, checked against the page allowlist (FR-2a) and contacted only when the user puts such a URL in the add box. A paste's id and key, and a post's path, never appear in a log line; logs carry the host only.
 
 ## 7. Architecture and stack
 
@@ -340,6 +340,7 @@ Each item gets its own spec before any code. Phase placement is decided at spec 
   - Flow: open the page (for example `https://fitgirl-repacks.site/the-last-of-us-part-1/`) → under "Download Mirrors (Direct Links)", follow "Filehoster: FuckingFast" → a paste page opens (for example `https://paste.fitgirl-repacks.site/?<id>#<key>`) listing every `fuckingfast.co` link under "Download links" → those links feed the normal batch parser (FR-1–FR-4), with the page as the origin (B1).
   - The paste page decrypts its content in the browser using the key after `#` (the key never reaches the server). How the app reads it, through the CDP browser or by decrypting itself, is an experiment for the spec.
   - B2 widens NFR-7: traffic to `fitgirl-repacks.site` and `paste.fitgirl-repacks.site` is allowed, and only when the user imports a page.
+  - **Specified and built.** Spec: `docs/specs/2026-11-25-fitgirl-page-import.md`. As implemented: the add box takes a post URL, a paste URL and `fuckingfast.co` links in any mix. The post's HTML is read for its links, and the paste is decrypted in Rust (not through the CDP browser). Inputs that share one release make one game. Otherwise the add flow groups them per page, and **Add N games** opens a **Make N games** / **Cancel** confirmation. Each game stores the page as its origin (B1). The page allowlist is separate from the download allowlist (FR-2a), so a page host is never accepted as a download link.
 - **B3 — Selective download.** Before anything starts, a large, clear screen lists every file of the batch with a checkbox (checked by default), showing the filename prominently and the URL as secondary detail. Only checked files are added. The layout is decided at spec time.
 - **B4 — Scheduled downloads (owner, 2026-11-25).** The user sets a time window, for example 00:00 to 05:00. Downloads assigned to the schedule start automatically when the window opens and pause automatically when it closes, so the app can be left running unattended.
   - The user chooses which downloads belong to the schedule and which start immediately. Downloads not in the schedule behave as today.
