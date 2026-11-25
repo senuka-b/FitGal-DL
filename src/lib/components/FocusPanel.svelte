@@ -15,6 +15,7 @@
     primaryAction,
   } from "../status";
   import type { PrimaryAction, Speeds } from "../status";
+  import { originLine } from "../origin";
   import type { RemoveRequest, Run } from "../ui";
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
@@ -36,6 +37,7 @@
   const bytes = $derived(gameBytes(files));
   const primary = $derived(primaryAction(files));
   const waiting = $derived(gameStatus(files) === "WaitingForUser");
+  const line = $derived(originLine(game.origin, game.release));
   const filesDone = $derived(files.filter((file) => file.status === "Done").length);
 
   const PRIMARY_LABEL: Record<PrimaryAction, string> = {
@@ -58,6 +60,7 @@
     <div class="cover"><Cover name={game.name} variant="backdrop" /></div>
     <div class="heading">
       <p class="folder" title={game.folder}>{game.folder}</p>
+      <p class="origin" title={line}>{line}</p>
       <h1 title={game.name}>{game.name}</h1>
     </div>
   </div>
@@ -190,7 +193,8 @@
   }
 
   /* Full text colour: the muted one drops under 4.5:1 over the light cover stripes. */
-  .folder {
+  .folder,
+  .origin {
     margin: 0 0 var(--sp-1);
     overflow: hidden;
     color: var(--text);

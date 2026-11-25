@@ -3,7 +3,8 @@
 <script lang="ts">
   import { onDestroy } from "svelte";
   import * as api from "../api";
-  import type { BatchRow, GameId, ParseResult } from "../api";
+  import type { BatchRow, GameId, Origin, ParseResult } from "../api";
+  import { sourceAfterImport, sourceAfterPaste } from "../origin";
   import FileName from "./FileName.svelte";
   import Modal from "./Modal.svelte";
 
@@ -25,6 +26,8 @@
   let folder = $state("");
   let error = $state("");
   let adding = $state(false);
+  /** Where the batch came from: set by a paste or an import, kept while typing. */
+  let source = $state<Origin>(sourceAfterPaste());
 
   /** True once the user typed in the field, so a new parse does not overwrite it. */
   let nameEdited = false;
@@ -68,6 +71,7 @@
 
   function onPasteEvent(): void {
     parseNext = true;
+    source = sourceAfterPaste();
   }
 
   function onInput(): void {
@@ -89,6 +93,7 @@
     try {
       const clip = await api.readClipboard();
       text = text === "" ? clip : `${text}\n${clip}`;
+      source = sourceAfterPaste();
       await parse();
     } catch (failure) {
       error = `Could not read the clipboard: ${api.errorMessage(failure)}`;
@@ -104,6 +109,7 @@
     const reader = new FileReader();
     reader.onload = () => {
       text = String(reader.result ?? "");
+      source = sourceAfterImport(file.name);
       void parse();
     };
     reader.onerror = () => {
@@ -136,6 +142,7 @@
     nameEdited = false;
     folderEdited = false;
     parseNext = false;
+    source = sourceAfterPaste();
   }
 
   async function add(): Promise<void> {
@@ -146,7 +153,7 @@
         name,
         folder,
         accepted.map((row) => row.raw),
-        { kind: "pasted" },
+        source,
       );
       reset();
       onAdded(id);
