@@ -119,6 +119,7 @@ impl PageFetcher {
     /// Sends paste requests to `origin` instead of the paste host. For tests
     /// only: a paste link is always the real `https` paste host, which a test
     /// cannot serve.
+    #[doc(hidden)]
     pub fn with_paste_origin(mut self, origin: Url) -> PageFetcher {
         self.paste_origin = Some(origin);
         self
@@ -164,7 +165,7 @@ impl PageFetcher {
         let (Some(id), Some(key)) = (url.query(), url.fragment()) else {
             return Err(ImportError::UnsupportedPaste("link"));
         };
-        if id.is_empty() || key.is_empty() {
+        if !is_paste_id(id) || key.is_empty() {
             return Err(ImportError::UnsupportedPaste("link"));
         }
         let request_url: Url = self.paste_request_url(url, id);
@@ -271,6 +272,30 @@ mod tests {
 
     fn kind(text: &str) -> Option<PageKind> {
         page_kind(&Url::parse(text).unwrap())
+    }
+
+    #[test]
+    fn paste_request_url_has_the_id_and_no_fragment() {
+        let fetcher: PageFetcher = PageFetcher::new().unwrap();
+        let link: Url =
+            Url::parse("https://paste.fitgirl-repacks.site/?4e9d5110a8fd8f09#secretkey").unwrap();
+        let request: Url = fetcher.paste_request_url(&link, "4e9d5110a8fd8f09");
+        assert_eq!(request.query(), Some("4e9d5110a8fd8f09"));
+        assert_eq!(request.fragment(), None);
+        assert_eq!(request.host_str(), Some(PASTE_HOST));
+        assert!(!request.as_str().contains("secretkey"));
+    }
+
+    #[tokio::test]
+    async fn a_paste_link_with_a_bad_id_is_refused_without_a_request() {
+        // The paste host passes the default check, so a request would reach
+        // the network; the bad-id error proves none was attempted.
+        let fetcher: PageFetcher = PageFetcher::new().unwrap();
+        let link: Url = Url::parse("https://paste.fitgirl-repacks.site/?abc#key").unwrap();
+        assert_eq!(
+            fetcher.fetch(&link).await.unwrap_err(),
+            ImportError::UnsupportedPaste("link")
+        );
     }
 
     #[test]

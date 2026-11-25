@@ -8,6 +8,8 @@
 use fitgal_core::import::ImportError;
 use fitgal_core::import::fetcher::PageFetcher;
 use fitgal_core::trust::Untrusted;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 use url::Url;
 use wiremock::matchers::{header, method, path, query_param_is_missing};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
@@ -170,8 +172,41 @@ async fn paste_request_sends_the_header_and_no_fragment() {
     let requests: Vec<Request> = server.received_requests().await.unwrap();
     let paste_request: &Request = requests.last().unwrap();
     assert_eq!(paste_request.url.query(), Some(PASTE_ID));
-    assert_eq!(paste_request.url.fragment(), None);
-    assert!(!paste_request.url.as_str().contains(PASTE_KEY.trim()));
+}
+
+#[tokio::test]
+async fn streamed_body_over_4_mib_without_content_length_is_too_large() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port: u16 = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let (mut socket, _) = listener.accept().await.unwrap();
+        // Read (and ignore) the request head.
+        let mut head: [u8; 4096] = [0; 4096];
+        let _ = socket.read(&mut head).await;
+        let _ = socket
+            .write_all(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            .await;
+        // 5 chunks of 1 MiB: past the 4 MiB cap, with no Content-Length.
+        let chunk: Vec<u8> = vec![b'a'; 1024 * 1024];
+        for _ in 0..5 {
+            let sent = socket
+                .write_all(format!("{:x}\r\n", chunk.len()).as_bytes())
+                .await;
+            if sent.is_err() || socket.write_all(&chunk).await.is_err() {
+                return;
+            }
+            if socket.write_all(b"\r\n").await.is_err() {
+                return;
+            }
+        }
+        let _ = socket.write_all(b"0\r\n\r\n").await;
+    });
+    let fetcher: PageFetcher = PageFetcher::with_check(loopback_only).unwrap();
+    let url: Url = Url::parse(&format!("http://127.0.0.1:{port}/game/")).unwrap();
+    assert_eq!(
+        fetcher.fetch(&url).await.unwrap_err(),
+        ImportError::TooLarge
+    );
 }
 
 #[tokio::test]
