@@ -7,6 +7,8 @@
 //!   so a cookie never leaks to a host or path it was not set for.
 //! - **Errors never contain the URL.** The URL's path is secret, so
 //!   [`network_error`] strips it before the error text is stored or logged.
+//! - **Redirects are checked.** Each hop must pass the trusted-host check, or
+//!   the fetch fails with `UntrustedDomain`.
 
 use std::time::Duration;
 
@@ -19,10 +21,14 @@ use url::Url;
 use super::{FetchRequest, FetchResponse, HttpFetcher};
 use crate::error::DownloadError;
 use crate::resolve::BrowserCookie;
+use crate::trust::{self, Untrusted};
 
 /// How long to wait for the TCP/TLS connection. There is deliberately no total
 /// timeout: a large file legitimately takes hours.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// The most redirect hops a download follows before giving up.
+const MAX_REDIRECTS: usize = 10;
 
 /// An [`HttpFetcher`] backed by `reqwest`. Cloning is cheap: the clones share
 /// one connection pool, so the queue gives each download its own clone.
@@ -32,12 +38,34 @@ pub struct ReqwestFetcher {
 }
 
 impl ReqwestFetcher {
-    /// One client: connect timeout 15 s, no cookie jar, no fixed User-Agent.
+    /// One client: connect timeout 15 s, no cookie jar, no fixed User-Agent,
+    /// and every redirect hop checked against the trusted-host list.
     pub fn new() -> Result<ReqwestFetcher, DownloadError> {
+        ReqwestFetcher::with_redirect_check(trust::check_trusted)
+    }
+
+    /// Like [`ReqwestFetcher::new`] but with a caller-chosen redirect check.
+    ///
+    /// It exists so tests can trust `127.0.0.1`; production code uses `new()`.
+    /// The check runs on every redirect target, never on the first request.
+    pub fn with_redirect_check(
+        check: fn(&Url) -> Result<(), Untrusted>,
+    ) -> Result<ReqwestFetcher, DownloadError> {
+        // A custom policy replaces reqwest's own limit, so enforce 10 hops here.
+        let policy = reqwest::redirect::Policy::custom(move |attempt| {
+            if let Err(untrusted) = check(attempt.url()) {
+                return attempt.error(untrusted);
+            }
+            if attempt.previous().len() > MAX_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+            attempt.follow()
+        });
         let client: reqwest::Client = reqwest::Client::builder()
             .connect_timeout(CONNECT_TIMEOUT)
             // The direct URL's path is secret, so it must not be sent as the Referer on a redirect.
             .referer(false)
+            .redirect(policy)
             .build()
             .map_err(network_error)?;
         Ok(ReqwestFetcher { client })
@@ -66,7 +94,18 @@ impl HttpFetcher for ReqwestFetcher {
             }
         }
 
-        let response: reqwest::Response = builder.send().await.map_err(network_error)?;
+        let response: reqwest::Response = match builder.send().await {
+            Ok(response) => response,
+            Err(error) => {
+                if let Some(untrusted) = untrusted_in(&error) {
+                    tracing::warn!(host = %untrusted.host, "untrusted domain rejected");
+                    return Err(DownloadError::UntrustedDomain {
+                        host: untrusted.host.clone(),
+                    });
+                }
+                return Err(network_error(error));
+            }
+        };
 
         let status: u16 = response.status().as_u16();
         let content_length: Option<u64> =
@@ -94,6 +133,20 @@ fn header_text(response: &reqwest::Response, name: reqwest::header::HeaderName) 
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string)
+}
+
+/// The [`Untrusted`] rejection that stopped a redirect, if `error` carries one.
+///
+/// Walks the `source()` chain; reads nothing else, so no URL is exposed.
+fn untrusted_in(error: &reqwest::Error) -> Option<&Untrusted> {
+    let mut cause: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        if let Some(untrusted) = inner.downcast_ref::<Untrusted>() {
+            return Some(untrusted);
+        }
+        cause = inner.source();
+    }
+    None
 }
 
 /// Turns a reqwest error into `Network`, URL removed (decision 9).
@@ -312,5 +365,130 @@ mod tests {
         assert!(!format!("{error:?}").contains("secret-path"));
         // The cause chain (e.g. "connection refused") must be included.
         assert!(text.contains(": "), "no cause in {text:?}");
+    }
+
+    /// Accepts `127.0.0.1` on any port and scheme; rejects every other host.
+    fn allow_local(url: &Url) -> Result<(), Untrusted> {
+        if url.host_str() == Some("127.0.0.1") {
+            Ok(())
+        } else {
+            Err(Untrusted {
+                host: url.host_str().unwrap_or("(none)").to_owned(),
+            })
+        }
+    }
+
+    fn request(url: &Url) -> FetchRequest<'_> {
+        FetchRequest {
+            url,
+            cookies: &[],
+            user_agent: "",
+            start: None,
+        }
+    }
+
+    async fn redirect_to(server: &MockServer, from: &str, location: &str) {
+        Mock::given(method("GET"))
+            .and(path(from))
+            .respond_with(ResponseTemplate::new(302).insert_header("location", location))
+            .mount(server)
+            .await;
+    }
+
+    async fn ok_at(server: &MockServer, at: &str) {
+        Mock::given(method("GET"))
+            .and(path(at))
+            .respond_with(ResponseTemplate::new(200).set_body_bytes(b"0123456789".to_vec()))
+            .mount(server)
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_an_untrusted_host_fails_without_retry_and_is_never_requested() {
+        let a = MockServer::start().await;
+        let b = MockServer::start().await;
+        redirect_to(&a, "/dl/file", &format!("{}/dl/file", b.uri())).await;
+        ok_at(&b, "/dl/file").await;
+        let url = Url::parse(&format!("{}/dl/file", a.uri())).unwrap();
+        let fetcher = ReqwestFetcher::new().unwrap();
+        let Err(error) = fetcher.fetch(request(&url)).await else {
+            panic!("the redirect should have been rejected");
+        };
+        let DownloadError::UntrustedDomain { host } = &error else {
+            panic!("expected UntrustedDomain, got {error:?}");
+        };
+        assert_eq!(host, "127.0.0.1 (not https)");
+        assert!(!error.is_retryable());
+        for text in [format!("{error:?}"), error.to_string()] {
+            assert!(!text.contains("/dl/file"), "{text}");
+            assert!(!text.contains("secret"), "{text}");
+        }
+        assert_eq!(b.received_requests().await.unwrap().len(), 0);
+        assert_eq!(a.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_a_trusted_host_is_followed() {
+        let a = MockServer::start().await;
+        redirect_to(&a, "/dl/file", "/dl/real").await;
+        ok_at(&a, "/dl/real").await;
+        let url = Url::parse(&format!("{}/dl/file", a.uri())).unwrap();
+        let fetcher = ReqwestFetcher::with_redirect_check(allow_local).unwrap();
+        let response = fetcher.fetch(request(&url)).await.unwrap();
+        assert_eq!(response.status, 200);
+        let mut body: Vec<u8> = Vec::new();
+        let mut stream = response.body;
+        while let Some(chunk) = stream.next().await {
+            body.extend_from_slice(&chunk.unwrap());
+        }
+        assert_eq!(body, b"0123456789");
+        assert_eq!(a.received_requests().await.unwrap().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_to_another_host_the_check_allows_is_followed_across_servers() {
+        let a = MockServer::start().await;
+        let b = MockServer::start().await;
+        redirect_to(&a, "/dl/file", &format!("{}/dl/real", b.uri())).await;
+        ok_at(&b, "/dl/real").await;
+        let url = Url::parse(&format!("{}/dl/file", a.uri())).unwrap();
+        let fetcher = ReqwestFetcher::with_redirect_check(allow_local).unwrap();
+        let response = fetcher.fetch(request(&url)).await.unwrap();
+        assert_eq!(response.status, 200);
+        assert_eq!(b.received_requests().await.unwrap().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_later_hop_to_an_untrusted_host_is_still_rejected() {
+        let a = MockServer::start().await;
+        let b = MockServer::start().await;
+        let b_port = b.address().port();
+        redirect_to(&a, "/dl/file", "/hop").await;
+        redirect_to(&a, "/hop", &format!("http://localhost:{b_port}/dl/file")).await;
+        ok_at(&b, "/dl/file").await;
+        let url = Url::parse(&format!("{}/dl/file", a.uri())).unwrap();
+        let fetcher = ReqwestFetcher::with_redirect_check(allow_local).unwrap();
+        let Err(error) = fetcher.fetch(request(&url)).await else {
+            panic!("the second hop should have been rejected");
+        };
+        let DownloadError::UntrustedDomain { host } = &error else {
+            panic!("expected UntrustedDomain, got {error:?}");
+        };
+        assert!(host.starts_with("localhost"), "{host}");
+        assert_eq!(b.received_requests().await.unwrap().len(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_redirect_loop_ends_in_a_network_error_after_the_hop_limit() {
+        let a = MockServer::start().await;
+        redirect_to(&a, "/loop", "/loop").await;
+        let url = Url::parse(&format!("{}/loop", a.uri())).unwrap();
+        let fetcher = ReqwestFetcher::with_redirect_check(allow_local).unwrap();
+        let Err(error) = fetcher.fetch(request(&url)).await else {
+            panic!("the loop should have failed");
+        };
+        assert!(matches!(error, DownloadError::Network(_)), "{error:?}");
+        assert!(error.is_retryable());
+        assert!(a.received_requests().await.unwrap().len() <= 12);
     }
 }

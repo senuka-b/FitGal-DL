@@ -8,6 +8,7 @@ use fitgal_core::download::{
     Destination, DownloadOutcome, Progress, ReqwestFetcher, download_once,
 };
 use fitgal_core::resolve::Resolved;
+use fitgal_core::trust::Untrusted;
 use tempfile::TempDir;
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -19,13 +20,32 @@ use crate::support::{
     no_range, resolved_for,
 };
 
+/// Trusts `127.0.0.1` over plain http, so a redirect between mock servers is followed.
+fn allow_local(url: &url::Url) -> Result<(), Untrusted> {
+    if url.host_str() == Some("127.0.0.1") {
+        Ok(())
+    } else {
+        Err(Untrusted {
+            host: url.host_str().unwrap_or("(none)").to_owned(),
+        })
+    }
+}
+
 /// Runs one real attempt against the mock server, with a fresh token and channel.
 /// Returns the result and the last progress report.
 async fn attempt(
     server: &MockServer,
     destination: &Destination,
 ) -> (Result<DownloadOutcome, DownloadError>, Progress) {
-    let fetcher = ReqwestFetcher::new().unwrap();
+    attempt_with(ReqwestFetcher::new().unwrap(), server, destination).await
+}
+
+/// [`attempt`] with a caller-chosen fetcher.
+async fn attempt_with(
+    fetcher: ReqwestFetcher,
+    server: &MockServer,
+    destination: &Destination,
+) -> (Result<DownloadOutcome, DownloadError>, Progress) {
     let (sender, receiver) = watch::channel(Progress::default());
     let result = download_once(
         &fetcher,
@@ -476,7 +496,12 @@ async fn redirect_does_not_send_a_referer() {
     let dir = TempDir::new().unwrap();
     let destination = destination(&dir);
 
-    let (result, _) = attempt(&origin, &destination).await;
+    let (result, _) = attempt_with(
+        ReqwestFetcher::with_redirect_check(allow_local).unwrap(),
+        &origin,
+        &destination,
+    )
+    .await;
 
     assert!(
         matches!(result, Ok(DownloadOutcome::Done { .. })),
