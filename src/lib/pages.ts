@@ -61,3 +61,21 @@ export function groupFolder(firstFolder: string, name: string): string {
 export function linkCount(count: number): string {
   return count === 1 ? "1 link" : `${count} links`;
 }
+
+/** `1 file`, `N files`. */
+export function fileCount(count: number): string {
+  return count === 1 ? "1 file" : `${count} files`;
+}
+
+/**
+ * A done page row's line: how many of its links were accepted, or, when the
+ * page gave links but none were accepted, that they were all listed already.
+ */
+export function pageCountLine(given: number, accepted: number): string {
+  return accepted === 0 && given > 0 ? `all ${given} already listed` : linkCount(accepted);
+}
+
+/** The origin for a one-game add: the page that supplied the group, else the source. */
+export function originForAdd(groups: BatchGroup[], source: Origin): Origin {
+  return groups.length === 1 ? originForGroup(groups[0], source) : source;
+}

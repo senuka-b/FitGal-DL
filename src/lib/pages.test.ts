@@ -6,7 +6,10 @@ import {
   groupName,
   groupsSummary,
   isBusy,
+  fileCount,
   linkCount,
+  originForAdd,
+  pageCountLine,
   originForGroup,
   pagesToFetch,
 } from "./pages";
@@ -111,5 +114,34 @@ describe("linkCount", () => {
     expect(linkCount(1)).toBe("1 link");
     expect(linkCount(2)).toBe("2 links");
     expect(linkCount(12)).toBe("12 links");
+  });
+});
+
+describe("fileCount", () => {
+  it("says_1_file_not_1_files", () => {
+    expect(fileCount(1)).toBe("1 file");
+    expect(fileCount(3)).toBe("3 files");
+  });
+});
+
+describe("pageCountLine", () => {
+  it("counts accepted links, and says so when all were already listed", () => {
+    expect(pageCountLine(5, 5)).toBe("5 links");
+    expect(pageCountLine(1, 1)).toBe("1 link");
+    expect(pageCountLine(4, 0)).toBe("all 4 already listed");
+    expect(pageCountLine(0, 0)).toBe("0 links");
+  });
+});
+
+describe("originForAdd", () => {
+  const source = { kind: "pasted" } as const;
+
+  it("a_single_group_from_a_page_gets_the_page_origin", () => {
+    expect(originForAdd([group("A", null, POST)], source)).toEqual({ kind: "page", url: POST });
+  });
+
+  it("a_single_loose_group_or_no_group_keeps_the_source", () => {
+    expect(originForAdd([group("A", null, null)], source)).toEqual(source);
+    expect(originForAdd([], source)).toEqual(source);
   });
 });

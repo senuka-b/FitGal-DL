@@ -12,6 +12,9 @@
     groupName,
     groupsSummary,
     isBusy,
+    fileCount,
+    originForAdd,
+    pageCountLine,
     linkCount,
     originForGroup,
     pagesToFetch,
@@ -36,6 +39,8 @@
   let name = $state("");
   let folder = $state("");
   let error = $state("");
+  /** Why the last add failed; kept across the re-parse that follows, unlike `error`. */
+  let addError = $state("");
   let adding = $state(false);
   /** Where the batch came from: set by a paste or an import, kept while typing. */
   let source = $state<Origin>({ kind: "pasted" });
@@ -194,6 +199,7 @@
     name = "";
     folder = "";
     error = "";
+    addError = "";
     confirming = false;
     nameEdited = false;
     folderEdited = false;
@@ -211,12 +217,13 @@
   async function add(): Promise<void> {
     if (adding || busy || accepted.length === 0) return;
     adding = true;
+    addError = "";
     try {
       const id = await api.addGame(
         name,
         folder,
         accepted.map((row) => row.raw),
-        source,
+        originForAdd(groups, source),
       );
       reset();
       onAdded(id);
@@ -232,6 +239,7 @@
   async function addAll(): Promise<void> {
     if (adding || busy) return;
     adding = true;
+    addError = "";
     const planned = groups;
     let first: GameId | null = null;
     try {
@@ -250,7 +258,7 @@
       onClose();
     } catch (failure) {
       confirming = false;
-      error = api.errorMessage(failure);
+      addError = api.errorMessage(failure);
       void parse();
     } finally {
       adding = false;
@@ -310,9 +318,7 @@
                 </span>
               {:else}
                 {@const links = accepted.filter((item) => item.from_page === row.raw).length}
-                <span class="message" class:problem={links === 0}>
-                  {links === 0 ? "no FuckingFast links on this page" : linkCount(links)}
-                </span>
+                <span class="message">{pageCountLine(row.state.count, links)}</span>
               {/if}
             {/if}
           </li>
@@ -336,8 +342,8 @@
       {/if}
     {/if}
 
-    {#if error}
-      <p class="error" role="alert">{error}</p>
+    {#if error || addError}
+      <p class="error" role="alert">{error || addError}</p>
     {/if}
 
     <div class="buttons">
@@ -358,7 +364,7 @@
         <li>
           <span class="game-name">{gameName}</span>
           <span class="game-meta">
-            {group.links.length} files · {groupFolder(folder, gameName)}
+            {fileCount(group.links.length)} · {groupFolder(folder, gameName)}
           </span>
         </li>
       {/each}
