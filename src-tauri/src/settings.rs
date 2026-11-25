@@ -4,14 +4,16 @@
 //! change request goes to the owner through a channel. The owner clamps the
 //! values, saves them atomically (on a blocking thread, as it is file I/O),
 //! publishes them on a `watch` channel for readers such as the lazy resolver,
-//! and tells the queue when the download limit changed. A failed save changes
-//! nothing: nothing is published and the old settings stay in force.
+//! and tells the queue when the download limit or the download window
+//! changed. A failed save changes nothing: nothing is published and the old
+//! settings stay in force.
 
 use std::path::{Path, PathBuf};
 
 use directories::{BaseDirs, UserDirs};
 use fitgal_core::queue::QueueHandle;
 use fitgal_core::store::{Settings, save_settings};
+use fitgal_core::window::Schedule;
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::error::AppError;
@@ -96,7 +98,7 @@ async fn run_owner(
 }
 
 /// Clamps and saves `wanted`; only after the save succeeds is it published
-/// and, if the limit changed, sent to the queue.
+/// and, if the limit or the download window changed, sent to the queue.
 async fn apply_change(
     dir: &Path,
     current: &watch::Sender<Settings>,
@@ -107,11 +109,17 @@ async fn apply_change(
     save_off_thread(dir.to_path_buf(), clamped.clone()).await?;
 
     let old_limit: usize = current.borrow().max_concurrent;
+    let old_schedule: Schedule = current.borrow().schedule;
     current.send_replace(clamped.clone());
     if clamped.max_concurrent != old_limit
         && let Err(error) = queue.set_max_concurrent(clamped.max_concurrent).await
     {
         tracing::warn!(%error, "could not tell the queue the new download limit");
+    }
+    if clamped.schedule != old_schedule
+        && let Err(error) = queue.set_schedule(clamped.schedule).await
+    {
+        tracing::warn!(%error, "could not tell the queue the new download window");
     }
     Ok(clamped)
 }
@@ -175,6 +183,8 @@ mod tests {
             resolver: client,
             worker_events,
             save_counter: None,
+            schedule: initial.schedule,
+            clock: std::sync::Arc::new(fitgal_core::window::SystemClock),
         })
         .await
         .unwrap();
@@ -204,6 +214,51 @@ mod tests {
         assert!(published.has_changed().unwrap());
         assert_eq!(*published.borrow_and_update(), returned);
         assert_eq!(queue.snapshot().await.unwrap().max_concurrent, 8);
+    }
+
+    #[tokio::test]
+    async fn set_sends_a_changed_download_window_to_the_queue_and_saves_it() {
+        use fitgal_core::queue::{FileStatus, Origin, Target};
+
+        let dir = TempDir::new().unwrap();
+        // A window with no days never opens, so the scheduled file waits and
+        // nothing is resolved: the browser is never launched.
+        let never_open = Schedule {
+            enabled: true,
+            start_minute: 0,
+            end_minute: 300,
+            days: [false; 7],
+        };
+        let initial = Settings {
+            schedule: never_open,
+            ..Settings::default()
+        };
+        let (queue, handle) = start(dir.path(), initial).await;
+        let links =
+            vec![fitgal_core::links::parse_link("https://fuckingfast.co/abc#a.rar").unwrap()];
+        let game = queue
+            .add_game("G".to_string(), dir.path().join("g"), links, Origin::Pasted)
+            .await
+            .unwrap();
+        queue.set_game_scheduled(game, true).await.unwrap();
+        queue.start(Target::All).await.unwrap();
+        let before = queue.snapshot().await.unwrap();
+        assert_eq!(
+            before.games[0].files[0].status,
+            FileStatus::WaitingForSchedule
+        );
+
+        // Switching the window off must reach the queue: a waiting file
+        // of a scheduled game is then paused.
+        let returned = handle.set(Settings::default()).await.unwrap();
+
+        let after = queue.snapshot().await.unwrap();
+        assert_eq!(after.games[0].files[0].status, FileStatus::Paused);
+        assert_eq!(returned.schedule, Schedule::default());
+        assert_eq!(
+            load_settings(dir.path()).unwrap().schedule,
+            Schedule::default()
+        );
     }
 
     #[tokio::test]

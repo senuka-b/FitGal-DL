@@ -55,6 +55,10 @@ struct StoredGame {
         deserialize_with = "lenient_origin"
     )]
     origin: Option<StoredOrigin>,
+    /// True if the game only downloads in the schedule window. Absent in files
+    /// saved before scheduling existed, and omitted when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    scheduled: bool,
     files: Vec<StoredFile>,
 }
 
@@ -146,6 +150,11 @@ struct StoredFile {
 ///
 /// The active variants exist only so that an older file that contains them
 /// still loads; saving never produces them (see [`StoredStatus::for_saving`]).
+///
+/// `WaitingForSchedule` and the per-game `scheduled` flag are new: if the user
+/// saves a scheduled game and then goes back to an older build, that build
+/// cannot read the status, so it sets the state file aside (see
+/// [`load_state`]) and starts empty. The files on disk are untouched.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 enum StoredStatus {
@@ -156,20 +165,23 @@ enum StoredStatus {
     Verifying,
     Retrying { attempt: u32 },
     Paused,
+    WaitingForSchedule,
     Failed { reason: FailReason },
     Done,
 }
 
 impl StoredStatus {
     /// The status to write: `Queued` as it is (it says what the user asked
-    /// for), active statuses as `Paused`.
-    fn for_saving(status: &FileStatus) -> StoredStatus {
+    /// for), active statuses as `Paused`, or as `WaitingForSchedule` in a
+    /// scheduled game (see [`status_after_restart`]).
+    fn for_saving(status: &FileStatus, scheduled: bool) -> StoredStatus {
         if *status == FileStatus::Queued {
             return StoredStatus::Queued;
         }
-        match status_after_restart(status) {
+        match status_after_restart(status, scheduled) {
             FileStatus::Failed(reason) => StoredStatus::Failed { reason },
             FileStatus::Done => StoredStatus::Done,
+            FileStatus::WaitingForSchedule => StoredStatus::WaitingForSchedule,
             // `status_after_restart` leaves only `Paused` among the rest.
             _ => StoredStatus::Paused,
         }
@@ -185,10 +197,16 @@ impl StoredStatus {
             StoredStatus::Verifying => FileStatus::Verifying,
             StoredStatus::Retrying { attempt } => FileStatus::Retrying { attempt },
             StoredStatus::Paused => FileStatus::Paused,
+            StoredStatus::WaitingForSchedule => FileStatus::WaitingForSchedule,
             StoredStatus::Failed { reason } => FileStatus::Failed(reason),
             StoredStatus::Done => FileStatus::Done,
         }
     }
+}
+
+/// Serde helper: leave a `false` flag out of the file.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// The JSON text for `games`. Active files are written as `paused`.
@@ -208,16 +226,22 @@ fn store_game(game: &Game) -> StoredGame {
         folder: game.folder.clone(),
         created_at: game.created_at,
         origin: game.origin.as_ref().map(StoredOrigin::from),
-        files: game.files.iter().map(store_file).collect(),
+        scheduled: game.scheduled,
+        files: game
+            .files
+            .iter()
+            .map(|file| store_file(file, game.scheduled))
+            .collect(),
     }
 }
 
-/// The stored form of one file: the page link as text, active status as `paused`.
-fn store_file(file: &File) -> StoredFile {
+/// The stored form of one file: the page link as text, active status as
+/// `paused` (or `waiting_for_schedule` in a scheduled game).
+fn store_file(file: &File, scheduled: bool) -> StoredFile {
     StoredFile {
         id: file.id,
         link: file.link.url().to_string(),
-        status: StoredStatus::for_saving(&file.status),
+        status: StoredStatus::for_saving(&file.status, scheduled),
         bytes_done: file.bytes_done,
         bytes_total: file.bytes_total,
         attempts: file.attempts,
@@ -273,10 +297,11 @@ fn start_empty_after_corruption(path: &Path) -> Result<Vec<Game>, StoreError> {
 }
 
 fn restore_game(stored: StoredGame) -> Game {
+    let scheduled: bool = stored.scheduled;
     let files: Vec<File> = stored
         .files
         .into_iter()
-        .filter_map(|file| restore_file(file, &stored.folder))
+        .filter_map(|file| restore_file(file, &stored.folder, scheduled))
         .collect();
     Game {
         id: stored.id,
@@ -284,6 +309,7 @@ fn restore_game(stored: StoredGame) -> Game {
         folder: stored.folder,
         created_at: stored.created_at,
         origin: stored.origin.and_then(StoredOrigin::into_origin),
+        scheduled,
         files,
     }
 }
@@ -294,12 +320,13 @@ fn restore_game(stored: StoredGame) -> Game {
 ///   placeholder link (see [`is_unreadable_link`]): `Done` stays `Done`,
 ///   anything else becomes `Failed(Io)`, and `last_error` holds the raw link
 ///   text so it is not lost (this should not happen: links were valid when saved);
-/// - an active or queued status becomes `Paused` (FR-23);
+/// - an active or queued status becomes `Paused` (FR-23), or
+///   `WaitingForSchedule` in a scheduled game;
 /// - the disk is consulted by [`recover_from_disk`].
 ///
 /// Returns `None` only if even the placeholder link cannot be built, which
 /// would be a bug; the file is then dropped with an error log.
-fn restore_file(stored: StoredFile, folder: &Path) -> Option<File> {
+fn restore_file(stored: StoredFile, folder: &Path, scheduled: bool) -> Option<File> {
     let (link, parse_error): (ParsedLink, Option<String>) = match parse_link(&stored.link) {
         Ok(link) => (link, None),
         Err(error) => match parse_link(UNREADABLE_LINK) {
@@ -313,7 +340,7 @@ fn restore_file(stored: StoredFile, folder: &Path) -> Option<File> {
     let mut file = File {
         id: stored.id,
         link,
-        status: status_after_restart(&stored.status.into_status()),
+        status: status_after_restart(&stored.status.into_status(), scheduled),
         bytes_done: stored.bytes_done,
         bytes_total: stored.bytes_total,
         attempts: stored.attempts,
@@ -884,6 +911,118 @@ mod tests {
         let text = String::from_utf8(encode_state(&games).unwrap()).unwrap();
 
         assert!(!text.contains("origin"), "{text}");
+    }
+
+    #[test]
+    fn the_scheduled_flag_round_trips() {
+        let dir = TempDir::new().unwrap();
+        let mut scheduled = game_with_file(&dir.path().join("a"), FileStatus::Paused, 0, None);
+        scheduled.scheduled = true;
+        let mut plain = game_with_file(&dir.path().join("b"), FileStatus::Paused, 0, None);
+        plain.files[0].link = link("b");
+        write_state(dir.path(), &[scheduled, plain]);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert!(loaded[0].scheduled);
+        assert!(!loaded[1].scheduled);
+    }
+
+    #[test]
+    fn a_game_saved_before_scheduling_loads_as_unscheduled() {
+        let dir = TempDir::new().unwrap();
+        write_game_json(dir.path(), "");
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert!(!loaded[0].scheduled);
+    }
+
+    #[test]
+    fn an_unscheduled_game_does_not_write_the_flag() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(dir.path(), FileStatus::Paused, 0, None)];
+
+        let text = String::from_utf8(encode_state(&games).unwrap()).unwrap();
+
+        assert!(!text.contains("scheduled"), "{text}");
+    }
+
+    #[test]
+    fn a_waiting_file_is_saved_as_waiting_for_schedule_in_a_scheduled_game() {
+        let dir = TempDir::new().unwrap();
+        let mut game = game_with_file(dir.path(), FileStatus::WaitingForSchedule, 0, None);
+        game.scheduled = true;
+
+        let text = String::from_utf8(encode_state(&[game.clone()]).unwrap()).unwrap();
+        assert!(
+            text.contains(r#""status": "waiting_for_schedule""#),
+            "{text}"
+        );
+        write_state(dir.path(), &[game]);
+
+        let loaded = load_state(dir.path()).unwrap();
+        assert_eq!(only_file(&loaded).status, FileStatus::WaitingForSchedule);
+    }
+
+    #[test]
+    fn running_and_queued_files_of_a_scheduled_game_come_back_waiting_for_the_schedule() {
+        let dir = TempDir::new().unwrap();
+        let statuses = [
+            FileStatus::Queued,
+            FileStatus::Downloading,
+            FileStatus::Resolving,
+            FileStatus::WaitingForSchedule,
+        ];
+        for status in statuses {
+            let mut game = game_with_file(dir.path(), status, 0, None);
+            game.scheduled = true;
+            write_state(dir.path(), &[game]);
+
+            let loaded = load_state(dir.path()).unwrap();
+
+            assert_eq!(
+                only_file(&loaded).status,
+                FileStatus::WaitingForSchedule,
+                "{status:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_waiting_file_of_an_unscheduled_game_comes_back_paused() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(
+            dir.path(),
+            FileStatus::WaitingForSchedule,
+            0,
+            None,
+        )];
+        write_state(dir.path(), &games);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::Paused);
+    }
+
+    #[test]
+    fn a_hand_written_waiting_for_schedule_status_loads() {
+        let dir = TempDir::new().unwrap();
+        let json = format!(
+            r#"{{ "schema_version": 1, "games": [{{
+                "id": "{}", "name": "G", "folder": "{}", "created_at": 1, "scheduled": true,
+                "files": [{{ "id": "{}", "link": "https://fuckingfast.co/abc#a.rar",
+                    "status": "waiting_for_schedule", "bytes_done": 0, "bytes_total": null,
+                    "attempts": 0, "last_error": null }}] }}] }}"#,
+            uuid::Uuid::new_v4(),
+            dir.path().display(),
+            uuid::Uuid::new_v4(),
+        );
+        std::fs::write(dir.path().join(STATE_FILE), json).unwrap();
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded).status, FileStatus::WaitingForSchedule);
     }
 
     /// Gathers every string that starts with `http`, and every object key.

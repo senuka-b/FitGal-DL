@@ -5,7 +5,7 @@
    Contrast (WCAG ratio on --bg #0a0c0d; sidebar and selected row are close):
      --text 15.72, --text-muted 7.66, --text-faint 5.53, --focus 16.28,
      --st-*-text: downloading 11.48, resolving 9.91, queued 8.26, paused 6.21,
-                  done 11.92, waiting 9.21, failed 7.53. All pass AA (4.5). */
+                  done 11.92, waiting 9.21, scheduled 7.7, failed 7.53. All pass AA (4.5). */
 :root {
   color-scheme: dark;
 
@@ -27,6 +27,7 @@
   --st-paused: #8a9299;
   --st-done: #8fcf7a;
   --st-waiting: #e0a84a;
+  --st-scheduled: #d58bc0;
   --st-failed: #e06a6a;
 
   /* Status text (AA on --bg; lightened where the fill reads weaker as text) */
@@ -36,6 +37,7 @@
   --st-paused-text: #8a9299;
   --st-done-text: #9fd98b;
   --st-waiting-text: #e0a84a;
+  --st-scheduled-text: #d58bc0;
   --st-failed-text: #ef8080;
 
   /* Type. Rajdhani's digits differ in width and it has no tnum feature, so

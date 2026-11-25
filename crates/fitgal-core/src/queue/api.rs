@@ -18,6 +18,7 @@ use super::worker::{ResolverClient, WorkerEvent};
 use super::{FileId, FileStatus, GameId, Origin};
 use crate::download::RetryPolicy;
 use crate::links::ParsedLink;
+use crate::window::{Clock, Schedule};
 
 /// What a command applies to.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -66,6 +67,16 @@ pub enum Command {
     /// Change how many downloads run at once (clamped to 1 to 8, applied in
     /// memory; the queue does not save it).
     SetMaxConcurrent(usize),
+    /// Replace the download window. The queue keeps it in memory only (the
+    /// settings file is the app shell's).
+    SetSchedule(Schedule),
+    /// Turn a game's "only download in the schedule window" switch on or off.
+    SetGameScheduled {
+        /// The game.
+        game: GameId,
+        /// The new value.
+        scheduled: bool,
+    },
     /// Ask for a copy of everything.
     Snapshot(oneshot::Sender<QueueSnapshot>),
     /// Pause everything, wait for the tasks to stop, save and stop the manager.
@@ -171,6 +182,8 @@ pub struct GameView {
     /// The release name taken from the tagged file names, if any carries one.
     /// Derived each time the view is built, never stored.
     pub release: Option<String>,
+    /// True if the game only downloads while the download window is open.
+    pub scheduled: bool,
 }
 
 /// The numbers that change while a file downloads.
@@ -215,6 +228,10 @@ pub struct QueueConfig<F> {
     pub worker_events: mpsc::UnboundedReceiver<WorkerEvent>,
     /// Test hook: if set, incremented after every successful write of `state.json`.
     pub save_counter: Option<Arc<AtomicUsize>>,
+    /// The download window at the start (the settings file owns it).
+    pub schedule: Schedule,
+    /// Where the queue reads the local time from.
+    pub clock: Arc<dyn Clock>,
 }
 
 /// How to talk to the queue. Cheap to clone; every clone reaches the same manager.
@@ -292,6 +309,21 @@ impl QueueHandle {
     /// Changes the download limit (see [`Command::SetMaxConcurrent`]).
     pub async fn set_max_concurrent(&self, max_concurrent: usize) -> Result<(), QueueError> {
         self.send(Command::SetMaxConcurrent(max_concurrent)).await
+    }
+
+    /// Replaces the download window (see [`Command::SetSchedule`]).
+    pub async fn set_schedule(&self, schedule: Schedule) -> Result<(), QueueError> {
+        self.send(Command::SetSchedule(schedule)).await
+    }
+
+    /// Switches a game's scheduling on or off (see [`Command::SetGameScheduled`]).
+    pub async fn set_game_scheduled(
+        &self,
+        game: GameId,
+        scheduled: bool,
+    ) -> Result<(), QueueError> {
+        self.send(Command::SetGameScheduled { game, scheduled })
+            .await
     }
 
     /// A copy of everything, taken after every command sent before this one.

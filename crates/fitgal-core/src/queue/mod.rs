@@ -109,6 +109,8 @@ pub struct Game {
     pub created_at: u64,
     /// Where the links came from. `None`: saved before origins were recorded.
     pub origin: Option<Origin>,
+    /// True if the game only downloads while the download window is open.
+    pub scheduled: bool,
     /// The files, in the order they were pasted.
     pub files: Vec<File>,
 }
@@ -138,7 +140,7 @@ pub struct File {
 ///
 /// `Resolving`, `WaitingForUser`, `Downloading`, `Verifying` and `Retrying` are
 /// *active*: the file holds a download slot and has a running task.
-/// The others are *idle*.
+/// The others (including `WaitingForSchedule`) are *idle*.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub enum FileStatus {
     /// Waiting for a download slot.
@@ -158,6 +160,9 @@ pub enum FileStatus {
     },
     /// Stopped by the user (or by a restart). Resumes from the `.part` file.
     Paused,
+    /// A scheduled game's file outside the download window. It starts by
+    /// itself when the window opens.
+    WaitingForSchedule,
     /// Gave up; the reason says why.
     Failed(FailReason),
     /// Downloaded and verified.
@@ -261,6 +266,7 @@ pub(crate) mod test_support {
             folder: PathBuf::from("/games/some-game"),
             created_at: 0,
             origin: None,
+            scheduled: false,
             files,
         }
     }

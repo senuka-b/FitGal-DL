@@ -13,6 +13,7 @@ export type StatusKey =
   | "paused"
   | "done"
   | "waiting"
+  | "scheduled"
   | "failed";
 
 /** Current download speed per file, in bytes per second. */
@@ -38,6 +39,8 @@ export function fileStatusKey(status: FileStatus): StatusKey {
       return "failed";
     case "Paused":
       return "paused";
+    case "WaitingForSchedule":
+      return "scheduled";
     case "Done":
       return "done";
     default:
@@ -69,6 +72,7 @@ export function gameStatus(files: FileView[]): GameStatus {
   if (has("Retrying")) return "Retrying";
   const failedCount = names.filter((name) => name === "Failed").length;
   if (failedCount > 0) return { Failed: { count: failedCount } };
+  if (has("WaitingForSchedule")) return "WaitingForSchedule";
   if (has("Paused")) return "Paused";
   if (has("Queued")) return "Queued";
   return "Done";
@@ -84,6 +88,8 @@ export function gameStatusKey(status: GameStatus): StatusKey {
       return "resolving";
     case "WaitingForUser":
       return "waiting";
+    case "WaitingForSchedule":
+      return "scheduled";
     case "Paused":
       return "paused";
     case "Queued":
@@ -120,14 +126,21 @@ export function failReasonWord(reason: FailReason): string {
   }
 }
 
+/** "waiting for schedule", with the next opening: `· opens 05:00` today, `· Fri 05:00` on another day (it must fit a narrow column). */
+function waitingText(opensAt: string | null): string {
+  if (opensAt === null) return "waiting for schedule";
+  const opening = /^\d/.test(opensAt) ? `opens ${opensAt}` : opensAt;
+  return `waiting for schedule · ${opening}`;
+}
+
 /** Percent text for a file, or `null` when it has no bytes yet or the total is unknown. */
 function filePercentText(file: FileView): string | null {
   if (file.bytes_total === null || file.bytes_total <= 0 || file.bytes_done <= 0) return null;
   return formatPercent(file.bytes_done / file.bytes_total);
 }
 
-/** One-line status of a file, e.g. `downloading · 45% · 3.2 MB/s`. `speed` is null when unknown. */
-export function fileStatusText(file: FileView, speed: number | null): string {
+/** One-line status of a file, e.g. `downloading · 45% · 3.2 MB/s`. `speed` is null when unknown; `opensAt` is the window's opening time, or null. */
+export function fileStatusText(file: FileView, speed: number | null, opensAt: string | null = null): string {
   const status = file.status;
   if (typeof status === "object") {
     if ("Retrying" in status) return `retrying, attempt ${status.Retrying.attempt}`;
@@ -145,6 +158,8 @@ export function fileStatusText(file: FileView, speed: number | null): string {
       return "verifying";
     case "Done":
       return "done";
+    case "WaitingForSchedule":
+      return waitingText(opensAt);
     case "Paused":
       return ["paused", filePercentText(file)].filter(Boolean).join(" · ");
     case "Downloading": {
@@ -162,12 +177,13 @@ export interface CountItem {
   word: string;
 }
 
-/** Counts of files per group, in the order done, active, waiting, queued, paused, failed; empty groups left out. */
+/** Counts of files per group, in the order done, active, waiting, waiting for schedule, queued, paused, failed; empty groups left out. */
 export function countSummary(files: FileView[]): CountItem[] {
   const groups: { key: StatusKey; word: string; names: string[] }[] = [
     { key: "done", word: "done", names: ["Done"] },
     { key: "downloading", word: "active", names: ["Resolving", "Downloading", "Verifying", "Retrying"] },
     { key: "waiting", word: "waiting", names: ["WaitingForUser"] },
+    { key: "scheduled", word: "waiting for schedule", names: ["WaitingForSchedule"] },
     { key: "queued", word: "queued", names: ["Queued"] },
     { key: "paused", word: "paused", names: ["Paused"] },
     { key: "failed", word: "failed", names: ["Failed"] },
@@ -199,7 +215,7 @@ function fileFill(file: FileView): number {
 
 /** Bar segments for a game: every file is 1/N of the bar, grouped by status in a fixed order. */
 export function barSegments(files: FileView[]): BarSegment[] {
-  const order: StatusKey[] = ["done", "downloading", "resolving", "waiting", "paused", "failed"];
+  const order: StatusKey[] = ["done", "downloading", "resolving", "waiting", "scheduled", "paused", "failed"];
   const segments: BarSegment[] = [];
 
   for (const key of order) {
@@ -264,6 +280,8 @@ export function fileActions(file: FileView): FileAction[] {
   const actions: FileAction[] = [];
   if (isActive(file.status) || file.status === "Queued") {
     actions.push("pause", "remove");
+  } else if (file.status === "WaitingForSchedule") {
+    actions.push("pause");
   } else if (file.status === "Paused") {
     actions.push("start", "redownload", "remove");
   } else if (file.status === "Done") {
@@ -282,6 +300,7 @@ export type PrimaryAction = "pause" | "resume" | "retry";
 export function primaryAction(files: FileView[]): PrimaryAction | null {
   const names = files.map((file) => statusName(file.status));
   if (files.some((file) => isActive(file.status)) || names.includes("Queued")) return "pause";
+  if (names.includes("WaitingForSchedule")) return "pause";
   if (names.includes("Paused")) return "resume";
   if (names.includes("Failed")) return "retry";
   return null;
@@ -295,8 +314,8 @@ export interface SidebarLine {
   failedNote: string | null;
 }
 
-/** Sidebar line for a game: its status word with progress, time left or size. */
-export function sidebarLine(files: FileView[], speeds: Speeds): SidebarLine {
+/** Sidebar line for a game: its status word with progress, time left or size. `opensAt` is the window's opening time, or null. */
+export function sidebarLine(files: FileView[], speeds: Speeds, opensAt: string | null = null): SidebarLine {
   const status = gameStatus(files);
   const key = gameStatusKey(status);
   const percent = formatPercent(gamePercent(files));
@@ -318,6 +337,10 @@ export function sidebarLine(files: FileView[], speeds: Speeds): SidebarLine {
       return { text: "waiting for you", key, failedNote };
     case "Retrying":
       return { text: `retrying · ${percent}`, key, failedNote };
+    case "WaitingForSchedule": {
+      const text = waitingText(opensAt);
+      return { text, key, failedNote: null };
+    }
     case "Paused":
       return { text: `paused · ${percent}`, key, failedNote: null };
     case "Queued":

@@ -10,11 +10,13 @@
     games: GameView[];
     selectedId: GameId | null;
     speeds: Speeds;
+    /** Opening time of the download window (`HH:MM`), or null when it is off. */
+    opensAt: string | null;
     onSelect: (id: GameId) => void;
     onPaste: () => void;
   }
 
-  let { games, selectedId, speeds, onSelect, onPaste }: Props = $props();
+  let { games, selectedId, speeds, opensAt, onSelect, onPaste }: Props = $props();
 </script>
 
 <aside aria-label="Library">
@@ -25,7 +27,7 @@
 
   <ul aria-label="Games">
     {#each games as game (game.id)}
-      {@const line = sidebarLine(game.files, speeds)}
+      {@const line = sidebarLine(game.files, speeds, opensAt)}
       {@const accent = gameAccent(game)}
       <li>
         <button
@@ -159,11 +161,10 @@
     color: var(--text);
   }
 
+  /* Wraps rather than clipping: "waiting for schedule · Fri 01:26" must keep its time. */
   .line {
     font-size: var(--fs-small);
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
+    overflow-wrap: anywhere;
   }
 
   .paste {

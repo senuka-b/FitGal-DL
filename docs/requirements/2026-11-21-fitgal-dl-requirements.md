@@ -173,9 +173,10 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
   - **New games start with every file `Paused`** until a start is sent, so adding never starts a surprise download **(builder call)**.
 - **FR-22.** State is stored in one JSON file (`state.json`) in the OS app-data folder (`directories` crate: `data_local_dir()/FitGal-DL/`). Settings are stored in a separate JSON file there (`settings.json`) **(builder call)**.
   - Active states are never written: a file that is downloading is saved as `paused`, so the restart rule (FR-23) holds even if the app dies right after a save.
+  - Files of a scheduled game that were active, queued or waiting are saved as `waiting_for_schedule` instead, and restart by themselves when the window is open. The per-game `scheduled` flag is saved with the game.
   - Writes are atomic: write a temp file, fsync it, then rename it over the old one.
   - Writes are debounced to at most once per second, and flushed on exit.
-- **FR-23.** On startup, any file that was in an active state, or `Queued`, becomes `Paused`. Nothing starts downloading without the user asking.
+- **FR-23.** On startup, any file that was in an active state, or `Queued`, becomes `Paused`. Nothing starts downloading without the user asking. **Exception (B4, opt-in):** in a game marked scheduled, those files become `WaitingForSchedule` instead, and start by themselves once the app is up and the download window is open.
 - **FR-24.** Only one instance of the app may run (Tauri single-instance plugin). A second launch focuses the first.
 
 ### 5.5 Settings (Phase 1)
@@ -347,6 +348,7 @@ Each item gets its own spec before any code. Phase placement is decided at spec 
   - The user chooses which downloads belong to the schedule and which start immediately. Downloads not in the schedule behave as today.
   - A scheduled download outside its window shows its own status, "waiting for schedule", distinct from paused and queued.
   - Decided at spec time: whether the choice is per game or per file, whether there is one window or several, days of the week, windows that cross midnight, what happens when the app starts inside a window, and sleep and wake behaviour.
+  - **Specified and built.** Spec: `docs/specs/2026-11-26-scheduled-downloads.md`. As implemented: the choice is **per game** (a switch in the add dialog and in the focus panel). There is **one window** with a set of weekdays, in local wall-clock time; a window belongs to the day it starts on, and one that crosses midnight (22:00 to 05:00) is supported. A window whose start equals its end, or with no day selected, **never opens**, and Settings says so. When the window opens, waiting files start; when it closes, running files stop, keep their `.part` and show **waiting for schedule**. A user pause always wins. If the app starts inside the window, files of scheduled games that were running or waiting start by themselves (the opt-in exception to FR-23); outside it they wait. The queue re-reads the wall clock about four times a second instead of setting timers, so sleep, wake and DST changes correct themselves. Switching the window off globally turns waiting files into `Paused`; switching a game's flag off makes its waiting files start now.
 - **Test data limit (owner).** No test session downloads more than 100 MB, and no test download runs without the owner's explicit permission. Import tests (B2) fetch pages only.
 - B1–B4 are bound by FR-2a: nothing outside the trusted-domain allowlist is fetched.
 

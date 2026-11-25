@@ -282,6 +282,63 @@ describe("primaryAction", () => {
   });
 });
 
+describe("scheduled statuses", () => {
+  it("maps the file status to the scheduled colour key", () => {
+    expect(fileStatusKey("WaitingForSchedule")).toBe("scheduled");
+  });
+  it("maps the game status to the scheduled colour key", () => {
+    expect(gameStatusKey("WaitingForSchedule")).toBe("scheduled");
+  });
+  it("does not count a waiting file as active", () => {
+    expect(isActive("WaitingForSchedule")).toBe(false);
+  });
+  it("puts WaitingForSchedule above Paused and Queued but below Failed", () => {
+    expect(gameStatus([file("Paused"), file("WaitingForSchedule"), file("Queued")])).toBe(
+      "WaitingForSchedule",
+    );
+    expect(gameStatus([file("WaitingForSchedule"), file(failed)])).toEqual({ Failed: { count: 1 } });
+  });
+  it("puts Retrying and Downloading above WaitingForSchedule", () => {
+    expect(gameStatus([file("WaitingForSchedule"), file(retrying)])).toBe("Retrying");
+    expect(gameStatus([file("WaitingForSchedule"), file("Downloading")])).toBe("Active");
+  });
+  it("words the file status, with the opening time when one is given", () => {
+    const waiting = file("WaitingForSchedule", 45);
+    expect(fileStatusText(waiting, null)).toBe("waiting for schedule");
+    expect(fileStatusText(waiting, null, "05:00")).toBe("waiting for schedule · opens 05:00");
+  });
+  it("leaves out the word opens when the opening is on another day", () => {
+    const waiting = file("WaitingForSchedule", 45);
+    expect(fileStatusText(waiting, null, "Fri 01:26")).toBe("waiting for schedule · Fri 01:26");
+    expect(sidebarLine([waiting], {}, "Fri 01:26").text).toBe("waiting for schedule · Fri 01:26");
+  });
+  it("counts waiting files after active and before queued", () => {
+    const files = [file("Queued"), file("WaitingForSchedule"), file("WaitingForSchedule"), file("Downloading")];
+    expect(countSummary(files)).toEqual([
+      { key: "downloading", count: 1, word: "active" },
+      { key: "scheduled", count: 2, word: "waiting for schedule" },
+      { key: "queued", count: 1, word: "queued" },
+    ]);
+  });
+  it("draws waiting files with the scheduled colour, after downloading and before paused", () => {
+    const files = [file("Paused", 50), file("WaitingForSchedule", 50), file("Downloading", 50)];
+    expect(barSegments(files).map((segment) => segment.key)).toEqual([
+      "downloading",
+      "scheduled",
+      "paused",
+    ]);
+  });
+  it("offers pause only for a waiting file", () => {
+    expect(fileActions(file("WaitingForSchedule"))).toEqual(["pause"]);
+  });
+  it("keeps copyError after pause for a waiting file with an error", () => {
+    expect(fileActions(file("WaitingForSchedule", 0, 100, "boom"))).toEqual(["pause", "copyError"]);
+  });
+  it("makes pause the primary action of a waiting game", () => {
+    expect(primaryAction([file("WaitingForSchedule"), file("Done")])).toBe("pause");
+  });
+});
+
 describe("sidebarLine", () => {
   // Two files of 100 bytes each: 62% by bytes when 124 are done.
   function pair(first: FileStatus, second: FileStatus = "Downloading") {
@@ -334,6 +391,17 @@ describe("sidebarLine", () => {
   });
   it("says queued", () => {
     expect(sidebarLine([file("Queued")], {})).toMatchObject({ text: "queued", key: "queued" });
+  });
+  it("says waiting for schedule with the opening time", () => {
+    const files = pair("WaitingForSchedule", "WaitingForSchedule");
+    expect(sidebarLine(files, {}, "05:00")).toEqual({
+      text: "waiting for schedule · opens 05:00",
+      key: "scheduled",
+      failedNote: null,
+    });
+  });
+  it("leaves out the opening time when the window is not enabled", () => {
+    expect(sidebarLine(pair("WaitingForSchedule", "Queued"), {}).text).toBe("waiting for schedule");
   });
 });
 

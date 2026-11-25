@@ -84,6 +84,7 @@ fn main() {
             commands::parse_links,
             commands::fetch_page,
             commands::add_game,
+            commands::set_game_scheduled,
             commands::start,
             commands::pause,
             commands::retry,

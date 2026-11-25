@@ -12,6 +12,7 @@
     "allow-parse-links",
     "allow-fetch-page",
     "allow-add-game",
+    "allow-set-game-scheduled",
     "allow-start",
     "allow-pause",
     "allow-retry",

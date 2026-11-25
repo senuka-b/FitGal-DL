@@ -14,11 +14,13 @@
     file: FileView;
     /** Current speed in bytes per second, or null when unknown. */
     speed: number | null;
+    /** Opening time of the download window (`HH:MM`), or null when it is off. */
+    opensAt: string | null;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
   }
 
-  let { file, speed, run, onRemove }: Props = $props();
+  let { file, speed, opensAt, run, onRemove }: Props = $props();
 
   const key = $derived(fileStatusKey(file.status));
   const percent = $derived(
@@ -75,7 +77,7 @@
   <div class="bar">
     <ProgressBar {segments} accent="var(--status)" size="thin" {percent} label={file.filename} />
   </div>
-  <span class="status num">{fileStatusText(file, speed)}</span>
+  <span class="status num">{fileStatusText(file, speed, opensAt)}</span>
   <span class="actions">
     {#each fileActions(file) as action (action)}
       <button type="button" aria-describedby="file-{file.id}" onclick={() => perform(action)}>
@@ -89,7 +91,7 @@
   /* No column is kept for the actions: when shown they cover the bar's cell. */
   .row {
     display: grid;
-    grid-template-columns: 8px minmax(0, 1fr) 264px minmax(0, 200px);
+    grid-template-columns: 8px minmax(0, 1fr) 264px minmax(0, 232px);
     align-items: center;
     column-gap: var(--sp-3);
     padding: var(--sp-2) var(--sp-5);
@@ -161,7 +163,7 @@
   /* Narrow panel: a short bar, and the shown actions cover the bar and the status. */
   @container files (max-width: 760px) {
     .row {
-      grid-template-columns: 8px minmax(0, 1fr) 96px minmax(0, 200px);
+      grid-template-columns: 8px minmax(0, 1fr) 96px minmax(0, 232px);
     }
 
     .actions {

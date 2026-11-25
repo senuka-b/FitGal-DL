@@ -30,6 +30,7 @@ function game(id: string, files: FileView[]): GameView {
     files: files.map((f) => ({ ...f, game_id: id })),
     origin: null,
     release: null,
+    scheduled: false,
   };
 }
 
@@ -134,6 +135,23 @@ describe("Queue", () => {
     expect(queue.games.length).toBe(1);
     expect(queue.games[0].release).toBeNull();
     expect(queue.games[0].files.length).toBe(1);
+  });
+
+  it("game_changed_updates_the_scheduled_flag_and_waiting_file_status", async () => {
+    const fake = fakeSource();
+    const queue = new Queue(fake.source, () => {});
+    const connecting = queue.connect();
+    await tick();
+    fake.pending[0].resolve(snap([game("g1", [file("a")])]));
+    await connecting;
+    const changed = {
+      ...game("g1", [file("a", "WaitingForSchedule")]),
+      scheduled: true,
+      status: "WaitingForSchedule" as const,
+    };
+    fake.emit({ GameChanged: changed });
+    expect(queue.games[0].scheduled).toBe(true);
+    expect(queue.games[0].files[0].status).toBe("WaitingForSchedule");
   });
 
   it("runs one more round when a resync arrives during a refresh", async () => {

@@ -4,13 +4,14 @@
 <script lang="ts">
   import { flushSync, onMount, untrack } from "svelte";
   import * as api from "./lib/api";
-  import type { GameId, GameView } from "./lib/api";
+  import type { GameId, GameView, Schedule } from "./lib/api";
   import { gameAccent } from "./lib/color";
   import { focusPlace, shortcutFor } from "./lib/keys";
   import { Queue } from "./lib/queue.svelte";
   import { pickSelection } from "./lib/selection";
   import { activeFileCount, primaryAction, totalSpeed } from "./lib/status";
   import type { RemoveRequest, Run } from "./lib/ui";
+  import { opensAtText } from "./lib/window";
   import FocusPanel from "./lib/components/FocusPanel.svelte";
   import ErrorStrip from "./lib/components/ErrorStrip.svelte";
   import Header from "./lib/components/Header.svelte";
@@ -23,6 +24,16 @@
   let pasteOpen = $state(false);
   let pasteDialog: PasteDialog | undefined = $state();
   let view: "library" | "settings" = $state("library");
+  /** The download window setting; kept here because the sidebar, focus panel and add dialog read it. */
+  let schedule: Schedule = $state({
+    enabled: false,
+    start_minute: 0,
+    end_minute: 300,
+    days: [true, true, true, true, true, true, true],
+  });
+  /** The current time, refreshed by a timer, so "opens Fri 22:00" stays right. */
+  let now: Date = $state(new Date());
+  const opensAt = $derived(opensAtText(schedule, now));
   let removeRequest: RemoveRequest | null = $state(null);
 
   let selectedId: GameId | null = $state(null);
@@ -59,7 +70,16 @@
 
   onMount(() => {
     void queue.connect();
-    return () => queue.disconnect();
+    api.getSettings().then(
+      (loaded) => (schedule = loaded.schedule),
+      (error) => showError(error),
+    );
+    // The opening time depends on the clock; refresh it twice a minute.
+    const clock = setInterval(() => (now = new Date()), 30_000);
+    return () => {
+      clearInterval(clock);
+      queue.disconnect();
+    };
   });
 
   // Re-pick the selection whenever the list of games changes.
@@ -145,6 +165,7 @@
     games={queue.games}
     {selectedId}
     speeds={queue.speeds}
+    {opensAt}
     onSelect={select}
     onPaste={() => (pasteOpen = true)}
   />
@@ -162,11 +183,13 @@
     {/if}
 
     {#if view === "settings"}
-      <SettingsView onClose={() => (view = "library")} />
+      <SettingsView onClose={() => (view = "library")} onSaved={(saved) => (schedule = saved)} />
     {:else if selectedGame}
       <FocusPanel
         game={selectedGame}
         speeds={queue.speeds}
+        {schedule}
+        {opensAt}
         {run}
         onRemove={(request) => (removeRequest = request)}
       />
@@ -187,6 +210,7 @@
   open={pasteOpen}
   onClose={() => (pasteOpen = false)}
   onAdded={(id) => (pendingId = id)}
+  {schedule}
 />
 
 <RemoveDialog request={removeRequest} {run} onClose={() => (removeRequest = null)} />

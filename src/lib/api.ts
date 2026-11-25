@@ -37,6 +37,7 @@ export type FileStatus =
   | "Verifying"
   | { Retrying: { attempt: number } }
   | "Paused"
+  | "WaitingForSchedule"
   | { Failed: FailReason }
   | "Done";
 
@@ -46,6 +47,7 @@ export type GameStatus =
   | "Active"
   | "Retrying"
   | { Failed: { count: number } }
+  | "WaitingForSchedule"
   | "Paused"
   | "Queued"
   | "Done";
@@ -79,6 +81,8 @@ export interface GameView {
   files: FileView[];
   origin: Origin | null;
   release: string | null;
+  /** Whether the game only downloads inside the schedule window. */
+  scheduled: boolean;
 }
 
 export interface FileProgress {
@@ -169,6 +173,14 @@ export interface ParseResult {
   suggested_folder: string | null;
 }
 
+/** The daily download window: minutes since local midnight, `days[0]` is Monday. */
+export interface Schedule {
+  enabled: boolean;
+  start_minute: number;
+  end_minute: number;
+  days: boolean[];
+}
+
 export interface Settings {
   max_concurrent: number;
   download_root: string | null;
@@ -176,6 +188,7 @@ export interface Settings {
   browser_path: string | null;
   show_browser: boolean;
   notifications: boolean;
+  schedule: Schedule;
 }
 
 /** What every failing command rejects with. */
@@ -236,7 +249,10 @@ export const addGame = (
   folder: string,
   links: string[],
   origin: Origin,
-): Promise<GameId> => invoke("add_game", { name, folder, links, origin });
+  scheduled: boolean,
+): Promise<GameId> => invoke("add_game", { name, folder, links, origin, scheduled });
+export const setGameScheduled = (gameId: GameId, scheduled: boolean): Promise<void> =>
+  invoke("set_game_scheduled", { gameId, scheduled });
 export const start = (target: Target): Promise<void> => invoke("start", { target });
 export const pause = (target: Target): Promise<void> => invoke("pause", { target });
 export const retry = (target: Target): Promise<void> => invoke("retry", { target });

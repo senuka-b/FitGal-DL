@@ -3,8 +3,8 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use bytes::Bytes;
@@ -17,6 +17,7 @@ use fitgal_core::queue::{
 };
 use fitgal_core::resolve::{LinkResolver, Resolved};
 use fitgal_core::store::DEFAULT_CONCURRENT;
+use fitgal_core::window::{Clock, Schedule, SystemClock, WallTime};
 use fitgal_core::{DownloadError, ResolveError};
 use futures::StreamExt;
 use futures::stream;
@@ -305,13 +306,92 @@ pub async fn start_queue_counting(
     .await
 }
 
-/// Starts a queue with every knob a test may want.
+/// Starts a queue with every knob a test may want, on the real clock and
+/// with the download window switched off.
 pub async fn start_queue_full(
     state_dir: &Path,
     fetcher: FakeFetcher,
     retry: RetryPolicy,
     save_counter: Option<Arc<AtomicUsize>>,
     max_concurrent: usize,
+) -> Rig {
+    start_queue_configured(
+        state_dir,
+        fetcher,
+        retry,
+        save_counter,
+        max_concurrent,
+        Schedule::default(),
+        Arc::new(SystemClock),
+    )
+    .await
+}
+
+/// A clock a test moves by hand. Clones share the same time.
+#[derive(Clone)]
+pub struct FakeClock(Arc<Mutex<WallTime>>);
+
+impl FakeClock {
+    pub fn new(weekday: u8, hour: u16, minute: u16) -> FakeClock {
+        FakeClock(Arc::new(Mutex::new(WallTime {
+            weekday,
+            minute: hour * 60 + minute,
+        })))
+    }
+
+    /// Moves the clock.
+    pub fn set(&self, weekday: u8, hour: u16, minute: u16) {
+        *self.0.lock().unwrap() = WallTime {
+            weekday,
+            minute: hour * 60 + minute,
+        };
+    }
+}
+
+impl Clock for FakeClock {
+    fn now(&self) -> WallTime {
+        *self.0.lock().unwrap()
+    }
+}
+
+/// A schedule that is switched on, every day, from `start_hour` to `end_hour`.
+pub fn daily_window(start_hour: u16, end_hour: u16) -> Schedule {
+    Schedule {
+        enabled: true,
+        start_minute: start_hour * 60,
+        end_minute: end_hour * 60,
+        days: [true; 7],
+    }
+}
+
+/// Starts a queue with the given download window and clock.
+pub async fn start_queue_windowed(
+    state_dir: &Path,
+    fetcher: FakeFetcher,
+    schedule: Schedule,
+    clock: &FakeClock,
+) -> Rig {
+    start_queue_configured(
+        state_dir,
+        fetcher,
+        quick_retry(),
+        None,
+        DEFAULT_CONCURRENT,
+        schedule,
+        Arc::new(clock.clone()),
+    )
+    .await
+}
+
+/// Starts a queue with every knob, the window and the clock included.
+pub async fn start_queue_configured(
+    state_dir: &Path,
+    fetcher: FakeFetcher,
+    retry: RetryPolicy,
+    save_counter: Option<Arc<AtomicUsize>>,
+    max_concurrent: usize,
+    schedule: Schedule,
+    clock: Arc<dyn Clock>,
 ) -> Rig {
     let (event_sender, worker_events) = mpsc::unbounded_channel();
     let (started_sender, resolved) = mpsc::unbounded_channel();
@@ -329,6 +409,8 @@ pub async fn start_queue_full(
         resolver: client,
         worker_events,
         save_counter,
+        schedule,
+        clock,
     })
     .await
     .unwrap();
@@ -353,6 +435,13 @@ pub async fn add_game(queue: &QueueHandle, folder: &Path, names: &[&str]) -> Gam
         )
         .await
         .unwrap()
+}
+
+/// Adds a game like [`add_game`] and switches its scheduling on.
+pub async fn add_scheduled_game(queue: &QueueHandle, folder: &Path, names: &[&str]) -> GameId {
+    let id: GameId = add_game(queue, folder, names).await;
+    queue.set_game_scheduled(id, true).await.unwrap();
+    id
 }
 
 /// The folder a test game downloads into.
