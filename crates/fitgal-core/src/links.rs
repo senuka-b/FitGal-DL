@@ -4,13 +4,14 @@
 //! single path segment; the filename is the URL fragment, percent-decoded and
 //! made safe to use as a file name on Windows and Linux.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use percent_encoding::percent_decode_str;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use url::Url;
 
 use crate::error::LinkError;
+use crate::import::fetcher::{PageKind, page_kind};
 
 /// A link that passed every check: the right host, a file id and a filename.
 ///
@@ -146,13 +147,15 @@ fn sanitize_filename(name: &str) -> String {
 }
 
 /// The result of parsing a pasted batch: one row per candidate link, in paste
-/// order, and a game name worth offering to the user.
+/// order, the games those links make, and a game name worth offering.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ParsedBatch {
     /// One row for every candidate found in the text.
     pub rows: Vec<BatchRow>,
-    /// A name taken from the first accepted file, if there is one.
+    /// The suggested name of the first group, if there is one.
     pub suggested_name: Option<String>,
+    /// The accepted links split into games, in paste order. See [`BatchGroup`].
+    pub groups: Vec<BatchGroup>,
 }
 
 /// What became of one candidate link in a pasted batch.
@@ -167,6 +170,8 @@ pub enum BatchRow {
         file_id: String,
         /// The cleaned filename.
         filename: String,
+        /// The page URL that supplied this link; `None` for a link pasted by hand.
+        from_page: Option<String>,
     },
     /// A candidate that cannot be added, with the reason.
     Rejected {
@@ -177,6 +182,89 @@ pub enum BatchRow {
         /// The reason in words, for showing to the user.
         message: String,
     },
+    /// A FitGirl post or paste URL. The links it holds follow as their own rows.
+    Page {
+        /// The URL as the user typed it.
+        raw: String,
+        /// Whether it is a post or a paste. On the wire this is `page_kind`,
+        /// because `kind` is already the row's tag.
+        #[serde(rename = "page_kind")]
+        kind: PageKind,
+        /// How far the fetch has got.
+        state: PageState,
+    },
+}
+
+/// How far fetching one page has got.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum PageState {
+    /// Not fetched yet.
+    Fetching,
+    /// The fetch failed.
+    Failed {
+        /// Why, in words for the user.
+        message: String,
+    },
+    /// The fetch worked.
+    Done {
+        /// How many links the page gave (before the usual checks).
+        count: usize,
+    },
+}
+
+/// What fetching one page gave, as the dialog keeps it and sends it back.
+///
+/// JSON mapping: `{"url": "...", "links": ["..."]}` for success or
+/// `{"url": "...", "error": "..."}` for failure. Exactly one of `links` and
+/// `error` is present; reading a value with both or neither is an error.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "FetchedPageJson", into = "FetchedPageJson")]
+pub struct FetchedPage {
+    /// The page URL exactly as it appeared in the input.
+    pub url: String,
+    /// The links found, or the message to show.
+    pub result: Result<Vec<String>, String>,
+}
+
+/// The JSON shape of [`FetchedPage`].
+#[derive(Serialize, Deserialize)]
+struct FetchedPageJson {
+    url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    links: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    error: Option<String>,
+}
+
+impl From<FetchedPage> for FetchedPageJson {
+    fn from(page: FetchedPage) -> FetchedPageJson {
+        let (links, error) = match page.result {
+            Ok(links) => (Some(links), None),
+            Err(message) => (None, Some(message)),
+        };
+        FetchedPageJson {
+            url: page.url,
+            links,
+            error,
+        }
+    }
+}
+
+impl TryFrom<FetchedPageJson> for FetchedPage {
+    type Error = String;
+
+    fn try_from(json: FetchedPageJson) -> Result<FetchedPage, String> {
+        let result: Result<Vec<String>, String> = match (json.links, json.error) {
+            (Some(links), None) => Ok(links),
+            (None, Some(message)) => Err(message),
+            _ => return Err("a fetched page needs exactly one of `links` and `error`".to_string()),
+        };
+        Ok(FetchedPage {
+            url: json.url,
+            result,
+        })
+    }
 }
 
 /// Why a candidate in a batch was not accepted.
@@ -199,37 +287,137 @@ pub enum RejectReason {
 
 /// Turns pasted text into one row per candidate link.
 ///
-/// If the text contains `href=` it is treated as HTML and only the `href`
-/// values are candidates; otherwise every non-blank line is one. A link whose
-/// file id is in `known_ids` is `AlreadyInQueue`; a second copy of an id seen
-/// earlier in the same batch is `Duplicate`.
+/// This is [`parse_input`] with no fetched pages.
 pub fn parse_batch(text: &str, known_ids: &HashSet<String>) -> ParsedBatch {
+    parse_input(text, &[], known_ids)
+}
+
+/// Turns pasted text, plus the pages fetched so far, into rows and groups.
+///
+/// If the text contains `href=` it is treated as HTML and only the `href`
+/// values are candidates; otherwise every non-blank line is one. A candidate
+/// that is a FitGirl page becomes a [`BatchRow::Page`]; when its fetch is in
+/// `pages` and worked, the links it gave follow as rows tagged with the page.
+/// A link whose file id is in `known_ids` is `AlreadyInQueue`; a second copy of
+/// an id seen earlier in the input (loose or from a page) is `Duplicate`.
+pub fn parse_input(text: &str, pages: &[FetchedPage], known_ids: &HashSet<String>) -> ParsedBatch {
     let mut rows: Vec<BatchRow> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
     for raw in candidates(text) {
-        rows.extend(row_for(raw, known_ids, &mut seen));
+        match page_check(&raw) {
+            PageCheck::NotAPage => rows.extend(row_for(raw, None, known_ids, &mut seen)),
+            PageCheck::Refused(row) => rows.push(row),
+            PageCheck::Page(kind) => {
+                let found: Option<&FetchedPage> = pages.iter().find(|page| page.url == raw);
+                push_page_rows(raw, kind, found, known_ids, &mut seen, &mut rows);
+            }
+        }
     }
 
-    let accepted: Vec<&str> = rows
-        .iter()
-        .filter_map(|row| match row {
-            BatchRow::Accepted { filename, .. } => Some(filename.as_str()),
-            BatchRow::Rejected { .. } => None,
-        })
-        .collect();
-    let suggested_name: Option<String> = batch_release(accepted.iter().copied())
-        .or_else(|| accepted.iter().find_map(|name| suggest_name(name)));
-
+    let groups: Vec<BatchGroup> = group_batch(&rows);
+    let suggested_name: Option<String> = groups
+        .first()
+        .and_then(|group| group.suggested_name.clone());
     ParsedBatch {
         rows,
         suggested_name,
+        groups,
+    }
+}
+
+/// Pushes the page row, then the rows for the links its fetch gave (if it did).
+fn push_page_rows(
+    raw: String,
+    kind: PageKind,
+    found: Option<&FetchedPage>,
+    known_ids: &HashSet<String>,
+    seen: &mut HashSet<String>,
+    rows: &mut Vec<BatchRow>,
+) {
+    let state: PageState = match found.map(|page| &page.result) {
+        None => PageState::Fetching,
+        Some(Err(message)) => PageState::Failed {
+            message: message.clone(),
+        },
+        Some(Ok(links)) => PageState::Done { count: links.len() },
+    };
+    rows.push(BatchRow::Page {
+        raw: raw.clone(),
+        kind,
+        state,
+    });
+
+    if let Some(FetchedPage {
+        result: Ok(links), ..
+    }) = found
+    {
+        for link in links {
+            let candidate: String = strip_bullet(link.trim()).to_string();
+            rows.extend(row_for(candidate, Some(&raw), known_ids, seen));
+        }
+    }
+}
+
+/// What a candidate is, judged before any fetch.
+enum PageCheck {
+    /// Not a FitGirl URL: treat it as a link, handled as always.
+    NotAPage,
+    /// A FitGirl URL that cannot be used; the row says why.
+    Refused(BatchRow),
+    /// A trusted post or paste URL.
+    Page(PageKind),
+}
+
+/// The paste site's host, the second of [`crate::trust::PAGE_HOSTS`].
+const PASTE_SITE: &str = "paste.fitgirl-repacks.site";
+
+/// Sorts a candidate into link, page or refused FitGirl URL (spec §5.2).
+///
+/// No message built here holds a path, a paste id or a key.
+fn page_check(raw: &str) -> PageCheck {
+    let Ok(url) = Url::parse(raw) else {
+        return PageCheck::NotAPage;
+    };
+    if url.scheme() != "https" {
+        return PageCheck::NotAPage;
+    }
+    let host: &str = url.host_str().unwrap_or("");
+
+    if crate::trust::check_page_trusted(&url).is_ok() {
+        return match page_kind(&url) {
+            Some(kind) => PageCheck::Page(kind),
+            None => PageCheck::Refused(rejected(
+                raw.to_string(),
+                RejectReason::InvalidUrl,
+                unusable_page_message(&url),
+            )),
+        };
+    }
+    if host.contains("fitgirl") {
+        let message: String = format!(
+            "{host} is not accepted: only fitgirl-repacks.site pages and fuckingfast.co links are accepted"
+        );
+        return PageCheck::Refused(rejected(raw.to_string(), RejectReason::WrongHost, message));
+    }
+    PageCheck::NotAPage
+}
+
+/// Why a trusted-host URL is not a post or a paste.
+fn unusable_page_message(url: &Url) -> String {
+    if url.host_str() != Some(PASTE_SITE) {
+        "this is the site's home page, not a post".to_string()
+    } else if url.fragment().is_none_or(str::is_empty) {
+        "paste link has no key".to_string()
+    } else {
+        "this is not a valid FitGirl paste link".to_string()
     }
 }
 
 /// Judges one candidate. Returns `None` for an empty one, which is not a row.
 fn row_for(
     raw: String,
+    from_page: Option<&str>,
     known_ids: &HashSet<String>,
     seen: &mut HashSet<String>,
 ) -> Option<BatchRow> {
@@ -255,6 +443,7 @@ fn row_for(
         raw,
         file_id: file_id.to_string(),
         filename: link.filename().to_string(),
+        from_page: from_page.map(str::to_string),
     })
 }
 
@@ -263,6 +452,130 @@ fn rejected(raw: String, reason: RejectReason, message: String) -> BatchRow {
         raw,
         reason,
         message,
+    }
+}
+
+/// One game's worth of accepted links.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BatchGroup {
+    /// The FitGirl release the files belong to, if any file names it.
+    pub release: Option<String>,
+    /// The first page URL that supplied a link to this group; `None` when
+    /// every link was pasted by hand.
+    pub origin_url: Option<String>,
+    /// The raw links, in paste order.
+    pub links: Vec<String>,
+    /// The release, else the name suggested by the first file that gives one.
+    pub suggested_name: Option<String>,
+}
+
+/// What identifies a group while the rows are being sorted.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum GroupKey {
+    /// A release name from a file tag.
+    Release(String),
+    /// A page whose files carry no release.
+    Page(String),
+    /// Loose untagged links with nowhere else to go.
+    Loose,
+}
+
+/// An accepted row, borrowed for grouping.
+struct AcceptedFile<'a> {
+    raw: &'a str,
+    filename: &'a str,
+    from_page: Option<&'a str>,
+}
+
+/// Splits the accepted rows into games (spec §5.5).
+///
+/// The key is the release when the file, or the first tagged file of its
+/// page, names one; else the page; else nothing. A loose untagged file has no
+/// key of its own and joins the first group, or forms a `Loose` group when
+/// no file has a key. Two passes, so a page's tagged file that comes after
+/// its untagged files still claims them.
+fn group_batch(rows: &[BatchRow]) -> Vec<BatchGroup> {
+    let files: Vec<AcceptedFile> = rows
+        .iter()
+        .filter_map(|row| match row {
+            BatchRow::Accepted {
+                raw,
+                filename,
+                from_page,
+                ..
+            } => Some(AcceptedFile {
+                raw,
+                filename,
+                from_page: from_page.as_deref(),
+            }),
+            _ => None,
+        })
+        .collect();
+
+    // Pass 1: the first release each page names.
+    let mut page_releases: HashMap<&str, String> = HashMap::new();
+    for file in &files {
+        if let (Some(page), Some(release)) = (file.from_page, release_name(file.filename)) {
+            page_releases.entry(page).or_insert(release);
+        }
+    }
+    let keys: Vec<Option<GroupKey>> = files
+        .iter()
+        .map(|file| key_for(file, &page_releases))
+        .collect();
+    let first_key: GroupKey = keys
+        .iter()
+        .flatten()
+        .next()
+        .cloned()
+        .unwrap_or(GroupKey::Loose);
+
+    // Pass 2: put every file in its group, creating groups in first-seen order.
+    let mut groups: Vec<BatchGroup> = Vec::new();
+    let mut filenames: Vec<Vec<&str>> = Vec::new();
+    let mut index: HashMap<GroupKey, usize> = HashMap::new();
+    for (file, key) in files.iter().zip(keys) {
+        let key: GroupKey = key.unwrap_or_else(|| first_key.clone());
+        let position: usize = *index.entry(key.clone()).or_insert_with(|| {
+            groups.push(BatchGroup {
+                release: match key {
+                    GroupKey::Release(name) => Some(name),
+                    GroupKey::Page(_) | GroupKey::Loose => None,
+                },
+                origin_url: None,
+                links: Vec::new(),
+                suggested_name: None,
+            });
+            filenames.push(Vec::new());
+            groups.len() - 1
+        });
+        let group: &mut BatchGroup = &mut groups[position];
+        group.links.push(file.raw.to_string());
+        if group.origin_url.is_none() {
+            group.origin_url = file.from_page.map(str::to_string);
+        }
+        filenames[position].push(file.filename);
+    }
+
+    for (group, names) in groups.iter_mut().zip(filenames) {
+        group.suggested_name = group
+            .release
+            .clone()
+            .or_else(|| names.iter().find_map(|name| suggest_name(name)));
+    }
+    groups
+}
+
+/// The group a file belongs to by itself, or `None` for a loose untagged file.
+fn key_for(file: &AcceptedFile, page_releases: &HashMap<&str, String>) -> Option<GroupKey> {
+    let release: Option<String> = release_name(file.filename).or_else(|| {
+        file.from_page
+            .and_then(|page| page_releases.get(page).cloned())
+    });
+    match (release, file.from_page) {
+        (Some(release), _) => Some(GroupKey::Release(release)),
+        (None, Some(page)) => Some(GroupKey::Page(page.to_string())),
+        (None, None) => None,
     }
 }
 
@@ -618,6 +931,7 @@ mod tests {
                 raw,
                 file_id,
                 filename,
+                ..
             } => (raw, file_id, filename),
             other => panic!("expected an accepted row, got {other:?}"),
         }
@@ -837,5 +1151,329 @@ mod tests {
         let batch = parse_batch(text, &no_known_ids());
         assert_eq!(batch.rows.len(), 2);
         assert_eq!(batch.suggested_name, Some("Game".to_string()));
+    }
+
+    const POST_A: &str = "https://fitgirl-repacks.site/game-a/";
+    const POST_B: &str = "https://fitgirl-repacks.site/game-b/";
+    const PASTE_A: &str = "https://paste.fitgirl-repacks.site/?4e9d5110a8fd8f09#JA22abc";
+
+    fn link(id: &str, file: &str) -> String {
+        format!("https://fuckingfast.co/{id}#{file}")
+    }
+
+    fn tagged(release: &str, part: u32) -> String {
+        format!("{release}_--_fitgirl-repacks.site_--_.part{part:02}.rar")
+    }
+
+    fn fetched(url: &str, links: &[String]) -> FetchedPage {
+        FetchedPage {
+            url: url.to_string(),
+            result: Ok(links.to_vec()),
+        }
+    }
+
+    fn input(text: &str, pages: &[FetchedPage]) -> ParsedBatch {
+        parse_input(text, pages, &no_known_ids())
+    }
+
+    fn group_summary(batch: &ParsedBatch) -> Vec<(Option<&str>, Option<&str>, usize)> {
+        batch
+            .groups
+            .iter()
+            .map(|group| {
+                (
+                    group.release.as_deref(),
+                    group.origin_url.as_deref(),
+                    group.links.len(),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn page_url_without_fetch_is_a_fetching_row() {
+        let batch = input(POST_A, &[]);
+        assert_eq!(
+            batch.rows,
+            vec![BatchRow::Page {
+                raw: POST_A.to_string(),
+                kind: PageKind::Post,
+                state: PageState::Fetching,
+            }]
+        );
+    }
+
+    #[test]
+    fn failed_page_shows_its_message() {
+        let pages = [FetchedPage {
+            url: POST_A.to_string(),
+            result: Err("could not reach the page".to_string()),
+        }];
+        let batch = input(POST_A, &pages);
+        assert_eq!(
+            batch.rows,
+            vec![BatchRow::Page {
+                raw: POST_A.to_string(),
+                kind: PageKind::Post,
+                state: PageState::Failed {
+                    message: "could not reach the page".to_string()
+                },
+            }]
+        );
+    }
+
+    #[test]
+    fn done_page_rows_follow_the_page_row_tagged_with_it() {
+        let links = [link("a1", "one.rar"), link("b2", "two.rar")];
+        let batch = input(PASTE_A, &[fetched(PASTE_A, &links)]);
+        assert_eq!(batch.rows.len(), 3);
+        assert_eq!(
+            batch.rows[0],
+            BatchRow::Page {
+                raw: PASTE_A.to_string(),
+                kind: PageKind::Paste,
+                state: PageState::Done { count: 2 },
+            }
+        );
+        for (row, id) in batch.rows[1..].iter().zip(["a1", "b2"]) {
+            match row {
+                BatchRow::Accepted {
+                    file_id, from_page, ..
+                } => {
+                    assert_eq!(file_id, id);
+                    assert_eq!(from_page.as_deref(), Some(PASTE_A));
+                }
+                other => panic!("expected accepted, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn loose_links_have_no_page() {
+        let batch = input(ABC, &[]);
+        match &batch.rows[0] {
+            BatchRow::Accepted { from_page, .. } => assert_eq!(*from_page, None),
+            other => panic!("expected accepted, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn fitgirl_look_alike_is_wrong_host_naming_both_sites() {
+        for url in [
+            "https://www.fitgirl-repacks.site/game/",
+            "https://fitgirl-repacks.site.evil.com/game/",
+            "https://fitgirl-repacks.cc/game/",
+        ] {
+            let batch = input(url, &[]);
+            let (raw, reason, message) = rejection(&batch.rows[0]);
+            assert_eq!(raw, url);
+            assert_eq!(reason, RejectReason::WrongHost);
+            assert!(message.contains("fitgirl-repacks.site"), "{message}");
+            assert!(message.contains("fuckingfast.co"), "{message}");
+            assert!(
+                message.contains(url.split('/').nth(2).unwrap()),
+                "{message}"
+            );
+        }
+    }
+
+    #[test]
+    fn paste_without_key_is_rejected_with_paste_link_has_no_key() {
+        let url = "https://paste.fitgirl-repacks.site/?4e9d5110a8fd8f09";
+        let batch = input(url, &[]);
+        let (_, _, message) = rejection(&batch.rows[0]);
+        assert_eq!(message, "paste link has no key");
+    }
+
+    #[test]
+    fn post_root_and_bad_paste_id_are_rejected() {
+        for url in [
+            "https://fitgirl-repacks.site/",
+            "https://paste.fitgirl-repacks.site/?nothex#key",
+        ] {
+            let batch = input(url, &[]);
+            assert!(matches!(batch.rows[0], BatchRow::Rejected { .. }), "{url}");
+        }
+    }
+
+    #[test]
+    fn page_rows_never_repeat_the_key_in_a_message() {
+        let url = "https://paste.fitgirl-repacks.site/?nothex#secretkey";
+        let batch = input(url, &[]);
+        let (_, _, message) = rejection(&batch.rows[0]);
+        assert!(!message.contains("secretkey") && !message.contains("nothex"));
+    }
+
+    #[test]
+    fn link_from_post_and_pasted_again_is_duplicate() {
+        let post_links = [link("a1", "one.rar")];
+        let text = format!("{POST_A}\n{}", link("a1", "one.rar"));
+        let batch = input(&text, &[fetched(POST_A, &post_links)]);
+        assert_eq!(batch.rows.len(), 3);
+        assert!(matches!(batch.rows[1], BatchRow::Accepted { .. }));
+        assert_eq!(rejection(&batch.rows[2]).1, RejectReason::Duplicate);
+    }
+
+    #[test]
+    fn link_pasted_first_then_listed_by_post_is_duplicate() {
+        let post_links = [link("a1", "one.rar")];
+        let text = format!("{}\n{POST_A}", link("a1", "one.rar"));
+        let batch = input(&text, &[fetched(POST_A, &post_links)]);
+        assert!(matches!(batch.rows[0], BatchRow::Accepted { .. }));
+        assert_eq!(rejection(&batch.rows[2]).1, RejectReason::Duplicate);
+    }
+
+    #[test]
+    fn page_links_already_in_the_queue_are_flagged() {
+        let known: HashSet<String> = HashSet::from(["a1".to_string()]);
+        let post_links = [link("a1", "one.rar")];
+        let batch = parse_input(POST_A, &[fetched(POST_A, &post_links)], &known);
+        assert_eq!(rejection(&batch.rows[1]).1, RejectReason::AlreadyInQueue);
+        assert!(batch.groups.is_empty());
+    }
+
+    #[test]
+    fn fetched_page_json_has_links_or_error_never_both() {
+        let ok = fetched(POST_A, &[link("a1", "one.rar")]);
+        let text = serde_json::to_string(&ok).unwrap();
+        assert!(text.contains("\"links\"") && !text.contains("\"error\""));
+        assert_eq!(serde_json::from_str::<FetchedPage>(&text).unwrap(), ok);
+
+        let failed = FetchedPage {
+            url: POST_A.to_string(),
+            result: Err("nope".to_string()),
+        };
+        let text = serde_json::to_string(&failed).unwrap();
+        assert!(text.contains("\"error\"") && !text.contains("\"links\""));
+        assert_eq!(serde_json::from_str::<FetchedPage>(&text).unwrap(), failed);
+
+        for bad in [r#"{"url":"u","links":[],"error":"x"}"#, r#"{"url":"u"}"#] {
+            assert!(serde_json::from_str::<FetchedPage>(bad).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn page_row_serializes_with_distinct_tags() {
+        let row = BatchRow::Page {
+            raw: POST_A.to_string(),
+            kind: PageKind::Post,
+            state: PageState::Done { count: 3 },
+        };
+        let value = serde_json::to_value(&row).unwrap();
+        assert_eq!(value["kind"], "page");
+        assert_eq!(value["page_kind"], "post");
+        assert_eq!(value["state"]["state"], "done");
+        assert_eq!(value["state"]["count"], 3);
+    }
+
+    #[test]
+    fn group_post_plus_its_own_paste_is_one_group_with_the_post_origin() {
+        let files = [
+            link("a1", &tagged("Game_A", 1)),
+            link("a2", &tagged("Game_A", 2)),
+        ];
+        let text = format!("{POST_A}\n{PASTE_A}");
+        let pages = [fetched(POST_A, &files), fetched(PASTE_A, &files)];
+        let batch = input(&text, &pages);
+        assert_eq!(
+            group_summary(&batch),
+            vec![(Some("Game A"), Some(POST_A), 2)]
+        );
+    }
+
+    #[test]
+    fn group_post_with_tagged_parts_and_untagged_extras_is_one_group() {
+        let files = [
+            link("a0", "setup-FIXED.exe"),
+            link("a1", &tagged("Game_A", 1)),
+            link("a2", "fg-optional-bonus.bin"),
+        ];
+        let batch = input(POST_A, &[fetched(POST_A, &files)]);
+        assert_eq!(
+            group_summary(&batch),
+            vec![(Some("Game A"), Some(POST_A), 3)]
+        );
+    }
+
+    #[test]
+    fn group_two_posts_of_untagged_repacks_are_two_groups() {
+        let text = format!("{POST_A}\n{POST_B}");
+        let pages = [
+            fetched(POST_A, &[link("a1", "one.exe")]),
+            fetched(POST_B, &[link("b1", "two.exe")]),
+        ];
+        let batch = input(&text, &pages);
+        assert_eq!(
+            group_summary(&batch),
+            vec![(None, Some(POST_A), 1), (None, Some(POST_B), 1)]
+        );
+    }
+
+    #[test]
+    fn group_untagged_page_next_to_tagged_page_is_two_groups() {
+        let text = format!("{POST_A}\n{POST_B}");
+        let pages = [
+            fetched(POST_A, &[link("a1", "one.exe")]),
+            fetched(POST_B, &[link("b1", &tagged("Game_B", 1))]),
+        ];
+        let batch = input(&text, &pages);
+        assert_eq!(
+            group_summary(&batch),
+            vec![(None, Some(POST_A), 1), (Some("Game B"), Some(POST_B), 1)]
+        );
+    }
+
+    #[test]
+    fn group_loose_tagged_links_plus_a_post_of_the_same_release_is_one_group() {
+        let text = format!("{}\n{POST_A}", link("l1", &tagged("Game_A", 1)));
+        let pages = [fetched(POST_A, &[link("a2", &tagged("Game_A", 2))])];
+        let batch = input(&text, &pages);
+        assert_eq!(
+            group_summary(&batch),
+            vec![(Some("Game A"), Some(POST_A), 2)]
+        );
+    }
+
+    #[test]
+    fn group_two_releases_are_two_groups_and_loose_untagged_joins_the_first() {
+        let text = format!(
+            "{}\n{}\n{}",
+            link("x0", "setup.exe"),
+            link("x1", &tagged("Game_X", 1)),
+            link("y1", &tagged("Game_Y", 1)),
+        );
+        let batch = input(&text, &[]);
+        assert_eq!(
+            group_summary(&batch),
+            vec![(Some("Game X"), None, 2), (Some("Game Y"), None, 1)]
+        );
+    }
+
+    #[test]
+    fn group_loose_untagged_links_alone_form_one_group_without_release() {
+        let text = format!("{}\n{}", link("a1", "one.exe"), link("a2", "two.exe"));
+        let batch = input(&text, &[]);
+        assert_eq!(group_summary(&batch), vec![(None, None, 2)]);
+    }
+
+    #[test]
+    fn suggested_name_is_first_groups_release() {
+        let text = format!(
+            "{}\n{}",
+            link("x1", &tagged("Game_X", 1)),
+            link("y1", &tagged("Game_Y", 1))
+        );
+        let batch = input(&text, &[]);
+        assert_eq!(batch.suggested_name, Some("Game X".to_string()));
+        assert_eq!(batch.groups[1].suggested_name, Some("Game Y".to_string()));
+    }
+
+    #[test]
+    fn group_without_release_is_named_from_its_first_file() {
+        let batch = input(&link("a1", "Cool_Game.rar"), &[]);
+        assert_eq!(
+            batch.groups[0].suggested_name,
+            Some("Cool Game".to_string())
+        );
     }
 }
