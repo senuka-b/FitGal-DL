@@ -56,3 +56,8 @@ export function groupFolder(firstFolder: string, name: string): string {
   const cut = Math.max(firstFolder.lastIndexOf("/"), firstFolder.lastIndexOf("\\"));
   return cut < 0 ? "" : `${firstFolder.slice(0, cut + 1)}${name}`;
 }
+
+/** A page row's count: `1 link`, `N links`. */
+export function linkCount(count: number): string {
+  return count === 1 ? "1 link" : `${count} links`;
+}

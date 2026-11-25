@@ -6,6 +6,7 @@ import {
   groupName,
   groupsSummary,
   isBusy,
+  linkCount,
   originForGroup,
   pagesToFetch,
 } from "./pages";
@@ -102,5 +103,13 @@ describe("groupName and groupFolder", () => {
     expect(groupFolder("/dl/Game A", "B")).toBe("/dl/B");
     expect(groupFolder("C:\\dl\\Game A", "B")).toBe("C:\\dl\\B");
     expect(groupFolder("", "B")).toBe("");
+  });
+});
+
+describe("linkCount", () => {
+  it("says_1_link_not_1_links", () => {
+    expect(linkCount(1)).toBe("1 link");
+    expect(linkCount(2)).toBe("2 links");
+    expect(linkCount(12)).toBe("12 links");
   });
 });

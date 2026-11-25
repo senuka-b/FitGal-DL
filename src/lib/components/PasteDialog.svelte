@@ -12,6 +12,7 @@
     groupName,
     groupsSummary,
     isBusy,
+    linkCount,
     originForGroup,
     pagesToFetch,
   } from "../pages";
@@ -310,7 +311,7 @@
               {:else}
                 {@const links = accepted.filter((item) => item.from_page === row.raw).length}
                 <span class="message" class:problem={links === 0}>
-                  {links === 0 ? "no FuckingFast links on this page" : `${links} links`}
+                  {links === 0 ? "no FuckingFast links on this page" : linkCount(links)}
                 </span>
               {/if}
             {/if}
