@@ -23,6 +23,8 @@ use crate::error::StoreError;
 use crate::links::{ParsedLink, parse_link};
 use crate::queue::state::status_after_restart;
 use crate::queue::{FailReason, File, FileId, FileStatus, Game, GameId, Origin};
+use crate::trust::check_page_trusted;
+use url::Url;
 
 /// The state file's name inside the app-data folder.
 pub const STATE_FILE: &str = "state.json";
@@ -56,12 +58,14 @@ struct StoredGame {
     files: Vec<StoredFile>,
 }
 
-/// The saved origin: a lowercase `kind` tag, plus `name` for `text_file`.
+/// The saved origin: a lowercase `kind` tag, plus `name` for `text_file` and
+/// `url` for `page`.
 #[derive(Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum StoredOrigin {
     Pasted,
     TextFile { name: String },
+    Page { url: Url },
 }
 
 impl From<&Origin> for StoredOrigin {
@@ -69,6 +73,7 @@ impl From<&Origin> for StoredOrigin {
         match origin {
             Origin::Pasted => StoredOrigin::Pasted,
             Origin::TextFile { name } => StoredOrigin::TextFile { name: name.clone() },
+            Origin::Page { url } => StoredOrigin::Page { url: url.clone() },
         }
     }
 }
@@ -78,13 +83,15 @@ impl From<StoredOrigin> for Origin {
         match stored {
             StoredOrigin::Pasted => Origin::Pasted,
             StoredOrigin::TextFile { name } => Origin::TextFile { name },
+            StoredOrigin::Page { url } => Origin::Page { url },
         }
     }
 }
 
 /// Reads a game's origin without ever failing the whole file: a value this
-/// build cannot read (for example a kind added by a later version) is logged
-/// and loads as `None`, so the game and its files are kept.
+/// build cannot read (for example a kind added by a later version), or a page
+/// URL that is not a trusted FitGirl page, is logged and loads as `None`, so
+/// the game and its files are kept. The log line carries the host only.
 fn lenient_origin<'de, D>(deserializer: D) -> Result<Option<StoredOrigin>, D::Error>
 where
     D: serde::Deserializer<'de>,
@@ -94,6 +101,13 @@ where
         return Ok(None);
     };
     match serde_json::from_value::<StoredOrigin>(value) {
+        Ok(StoredOrigin::Page { url }) => match check_page_trusted(&url) {
+            Ok(()) => Ok(Some(StoredOrigin::Page { url })),
+            Err(untrusted) => {
+                tracing::warn!(host = %untrusted.host, "untrusted page origin; loading the game without it");
+                Ok(None)
+            }
+        },
         Ok(origin) => Ok(Some(origin)),
         Err(error) => {
             tracing::warn!(%error, "unknown game origin; loading the game without it");
@@ -719,11 +733,52 @@ mod tests {
     }
 
     #[test]
+    fn page_origin_round_trips_through_state_file() {
+        let dir = TempDir::new().unwrap();
+        let mut from_post = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        from_post.origin = Some(Origin::Page {
+            url: url::Url::parse("https://fitgirl-repacks.site/some-game/").unwrap(),
+        });
+        let mut from_paste = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        from_paste.origin = Some(Origin::Page {
+            url: url::Url::parse("https://paste.fitgirl-repacks.site/?abc#key").unwrap(),
+        });
+        let games = vec![from_post, from_paste];
+        write_state(dir.path(), &games);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded, games);
+    }
+
+    #[test]
+    fn untrusted_stored_page_url_loads_as_none_and_keeps_files() {
+        for url in [
+            "http://fitgirl-repacks.site/x/",
+            "https://evil.example/x/",
+            "https://fuckingfast.co/abc#a.rar",
+            "not a url",
+        ] {
+            let dir = TempDir::new().unwrap();
+            write_game_json(
+                dir.path(),
+                &format!(r#""origin": {{"kind": "page", "url": "{url}"}},"#),
+            );
+
+            let loaded = load_state(dir.path()).unwrap();
+
+            assert_eq!(loaded.len(), 1, "{url}");
+            assert_eq!(loaded[0].origin, None, "{url}");
+            assert_eq!(loaded[0].files.len(), 1, "{url}");
+        }
+    }
+
+    #[test]
     fn an_unknown_origin_kind_loads_the_game_without_it() {
         let dir = TempDir::new().unwrap();
         write_game_json(
             dir.path(),
-            r#""origin": {"kind": "page", "url": "https://fitgirl-repacks.site/x/"},"#,
+            r#""origin": {"kind": "from_the_future", "url": "https://fitgirl-repacks.site/x/"},"#,
         );
 
         let loaded = load_state(dir.path()).unwrap();

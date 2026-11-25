@@ -11,9 +11,11 @@ use std::path::{Path, PathBuf};
 use fitgal_core::links::{ParsedBatch, ParsedLink, parse_batch, parse_link};
 use fitgal_core::queue::{GameId, Origin, QueueSnapshot, Target};
 use fitgal_core::store::Settings;
+use fitgal_core::trust::check_page_trusted;
 use serde::Serialize;
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
+use url::Url;
 
 use crate::error::AppError;
 use crate::settings::download_root;
@@ -86,12 +88,22 @@ fn validate_new_game(
     Ok((name.to_string(), parsed))
 }
 
+/// Longest page URL the app will store, in characters.
+const MAX_PAGE_URL_LEN: usize = 2_048;
+
 /// Checks the batch origin. A text file name is cut to its last path part,
-/// trimmed and capped at 255 chars; an empty result is refused.
+/// trimmed and capped at 255 chars; an empty result is refused. A page URL
+/// must be a trusted FitGirl page and at most 2,048 chars; the refusal never
+/// repeats the URL.
 fn clean_origin(origin: Origin) -> Result<Origin, AppError> {
-    let Origin::TextFile { name } = origin else {
-        return Ok(origin);
-    };
+    match origin {
+        Origin::Pasted => Ok(origin),
+        Origin::TextFile { name } => clean_text_file_origin(&name),
+        Origin::Page { url } => clean_page_origin(url),
+    }
+}
+
+fn clean_text_file_origin(name: &str) -> Result<Origin, AppError> {
     let file_name: &str = name.rsplit(['/', '\\']).next().unwrap_or_default().trim();
     if file_name.is_empty() {
         return Err(AppError::new(
@@ -102,6 +114,16 @@ fn clean_origin(origin: Origin) -> Result<Origin, AppError> {
     Ok(Origin::TextFile {
         name: file_name.chars().take(255).collect(),
     })
+}
+
+fn clean_page_origin(url: Url) -> Result<Origin, AppError> {
+    if check_page_trusted(&url).is_err() || url.as_str().chars().count() > MAX_PAGE_URL_LEN {
+        return Err(AppError::new(
+            "invalid_origin",
+            "The page address is not a FitGirl page.",
+        ));
+    }
+    Ok(Origin::Page { url })
 }
 
 /// Adds a game and starts it. If the start fails the game stays added, paused.
@@ -282,6 +304,28 @@ mod tests {
         };
 
         assert_eq!(clean_origin(origin).unwrap_err().kind, "invalid_origin");
+    }
+
+    #[test]
+    fn clean_origin_refuses_untrusted_http_and_long_page_urls() {
+        let page = |text: &str| Origin::Page {
+            url: url::Url::parse(text).unwrap(),
+        };
+        let trusted = page("https://fitgirl-repacks.site/some-game/");
+        let long = page(&format!(
+            "https://fitgirl-repacks.site/{}",
+            "a".repeat(2_049 - "https://fitgirl-repacks.site/".len())
+        ));
+
+        assert_eq!(clean_origin(trusted.clone()).unwrap(), trusted);
+        for refused in [
+            page("http://fitgirl-repacks.site/x/"),
+            page("https://evil.example/x/"),
+            page("https://fuckingfast.co/abc#a.rar"),
+            long,
+        ] {
+            assert_eq!(clean_origin(refused).unwrap_err().kind, "invalid_origin");
+        }
     }
 
     #[test]
