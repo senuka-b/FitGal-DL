@@ -13,11 +13,9 @@ use base64::engine::general_purpose::STANDARD;
 use miniz_oxide::inflate::DecompressError;
 use miniz_oxide::inflate::TINFLStatus;
 use serde_json::Value;
-use url::Url;
 
 use super::ImportError;
-use crate::links::strip_bullet;
-use crate::trust::LINK_HOSTS;
+use crate::links::{is_link_host_url, strip_bullet};
 
 /// Largest decrypted paste text we accept, in bytes.
 const MAX_PLAINTEXT_BYTES: usize = 4 * 1024 * 1024;
@@ -167,14 +165,6 @@ pub fn paste_links(markdown: &str) -> Vec<String> {
         .filter(|text: &&str| is_link_host_url(text))
         .map(str::to_string)
         .collect()
-}
-
-/// True for an `https` URL whose host is one of the link hosts.
-fn is_link_host_url(text: &str) -> bool {
-    match Url::parse(text) {
-        Ok(url) => url.scheme() == "https" && LINK_HOSTS.contains(&url.host_str().unwrap_or("")),
-        Err(_) => false,
-    }
 }
 
 #[cfg(test)]
