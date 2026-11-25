@@ -95,6 +95,7 @@ export interface QueueSnapshot {
 /** `QueueEvent`: externally tagged (one key per event). */
 export type QueueEvent =
   | { GameAdded: GameView }
+  | { GameChanged: GameView }
   | { GameRemoved: GameId }
   | { FileRemoved: FileId }
   | { FileChanged: FileView }

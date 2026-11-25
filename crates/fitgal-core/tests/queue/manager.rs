@@ -85,6 +85,72 @@ async fn a_game_view_shows_its_origin_and_release() {
     );
 }
 
+const TAGGED: &str = "The_Last_of_Us_-_Part_I_--_fitgirl-repacks.site_--_.part01.rar";
+
+#[tokio::test]
+async fn removing_the_only_tagged_file_updates_the_release() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let mut events = rig.queue.subscribe();
+    rig.queue
+        .add_game(
+            "The Last of Us".to_string(),
+            game_dir(dir.path(), "tlou"),
+            vec![link("setup-FIXED.exe"), link(TAGGED)],
+            Origin::Pasted,
+        )
+        .await
+        .unwrap();
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    assert!(snapshot.games[0].release.is_some());
+
+    rig.queue
+        .remove(Target::File(id_of(&snapshot, TAGGED)), false)
+        .await
+        .unwrap();
+
+    let changed = wait_for_event(&mut events, "the game changed", |event| {
+        matches!(event, QueueEvent::GameChanged(_))
+    })
+    .await;
+    let QueueEvent::GameChanged(view) = changed else {
+        unreachable!("the filter keeps only GameChanged");
+    };
+    assert_eq!(view.release, None);
+    assert_eq!(view.files.len(), 1);
+}
+
+#[tokio::test]
+async fn removing_the_last_file_of_a_removed_game_sends_no_game_changed() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let mut events = rig.queue.subscribe();
+    add_game(&rig.queue, &game_dir(dir.path(), "g"), &[TAGGED]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+
+    rig.queue
+        .remove(Target::Game(snapshot.games[0].id), false)
+        .await
+        .unwrap();
+
+    // `GameRemoved` is the last event of the removal; anything before it is seen.
+    let mut seen: Vec<QueueEvent> = Vec::new();
+    loop {
+        let event = wait_for_event(&mut events, "the game removed", |_| true).await;
+        let done = matches!(event, QueueEvent::GameRemoved(_));
+        seen.push(event);
+        if done {
+            break;
+        }
+    }
+    assert!(
+        !seen
+            .iter()
+            .any(|event| matches!(event, QueueEvent::GameChanged(_))),
+        "{seen:?}"
+    );
+}
+
 // ---------- slots ----------
 
 #[tokio::test]
