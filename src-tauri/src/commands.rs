@@ -13,7 +13,9 @@ use fitgal_core::import::fetcher::{PageKind, page_kind};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
-use fitgal_core::queue::{GameId, Origin, QueueSnapshot, Target};
+use fitgal_core::queue::{
+    AddedLinks, BulkAction, FileId, GameId, Origin, QueueSnapshot, Selection, Target,
+};
 use fitgal_core::store::Settings;
 use fitgal_core::trust::check_page_trusted;
 use serde::Serialize;
@@ -277,6 +279,49 @@ pub async fn remove(
     delete_files: bool,
 ) -> Result<(), AppError> {
     Ok(state.queue.remove(target, delete_files).await?)
+}
+
+/// Applies one action to a list of files or games in a single queue message.
+#[tauri::command]
+pub async fn bulk_action(
+    state: State<'_, AppState>,
+    action: BulkAction,
+    selection: Selection,
+) -> Result<(), AppError> {
+    Ok(state.queue.bulk(action, selection).await?)
+}
+
+/// Gives a file a new link. The link is checked first, with the usual rules.
+#[tauri::command]
+pub async fn replace_link(
+    state: State<'_, AppState>,
+    file_id: FileId,
+    link: String,
+) -> Result<(), AppError> {
+    let link: ParsedLink = parse_link(&link)?;
+    Ok(state.queue.replace_link(file_id, link).await?)
+}
+
+/// Adds links to an existing game, then starts only the new files (never the
+/// whole game: that would resume files the user paused on purpose).
+#[tauri::command]
+pub async fn add_links(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    links: Vec<String>,
+) -> Result<AddedLinks, AppError> {
+    let parsed: Vec<ParsedLink> = links
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    let added: AddedLinks = state.queue.add_links(game_id, parsed).await?;
+    if !added.added.is_empty() {
+        state
+            .queue
+            .bulk(BulkAction::Start, Selection::Files(added.added.clone()))
+            .await?;
+    }
+    Ok(added)
 }
 
 /// The settings in force right now.

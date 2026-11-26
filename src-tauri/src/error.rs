@@ -67,7 +67,7 @@ impl From<QueueError> for AppError {
                 AppError::new("game_not_found", "That game is no longer in the queue.")
             }
             QueueError::AddLinks(AddLinksError::NoLinks) => {
-                AppError::new("no_links", "No links to add.")
+                AppError::new("no_links", "There are no links to add.")
             }
             QueueError::AddLinks(AddLinksError::DuplicateLink) => AppError::new(
                 "duplicate_link",
@@ -174,6 +174,42 @@ mod tests {
         assert_eq!(
             message(LinkEditError::DuplicateFilename),
             AppError::from(QueueError::Add(AddError::DuplicateFilename)).message
+        );
+    }
+
+    #[test]
+    fn link_edit_errors_map_to_their_kinds_and_messages() {
+        let mapped = |error: LinkEditError| AppError::from(QueueError::LinkEdit(error));
+        assert_eq!(mapped(LinkEditError::NotFound).kind, "file_not_found");
+        let busy = mapped(LinkEditError::Busy);
+        assert_eq!(busy.kind, "file_busy");
+        assert_eq!(busy.message, "Pause the file before replacing its link.");
+        assert_eq!(
+            mapped(LinkEditError::NotReplaceable).kind,
+            "not_replaceable"
+        );
+        assert_eq!(mapped(LinkEditError::DuplicateLink).kind, "duplicate_link");
+        assert_eq!(
+            mapped(LinkEditError::DuplicateFilename).kind,
+            "duplicate_filename"
+        );
+    }
+
+    #[test]
+    fn add_links_errors_map_to_existing_kinds() {
+        let mapped = |error: AddLinksError| AppError::from(QueueError::AddLinks(error));
+        assert_eq!(mapped(AddLinksError::GameNotFound).kind, "game_not_found");
+        assert_eq!(
+            mapped(AddLinksError::NoLinks),
+            AppError::from(QueueError::Add(AddError::NoLinks))
+        );
+        assert_eq!(
+            mapped(AddLinksError::DuplicateLink),
+            AppError::from(QueueError::Add(AddError::DuplicateLink))
+        );
+        assert_eq!(
+            mapped(AddLinksError::DuplicateFilename),
+            AppError::from(QueueError::Add(AddError::DuplicateFilename))
         );
     }
 

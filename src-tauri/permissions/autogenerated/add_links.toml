@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-add-links"
+description = "Enables the add_links command without any pre-configured scope."
+commands.allow = ["add_links"]
+
+[[permission]]
+identifier = "deny-add-links"
+description = "Denies the add_links command without any pre-configured scope."
+commands.deny = ["add_links"]
