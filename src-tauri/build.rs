@@ -14,6 +14,7 @@ const COMMANDS: &[&str] = &[
     "extract",
     "cancel_extract",
     "set_game_delete_archives",
+    "set_game_delete_mode",
     "start",
     "pause",
     "retry",

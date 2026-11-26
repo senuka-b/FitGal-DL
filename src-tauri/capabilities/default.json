@@ -16,6 +16,7 @@
     "allow-extract",
     "allow-cancel-extract",
     "allow-set-game-delete-archives",
+    "allow-set-game-delete-mode",
     "allow-start",
     "allow-pause",
     "allow-retry",

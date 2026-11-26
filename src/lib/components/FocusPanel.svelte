@@ -2,7 +2,7 @@
      progress bar, game buttons, and the list of its files. -->
 <script lang="ts">
   import * as api from "../api";
-  import type { GameView, Schedule } from "../api";
+  import type { DeleteMode, GameView, Schedule } from "../api";
   import { gameAccent } from "../color";
   import { DASH, formatBytes, formatDuration, formatPercent, formatSpeed } from "../format";
   import {
@@ -87,6 +87,11 @@
     retry: "RETRY EXTRACT",
     password: "ENTER PASSWORD",
   };
+
+  const DELETE_MODES: { mode: DeleteMode; label: string }[] = [
+    { mode: "after_all", label: "After all extraction" },
+    { mode: "after_each_set", label: "After each archive set" },
+  ];
 
   /** Runs the game's extraction button; a password request opens the dialog first. */
   function runExtract(action: ExtractAction): void {
@@ -247,6 +252,26 @@
         <p class="hint" id="delete-archives-hint">
           Permanently deletes the archive files once extraction succeeds.
         </p>
+      {/if}
+      {#if showDeleteSwitch && game.delete_archives}
+        <fieldset class="delete-mode">
+          <legend>Delete archives</legend>
+          {#each DELETE_MODES as option (option.mode)}
+            <label>
+              <input
+                type="radio"
+                name="delete-mode-{game.id}"
+                value={option.mode}
+                checked={game.delete_mode === option.mode}
+                onchange={() => void run(() => api.setGameDeleteMode(game.id, option.mode))}
+              />
+              {option.label}
+            </label>
+          {/each}
+          <p class="hint">
+            After each archive set frees space sooner, but an earlier set stays deleted if a later one fails.
+          </p>
+        </fieldset>
       {/if}
     </div>
 
@@ -454,6 +479,29 @@
   .buttons .armed:hover {
     border-color: var(--text);
     color: var(--text);
+  }
+
+  .delete-mode {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-4);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .delete-mode legend {
+    padding: 0;
+    margin-bottom: var(--sp-1);
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+  }
+
+  .delete-mode label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
   }
 
   .extraction {

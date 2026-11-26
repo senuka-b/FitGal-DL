@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use fitgal_core::extract::DeleteMode;
 use fitgal_core::import::fetcher::{PageKind, page_kind};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
@@ -232,6 +233,16 @@ pub async fn set_game_delete_archives(
         .queue
         .set_game_delete_archives(game_id, delete_archives)
         .await?)
+}
+
+/// Chooses when a game's archives are deleted (only used while its delete switch is on).
+#[tauri::command]
+pub async fn set_game_delete_mode(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    mode: DeleteMode,
+) -> Result<(), AppError> {
+    Ok(state.queue.set_game_delete_mode(game_id, mode).await?)
 }
 
 /// Resumes paused files (and retries failed ones for a game or all).

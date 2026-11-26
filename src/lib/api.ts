@@ -92,6 +92,9 @@ export type Origin =
   | { kind: "text_file"; name: string }
   | { kind: "page"; url: string };
 
+/** When a game's archives are deleted after a successful extraction. */
+export type DeleteMode = "after_all" | "after_each_set";
+
 export interface GameView {
   id: GameId;
   name: string;
@@ -108,6 +111,8 @@ export interface GameView {
   extraction: Extraction;
   /** Whether the archives are deleted after a successful extraction. */
   delete_archives: boolean;
+  /** When the archives are deleted; only used while `delete_archives` is on. */
+  delete_mode: DeleteMode;
 }
 
 export interface FileProgress {
@@ -286,6 +291,8 @@ export const extract = (gameId: GameId, password: string | null): Promise<void> 
 export const cancelExtract = (gameId: GameId): Promise<void> => invoke("cancel_extract", { gameId });
 export const setGameDeleteArchives = (gameId: GameId, deleteArchives: boolean): Promise<void> =>
   invoke("set_game_delete_archives", { gameId, deleteArchives });
+export const setGameDeleteMode = (gameId: GameId, mode: DeleteMode): Promise<void> =>
+  invoke("set_game_delete_mode", { gameId, mode });
 export const start = (target: Target): Promise<void> => invoke("start", { target });
 export const pause = (target: Target): Promise<void> => invoke("pause", { target });
 export const retry = (target: Target): Promise<void> => invoke("retry", { target });

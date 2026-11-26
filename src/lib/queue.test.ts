@@ -33,6 +33,7 @@ function game(id: string, files: FileView[]): GameView {
     scheduled: false,
     extraction: { state: "not_started" },
     delete_archives: false,
+    delete_mode: "after_all",
   };
 }
 

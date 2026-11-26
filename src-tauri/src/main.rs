@@ -88,6 +88,7 @@ fn main() {
             commands::extract,
             commands::cancel_extract,
             commands::set_game_delete_archives,
+            commands::set_game_delete_mode,
             commands::start,
             commands::pause,
             commands::retry,
