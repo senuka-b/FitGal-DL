@@ -42,9 +42,9 @@ pub enum ExtractFailure {                // saved as snake_case text
 }
 ```
 
-`Cancelled` is not a stored state: a cancel deletes the staging folder and returns the game to `NotStarted`. A failure also carries a text (`last_error`) for the "copy error" button; it lives next to the failure in the game, not in the enum, like `File::last_error`.
+`Cancelled` is not a stored state: a cancel deletes the staging folder and returns the game to `NotStarted`. A failure carries its plain-words text inside the `Failed` variant (`message`), used by the UI and the "copy error" button.
 
-`GameView` gains `extraction: ExtractionView` (state, percent, failure, message). `GameStatus` is **not** changed; extraction is a second layer that the UI shows only when the status is `Done` (C6 precedence is untouched). `QueueEvent::GameChanged(GameView)` carries every change; `QueueEvent::ExtractProgress { game, percent }` is the coalesced 250 ms progress event (only sent when the percent changed).
+`GameView` gains `extraction: Extraction` (serialised as the tagged object above, so the UI reads state, percent, reason and message from it) and `delete_archives`. `GameStatus` is **not** changed; extraction is a second layer that the UI shows only when the status is `Done` (C6 precedence is untouched). `QueueEvent::GameChanged(GameView)` carries every change; `QueueEvent::ExtractProgress { game, percent }` is the coalesced 250 ms progress event (only sent when the percent changed).
 
 ### State file
 
