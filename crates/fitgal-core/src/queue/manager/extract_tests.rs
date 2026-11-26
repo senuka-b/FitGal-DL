@@ -17,7 +17,8 @@ use crate::extract::RunOutcome;
 use crate::extract::fake::FakeExtractor;
 use crate::extract::fs_ops::{OUTPUT_DIR, STAGING_DIR};
 use crate::extract::{
-    ExtractError, ExtractFailure, ExtractJob, ExtractTarget, Extractor, Password, ToolRef, Tools,
+    ExtractError, ExtractFailure, ExtractJob, ExtractTarget, Extractor, Password, SetListing,
+    ToolRef, Tools,
 };
 use crate::links::{ParsedLink, parse_link};
 use crate::queue::worker::spawn_resolver_worker;
@@ -51,12 +52,12 @@ impl Extractor for NeedsPassword {
         self.0.tools()
     }
 
-    fn unpacked_size<'a>(
+    fn list_set<'a>(
         &'a self,
         tool: &'a ToolRef,
         first_volume: &'a Path,
         password: Option<&'a Password>,
-    ) -> BoxFuture<'a, Result<Option<u64>, ExtractError>> {
+    ) -> BoxFuture<'a, Result<SetListing, ExtractError>> {
         if password.is_none() {
             return async {
                 Err(ExtractError {
@@ -66,7 +67,7 @@ impl Extractor for NeedsPassword {
             }
             .boxed();
         }
-        self.0.unpacked_size(tool, first_volume, password)
+        self.0.list_set(tool, first_volume, password)
     }
 
     fn extract(

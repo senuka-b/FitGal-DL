@@ -18,10 +18,13 @@ use tokio::sync::mpsc;
 use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
-use super::output::{classify, failure_message, last_lines, parse_percent, parse_unpacked_size};
+use super::output::{
+    classify, failure_message, last_lines, parse_percent, parse_top_level_names,
+    parse_unpacked_size,
+};
 use super::{
-    ExtractError, ExtractFailure, ExtractJob, Extractor, Password, ToolKind, ToolRef, Tools,
-    find_tools_on_system,
+    ExtractError, ExtractFailure, ExtractJob, Extractor, Password, SetListing, ToolKind, ToolRef,
+    Tools, find_tools_on_system,
 };
 
 /// How much of the end of an extraction's output is kept for `classify`.
@@ -70,7 +73,6 @@ fn unrar_extract_args(job: &ExtractJob) -> Vec<OsString> {
     }
     vec![
         "x".into(),
-        "-idp".into(),
         "-y".into(),
         "-o+".into(),
         if job.password.is_some() { "-p" } else { "-p-" }.into(),
@@ -279,13 +281,13 @@ async fn extract_set(
     }
 }
 
-async fn list_size(
+async fn list_set(
     tool: &ToolRef,
     first_volume: &Path,
     password: Option<&Password>,
-) -> Result<Option<u64>, ExtractError> {
+) -> Result<SetListing, ExtractError> {
     if tool.kind != ToolKind::SevenZip {
-        return Ok(None);
+        return Ok(SetListing::default());
     }
     let finished = run_tool(
         tool,
@@ -304,9 +306,12 @@ async fn list_size(
         });
     }
     if finished.overflowed {
-        return Ok(None);
+        return Ok(SetListing::default());
     }
-    Ok(parse_unpacked_size(&text))
+    Ok(SetListing {
+        unpacked_size: parse_unpacked_size(&text),
+        top_level: parse_top_level_names(&text),
+    })
 }
 
 impl Extractor for ToolExtractor {
@@ -314,13 +319,13 @@ impl Extractor for ToolExtractor {
         find_tools_on_system()
     }
 
-    fn unpacked_size<'a>(
+    fn list_set<'a>(
         &'a self,
         tool: &'a ToolRef,
         first_volume: &'a Path,
         password: Option<&'a Password>,
-    ) -> BoxFuture<'a, Result<Option<u64>, ExtractError>> {
-        list_size(tool, first_volume, password).boxed()
+    ) -> BoxFuture<'a, Result<SetListing, ExtractError>> {
+        list_set(tool, first_volume, password).boxed()
     }
 
     fn extract(
@@ -385,7 +390,6 @@ mod tests {
             strs(&args),
             [
                 "x",
-                "-idp",
                 "-y",
                 "-o+",
                 "-p-",

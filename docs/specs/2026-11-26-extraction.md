@@ -70,7 +70,7 @@ On load, a game whose state is `Interrupted` keeps it; in subfolder mode the man
 
 ### 4.1 Detection (FR-25)
 
-`find_tools` returns `Tools { seven_zip: Option<PathBuf>, unrar: Option<PathBuf> }`. 7-Zip names, in order: `7z`, `7zz`, `7za`, `7zr` (and on Windows `7z.exe` plus `C:\Program Files\7-Zip\7z.exe`, `C:\Program Files (x86)\7-Zip\7z.exe`). unrar names: `unrar`, `unrar-free` is skipped on purpose (it does not read RAR5), and on Windows `UnRAR.exe` on `PATH` or in `C:\Program Files\WinRAR`. The lookup walks `PATH` itself with a `fn(&str) -> Option<PathBuf>` injected for tests; no `which` crate. Detection runs when extraction starts, not at app start, so installing 7-Zip needs no restart. Choice per set: a `.rar` set uses 7-Zip if present, else unrar; every other set needs 7-Zip.
+`find_tools` returns `Tools { seven_zip: Option<PathBuf>, unrar: Option<PathBuf> }`. 7-Zip names, in order: `7z`, `7zz`, `7za`, `7zr` (and on Windows `7z.exe` plus `C:\Program Files\7-Zip\7z.exe`, `C:\Program Files (x86)\7-Zip\7z.exe`). unrar names: `unrar`, `unrar-free` is skipped on purpose (it does not read RAR5), and on Windows `UnRAR.exe` on `PATH` or in `C:\Program Files\WinRAR`. The lookup walks `PATH` itself with a `fn(&str) -> Option<PathBuf>` injected for tests; no `which` crate. Detection runs when extraction starts, not at app start, so installing 7-Zip needs no restart. Choice per set: a `.rar` set uses 7-Zip if it is a full build (`7z`/`7zz`; never `7za` or `7zr`, which cannot read RAR), else unrar; a `.zip` set uses any 7-Zip except `7zr`; a `.7z` set uses any 7-Zip. Some distributions ship `7z` without RAR support (it needs an extra package). So when a `.rar` set run by 7-Zip fails with "can not open the file as archive" or "unsupported" text and unrar exists, the run clears what that set wrote (only in a folder the app owns: the staging folder or `extracted`) and runs the set once more with unrar.
 
 ### 4.2 Archive sets (FR-29)
 
@@ -109,9 +109,9 @@ Boxed futures (the `futures` crate is already a dependency) keep the trait objec
 
 `-y` and `-aoa` make a re-run overwrite instead of asking. The password, when set, is written to stdin followed by a newline (7-Zip reads it from stdin on its `Enter password:` prompt; verified locally). With no password stdin is closed, so an encrypted archive ends with the break exit code instead of hanging, and the output text `Enter password` classifies it as `NeedsPassword`. `kill_on_drop(true)` is set on the child, and on cancel the child is killed and awaited.
 
-unrar fallback: `unrar x -idp -y -o+ -p- <first> <staging>/` (`-p-` means "no password, fail instead of asking"); with a password `-p` is given and the password goes to stdin. Progress there uses the bare `NN%` text and the same parser.
+unrar fallback: `unrar x -y -o+ -p- <first> <staging>/` (`-p-` means "no password, fail instead of asking"); with a password `-p` is given and the password goes to stdin. There is no `-idp`: that switch turns the percentage display off. unrar's bare `NN%` text is read by the same parser (it redraws with backspaces, which count as redraw separators).
 
-Output is read as raw bytes (not lines): `-bsp1` redraws with carriage returns. The parser takes the last ` NN%` in each chunk, and the stream is mapped through `String::from_utf8_lossy`. Percent only moves forward within a set; with several sets, set `i` of `n` contributes `[(i)/n, (i+1)/n)` of the whole bar.
+Output is read as raw bytes (not lines): `-bsp1` redraws with carriage returns. A redraw starts after a `\r`, `\n` or `\b`; the parser takes the first `NN%` of the last redraw in each chunk, because the file name that follows the percentage may hold a `%` of its own (`100% Orange Juice/x`). The stream is mapped through `String::from_utf8_lossy`. Percent only moves forward within a set; with several sets, set `i` of `n` contributes `[(i)/n, (i+1)/n)` of the whole bar.
 
 Exit code → failure (7-Zip: 0 ok; 1 is a warning and counts as success unless the output has a CRC or data error text; 2 fatal; 255 break):
 
@@ -136,7 +136,7 @@ Steps, each one cancellable:
 5. For each set: `extract`. First failure stops the run, deletes staging, state `Failed`.
 6. Subfolder mode: rename `extracted.partial` → `extracted` (after removing an old `extracted`), state `Done`. In place mode: nothing to rename, state `Done`.
 7. If the game's `delete_archives` switch was on when the run started and every set succeeded, delete exactly the files of the sets extracted (paths the queue recorded for those files, inside the game folder, nothing else) and set `Done { archives_removed: true }`; see 4.6.
-8. On cancel or failure: kill the child; subfolder mode deletes `extracted.partial`; in place mode deletes only the top-level entries not in the snapshot and not tracked by the queue. Cancel → `NotStarted`; failure → `Failed`. A crash or restart in place mode leaves partial files (D5): state `Interrupted`, nothing deleted, and the next Extract overwrites.
+8. On cancel or failure: kill the child; subfolder mode deletes `extracted.partial`; in place mode deletes only the top-level entries that are not in the snapshot, not tracked by the queue **and** named in the archives' own listing (`7z l -slt`, the first path component of every entry). The game folder may be shared with other programs, so a new file that no archive contains (a browser download, a screenshot) is never removed; when the listing gave no names (it failed, was too big, or the set is unpacked with unrar) nothing is removed and a warning is logged. Cancel → `NotStarted`; failure → `Failed`. A crash or restart in place mode leaves partial files (D5): state `Interrupted`, nothing deleted, and the next Extract overwrites.
 
 ### 4.6 Cleanup and the queue (FR-33)
 

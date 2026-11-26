@@ -16,7 +16,7 @@ use std::path::{Component, Path, PathBuf};
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use super::fs_ops::{self, Snapshot};
+use super::fs_ops::{self, Scope, Snapshot};
 use super::output::failure_message;
 use super::sets::{ArchiveSet, archive_sets};
 use super::{
@@ -58,7 +58,7 @@ pub struct RunRequest {
     pub files: Vec<TrackedFile>,
     /// Where unpacked files go.
     pub target: ExtractTarget,
-    /// Delete the archives once every set unpacked.
+    /// Delete the archives once the run has unpacked them.
     pub delete_archives: bool,
     /// When the archives are deleted; only used with `delete_archives` on.
     pub delete_mode: DeleteMode,
@@ -138,6 +138,21 @@ struct Planned {
     set: ArchiveSet,
     /// The program chosen for the set.
     tool: ToolRef,
+    /// unrar, to try once when `tool` (a 7-Zip) cannot open a `.rar` set.
+    fallback: Option<ToolRef>,
+    /// What the set unpacks to, once its listing has said; used to clean up a
+    /// stopped set in a folder shared with other programs.
+    top_level: Option<Vec<String>>,
+}
+
+/// What an in-place run needs to undo itself: the folder before the run and
+/// the top-level names the archives unpack to. The game folder may be shared
+/// with other programs, so only those names may ever be removed.
+struct InPlaceUndo {
+    /// The top-level names present before the run.
+    before: Snapshot,
+    /// What every set unpacks to; `None` when a listing could not say.
+    names: Option<Vec<String>>,
 }
 
 /// Sends monotonic overall percentages.
@@ -189,19 +204,19 @@ pub async fn run_extraction(
     progress: mpsc::UnboundedSender<u8>,
     cancel: CancellationToken,
 ) -> RunOutcome {
-    let mut snapshot = None;
+    let mut undo = None;
     let each_set = request.deletes_each_set();
     let result = if each_set {
         each_set::execute(extractor, &request, progress, &cancel).await
     } else {
-        execute(extractor, &request, progress, &cancel, &mut snapshot).await
+        execute(extractor, &request, progress, &cancel, &mut undo).await
     };
     match result {
         Ok(archives_removed) => RunOutcome::Done { archives_removed },
         Err(stop) => {
             // The after-each-set path cleans up after the set that stopped.
             if !each_set {
-                cleanup_after_stop(&request, snapshot).await;
+                cleanup_after_stop(&request, undo).await;
             }
             match stop {
                 Stop::Failed { reason, message } => RunOutcome::Failed { reason, message },
@@ -213,14 +228,27 @@ pub async fn run_extraction(
 
 /// Removes what a stopped run created. Best effort: a cleanup error is logged
 /// and never replaces the run's own outcome; nothing here touches an archive.
-async fn cleanup_after_stop(request: &RunRequest, snapshot: Option<Snapshot>) {
+async fn cleanup_after_stop(request: &RunRequest, undo: Option<InPlaceUndo>) {
     let folder = request.folder.clone();
     let result = match request.target {
         ExtractTarget::Subfolder => blocking(move || fs_ops::discard_staging(&folder)).await,
-        ExtractTarget::InPlace => match snapshot {
-            Some(before) => {
+        ExtractTarget::InPlace => match undo {
+            Some(InPlaceUndo {
+                before,
+                names: Some(names),
+            }) => {
                 let keep = tracked_names(request);
-                blocking(move || fs_ops::discard_new_entries(&folder, &before, &keep)).await
+                blocking(move || {
+                    fs_ops::discard_new_entries(&folder, &before, &keep, Scope::Only(&names))
+                })
+                .await
+            }
+            Some(_) => {
+                tracing::warn!(
+                    "the archive listing did not name its files, so nothing was removed \
+                     from the game folder after the stopped extraction"
+                );
+                Ok(())
             }
             None => Ok(()),
         },
@@ -241,7 +269,7 @@ async fn execute(
     request: &RunRequest,
     progress: mpsc::UnboundedSender<u8>,
     cancel: &CancellationToken,
-    snapshot: &mut Option<Snapshot>,
+    undo: &mut Option<InPlaceUndo>,
 ) -> Result<bool, Stop> {
     let plan = plan_sets(extractor, request)?;
     check_parts(request, &plan, cancel).await?;
@@ -257,16 +285,20 @@ async fn execute(
                 .map_err(|e| Stop::from_io(&e, cancel))?;
         }
         ExtractTarget::InPlace => {
-            *snapshot = Some(
-                blocking(move || fs_ops::snapshot(&folder))
+            *undo = Some(InPlaceUndo {
+                before: blocking(move || fs_ops::snapshot(&folder))
                     .await
                     .map_err(|e| Stop::from_io(&e, cancel))?,
-            );
+                names: None,
+            });
         }
     }
     let output_dir = fs_ops::output_dir(&request.folder, request.target);
 
-    check_space(extractor, request, &plan, cancel).await?;
+    let listed = check_space(extractor, request, &plan, cancel).await?;
+    if let Some(undo) = undo {
+        undo.names = union_names(&listed);
+    }
 
     let count = plan.len();
     let mut reporter = Progress {
@@ -314,9 +346,25 @@ async fn execute(
     Ok(archives_removed)
 }
 
+/// Whether a failed 7-Zip run means "this 7-Zip cannot read the archive type"
+/// (a build without RAR support) rather than a real archive problem, so that
+/// unrar is worth a try. Password and missing-part failures never qualify.
+fn should_retry_with_unrar(reason: ExtractFailure, message: &str) -> bool {
+    if !matches!(reason, ExtractFailure::Other | ExtractFailure::Corrupt) {
+        return false;
+    }
+    let text = message.to_lowercase();
+    ["open the file as", "as archive", "unsupported"]
+        .iter()
+        .any(|needle| text.contains(needle))
+}
+
 /// Unpacks one set into `output_dir`, relaying the tool's percentages as the
 /// overall progress of set `index`. A cancel that arrives while the set was
-/// unpacking wins over its result.
+/// unpacking wins over its result. A `.rar` set that 7-Zip cannot open is
+/// tried once more with unrar, after removing what the first try left in an
+/// output folder the app owns (in the game folder itself nothing is removed:
+/// unrar overwrites).
 async fn extract_set(
     extractor: &dyn Extractor,
     request: &RunRequest,
@@ -326,12 +374,52 @@ async fn extract_set(
     reporter: &mut Progress,
     cancel: &CancellationToken,
 ) -> Result<(), Stop> {
-    let job = ExtractJob {
-        tool: planned.tool.clone(),
+    let job_for = |tool: &ToolRef| ExtractJob {
+        tool: tool.clone(),
         first_volume: request.folder.join(&planned.set.first),
         output_dir: output_dir.to_path_buf(),
         password: request.password.clone(),
     };
+    let owned_output = output_dir != request.folder;
+    let before = match &planned.fallback {
+        Some(_) if owned_output => {
+            let dir = output_dir.to_path_buf();
+            Some(
+                blocking(move || fs_ops::snapshot(&dir))
+                    .await
+                    .map_err(|e| Stop::from_io(&e, cancel))?,
+            )
+        }
+        _ => None,
+    };
+    let first = run_job(extractor, job_for(&planned.tool), index, reporter, cancel).await;
+    let (Some(unrar), Err(Stop::Failed { reason, message })) = (&planned.fallback, &first) else {
+        return first;
+    };
+    if !should_retry_with_unrar(*reason, message) {
+        return first;
+    }
+    tracing::warn!("7-Zip could not open {}; trying unrar", planned.set.first);
+    if let Some(before) = before {
+        let dir = output_dir.to_path_buf();
+        let cleaned =
+            blocking(move || fs_ops::discard_new_entries(&dir, &before, &[], Scope::Everything))
+                .await;
+        if let Err(err) = cleaned {
+            tracing::warn!("could not clear the output before trying unrar: {err}");
+        }
+    }
+    run_job(extractor, job_for(unrar), index, reporter, cancel).await
+}
+
+/// Runs one extraction job, relaying its percentages as progress of set `index`.
+async fn run_job(
+    extractor: &dyn Extractor,
+    job: ExtractJob,
+    index: usize,
+    reporter: &mut Progress,
+    cancel: &CancellationToken,
+) -> Result<(), Stop> {
     let (ptx, mut prx) = mpsc::unbounded_channel();
     let fut = extractor.extract(job, ptx, cancel.clone());
     tokio::pin!(fut);
@@ -378,7 +466,13 @@ fn plan_sets(extractor: &dyn Extractor, request: &RunRequest) -> Result<Vec<Plan
                 failure_message(ExtractFailure::NoExtractor, ""),
             ));
         };
-        plan.push(Planned { set, tool });
+        let fallback = tools.unrar_fallback(set.kind, &tool);
+        plan.push(Planned {
+            set,
+            tool,
+            fallback,
+            top_level: None,
+        });
     }
     if plan.iter().any(|p| !p.set.missing.is_empty()) {
         return Err(Stop::failed(
@@ -436,31 +530,36 @@ async fn check_parts(
     }
 }
 
-/// Step 4: the free space covers every set's unpacked size plus 5% and 64 MiB.
-/// Skipped when any size is unknown; a listing that asks for a password stops
-/// the run, any other listing error is left for the extract call to report.
-/// The listing is raced against `cancel` (dropping it kills the child). A
-/// failure to read the free space is logged and also skips the check, since
-/// the extract call then reports any real disk problem.
+/// Step 4: lists every set, then checks that the free space covers the
+/// unpacked sizes plus 5% and 64 MiB. The check is skipped when any size is
+/// unknown; a listing that asks for a password stops the run, any other
+/// listing error is left for the extract call to report. The listing is raced
+/// against `cancel` (dropping it kills the child). Returns, per set of `plan`,
+/// the top-level names its listing gave (`None` when it gave none).
 async fn check_space(
     extractor: &dyn Extractor,
     request: &RunRequest,
     plan: &[Planned],
     cancel: &CancellationToken,
-) -> Result<(), Stop> {
+) -> Result<Vec<Option<Vec<String>>>, Stop> {
     let mut total: Option<u64> = Some(0);
+    let mut names = Vec::with_capacity(plan.len());
     for planned in plan {
         let first = request.folder.join(&planned.set.first);
         let listing = tokio::select! {
-            listing = extractor.unpacked_size(&planned.tool, &first, request.password.as_ref()) => listing,
+            listing = extractor.list_set(&planned.tool, &first, request.password.as_ref()) => listing,
             () = cancel.cancelled() => return Err(Stop::Cancelled),
         };
         if cancel.is_cancelled() {
             return Err(Stop::Cancelled);
         }
         match listing {
-            Ok(Some(size)) => total = total.map(|t| t.saturating_add(size)),
-            Ok(None) => total = None,
+            Ok(listed) => {
+                total = total
+                    .zip(listed.unpacked_size)
+                    .map(|(sum, size)| sum.saturating_add(size));
+                names.push(listed.top_level);
+            }
             Err(err)
                 if matches!(
                     err.reason,
@@ -469,12 +568,36 @@ async fn check_space(
             {
                 return Err(Stop::failed(err.reason, err.message));
             }
-            Err(_) => total = None,
+            Err(_) => {
+                total = None;
+                names.push(None);
+            }
         }
     }
-    let Some(total) = total else {
-        return Ok(());
-    };
+    if let Some(total) = total {
+        ensure_space(extractor, request, total)?;
+    }
+    Ok(names)
+}
+
+/// Every set's top-level names together, or `None` when any set's are unknown.
+fn union_names(per_set: &[Option<Vec<String>>]) -> Option<Vec<String>> {
+    let mut all: Vec<String> = Vec::new();
+    for names in per_set {
+        for name in names.as_ref()? {
+            if !all.contains(name) {
+                all.push(name.clone());
+            }
+        }
+    }
+    Some(all)
+}
+
+/// Fails with `NotEnoughSpace` when the disk holding the game folder cannot
+/// take `total` bytes plus the margin. A failure to read the free space is
+/// logged and skips the check, since the extract call then reports any real
+/// disk problem.
+fn ensure_space(extractor: &dyn Extractor, request: &RunRequest, total: u64) -> Result<(), Stop> {
     let needed = (total.saturating_mul(105) / 100).saturating_add(SPACE_MARGIN);
     match extractor.free_space(&request.folder) {
         Ok(free) if free < needed => Err(Stop::failed(
@@ -499,7 +622,7 @@ mod tests {
     use super::*;
     use crate::extract::fake::FakeExtractor;
     use crate::extract::fs_ops::{OUTPUT_DIR, STAGING_DIR};
-    use crate::extract::{ExtractFailure as F, Tools};
+    use crate::extract::{ExtractFailure as F, ToolKind, Tools};
     use std::fs;
     use std::path::Path;
     use tempfile::TempDir;
@@ -723,10 +846,122 @@ mod tests {
         fs::write(tmp.path().join("before.txt"), b"x").unwrap();
         let fake = fake();
         fake.write_file_on_extract("new.bin");
+        fake.set_top_level(&["new.bin"]);
         fake.fail_with(F::Corrupt);
         assert_eq!(reason(&run(&fake, req).await), F::Corrupt);
         assert_eq!(entries(tmp.path()), vec!["a.7z", "before.txt"]);
         assert_eq!(fake.calls()[0].output_dir, tmp.path());
+    }
+
+    #[tokio::test]
+    async fn in_place_failure_leaves_a_foreign_new_file_alone() {
+        let tmp = TempDir::new().unwrap();
+        let mut req = setup(tmp.path(), &[("a.7z", 4)]);
+        req.target = ExtractTarget::InPlace;
+        let fake = fake();
+        fake.write_file_on_extract("new.bin");
+        fake.write_file_on_extract("download.crdownload");
+        fake.set_top_level(&["new.bin"]);
+        fake.fail_with(F::Corrupt);
+        assert_eq!(reason(&run(&fake, req).await), F::Corrupt);
+        assert_eq!(entries(tmp.path()), vec!["a.7z", "download.crdownload"]);
+    }
+
+    #[tokio::test]
+    async fn in_place_failure_removes_nothing_when_the_listing_gave_no_names() {
+        let tmp = TempDir::new().unwrap();
+        let mut req = setup(tmp.path(), &[("a.7z", 4)]);
+        req.target = ExtractTarget::InPlace;
+        let fake = fake();
+        fake.write_file_on_extract("new.bin");
+        fake.fail_with(F::Corrupt);
+        assert_eq!(reason(&run(&fake, req).await), F::Corrupt);
+        assert_eq!(entries(tmp.path()), vec!["a.7z", "new.bin"]);
+    }
+
+    #[test]
+    fn only_a_cannot_open_failure_of_7zip_is_retried_with_unrar() {
+        let yes = [
+            (
+                F::Other,
+                "Unpacking failed. ERROR: Can not open the file as archive",
+            ),
+            (
+                F::Other,
+                "Unpacking failed. Cannot open the file as [Rar] archive",
+            ),
+            (F::Corrupt, "The archive is damaged. Unsupported Method"),
+        ];
+        for (reason, message) in yes {
+            assert!(should_retry_with_unrar(reason, message), "{message}");
+        }
+        let no = [
+            (F::NeedsPassword, "Can not open the file as archive"),
+            (F::MissingParts, "Unsupported"),
+            (F::NotEnoughSpace, "as archive"),
+            (F::Other, "Unpacking failed. Something odd"),
+            (F::Corrupt, "The archive is damaged. CRC Failed : x"),
+        ];
+        for (reason, message) in no {
+            assert!(!should_retry_with_unrar(reason, message), "{message}");
+        }
+    }
+
+    fn rar_fake() -> FakeExtractor {
+        FakeExtractor::with_tools(Tools {
+            seven_zip: Some(PathBuf::from("7z")),
+            unrar: Some(PathBuf::from("unrar")),
+        })
+    }
+
+    #[tokio::test]
+    async fn a_rar_set_7zip_cannot_open_is_cleaned_and_retried_with_unrar() {
+        let tmp = TempDir::new().unwrap();
+        let req = setup(tmp.path(), &[("a.rar", 4)]);
+        let fake = rar_fake();
+        fake.write_file_on_call(0, "junk.bin");
+        fake.write_file_on_call(1, "good.bin");
+        fake.fail_tool(
+            ToolKind::SevenZip,
+            F::Other,
+            "Unpacking failed. Can not open the file as archive",
+        );
+        assert_eq!(
+            run(&fake, req).await,
+            RunOutcome::Done {
+                archives_removed: false
+            }
+        );
+        let kinds: Vec<ToolKind> = fake.calls().iter().map(|c| c.tool.kind).collect();
+        assert_eq!(kinds, vec![ToolKind::SevenZip, ToolKind::Unrar]);
+        // The first try's leftovers were cleared before unrar ran.
+        let out = tmp.path().join(OUTPUT_DIR);
+        assert!(!out.join("junk.bin").exists());
+        assert!(out.join("good.bin").exists());
+    }
+
+    #[tokio::test]
+    async fn a_real_7zip_failure_or_a_missing_unrar_is_not_retried() {
+        let tmp = TempDir::new().unwrap();
+        let req = setup(tmp.path(), &[("a.rar", 4)]);
+        let fake = rar_fake();
+        fake.fail_tool(ToolKind::SevenZip, F::Corrupt, "CRC Failed : x");
+        assert_eq!(reason(&run(&fake, req).await), F::Corrupt);
+        assert_eq!(fake.calls().len(), 1);
+
+        let tmp = TempDir::new().unwrap();
+        let req = setup(tmp.path(), &[("a.rar", 4)]);
+        let fake = FakeExtractor::with_tools(Tools {
+            seven_zip: Some(PathBuf::from("7z")),
+            unrar: None,
+        });
+        fake.fail_tool(
+            ToolKind::SevenZip,
+            F::Other,
+            "Can not open the file as archive",
+        );
+        assert_eq!(reason(&run(&fake, req).await), F::Other);
+        assert_eq!(fake.calls().len(), 1);
     }
 
     #[tokio::test]
@@ -876,6 +1111,7 @@ mod tests {
         let fake = fake();
         fake.hold_until_cancelled();
         fake.write_file_on_extract("part.bin");
+        fake.set_top_level(&["part.bin"]);
         let cancel = CancellationToken::new();
         let (tx, _rx) = mpsc::unbounded_channel();
         let c2 = cancel.clone();
@@ -1023,6 +1259,7 @@ mod tests {
         req.target = ExtractTarget::InPlace;
         fs::write(tmp.path().join("before.txt"), b"x").unwrap();
         let fake = fake();
+        fake.set_top_level(&["one.bin", "partial.bin"]);
         fake.write_file_on_call(0, "one.bin");
         fake.write_file_on_call(1, "partial.bin");
         fake.fail_with(F::Corrupt);

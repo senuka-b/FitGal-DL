@@ -23,21 +23,55 @@ pub struct Tools {
 }
 
 impl Tools {
-    /// The tool for a set: `.rar` prefers 7-Zip then unrar; the rest need 7-Zip.
+    /// The tool for a set. `.rar` needs a full 7-Zip (`7z`/`7zz`, never the
+    /// stripped-down `7za`/`7zr`) or else unrar; `.zip` needs anything but
+    /// `7zr`; `.7z` takes any 7-Zip.
     pub fn for_set(&self, kind: ArchiveKind) -> Option<ToolRef> {
-        let seven = self.seven_zip.as_ref().map(|path| ToolRef {
-            kind: ToolKind::SevenZip,
-            path: path.clone(),
-        });
+        let seven = self
+            .seven_zip
+            .as_ref()
+            .filter(|path| seven_zip_reads(path, kind))
+            .map(|path| ToolRef {
+                kind: ToolKind::SevenZip,
+                path: path.clone(),
+            });
         match kind {
-            ArchiveKind::Rar => seven.or_else(|| {
-                self.unrar.as_ref().map(|path| ToolRef {
-                    kind: ToolKind::Unrar,
-                    path: path.clone(),
-                })
-            }),
+            ArchiveKind::Rar => seven.or_else(|| self.unrar_tool()),
             ArchiveKind::SevenZip | ArchiveKind::Zip => seven,
         }
+    }
+
+    /// unrar as the second try for a `.rar` set that `tool` (a 7-Zip) cannot
+    /// open: some 7-Zip builds read RAR only with an extra package. `None`
+    /// when the set is not RAR, `tool` is not 7-Zip or unrar is missing.
+    pub fn unrar_fallback(&self, kind: ArchiveKind, tool: &ToolRef) -> Option<ToolRef> {
+        if kind == ArchiveKind::Rar && tool.kind == ToolKind::SevenZip {
+            self.unrar_tool()
+        } else {
+            None
+        }
+    }
+
+    fn unrar_tool(&self) -> Option<ToolRef> {
+        self.unrar.as_ref().map(|path| ToolRef {
+            kind: ToolKind::Unrar,
+            path: path.clone(),
+        })
+    }
+}
+
+/// Whether the 7-Zip at `path` can read archives of `kind`, going by its
+/// name: `7za` is the standalone build (no RAR) and `7zr` the minimal one
+/// (only `.7z`).
+fn seven_zip_reads(path: &Path, kind: ArchiveKind) -> bool {
+    let stem = path
+        .file_stem()
+        .map(|s| s.to_string_lossy().to_lowercase())
+        .unwrap_or_default();
+    match kind {
+        ArchiveKind::SevenZip => true,
+        ArchiveKind::Zip => stem != "7zr",
+        ArchiveKind::Rar => stem != "7zr" && stem != "7za",
     }
 }
 
@@ -183,5 +217,66 @@ mod tests {
         };
         assert_eq!(tools.for_set(ArchiveKind::Zip), None);
         assert_eq!(tools.for_set(ArchiveKind::SevenZip), None);
+    }
+
+    #[test]
+    fn rar_never_goes_to_7za_or_7zr() {
+        for name in ["/usr/bin/7za", "/usr/bin/7zr"] {
+            let only_small = Tools {
+                seven_zip: Some(PathBuf::from(name)),
+                unrar: None,
+            };
+            assert_eq!(only_small.for_set(ArchiveKind::Rar), None, "{name}");
+            let with_unrar = Tools {
+                unrar: Some(PathBuf::from("/usr/bin/unrar")),
+                ..only_small
+            };
+            assert_eq!(
+                with_unrar.for_set(ArchiveKind::Rar).unwrap().kind,
+                ToolKind::Unrar,
+                "{name}"
+            );
+        }
+        let full = Tools {
+            seven_zip: Some(PathBuf::from("/usr/bin/7zz")),
+            unrar: None,
+        };
+        assert_eq!(
+            full.for_set(ArchiveKind::Rar).unwrap().kind,
+            ToolKind::SevenZip
+        );
+    }
+
+    #[test]
+    fn zip_never_goes_to_7zr_but_7za_reads_it() {
+        let small = |name: &str| Tools {
+            seven_zip: Some(PathBuf::from(name)),
+            unrar: None,
+        };
+        assert_eq!(small("/usr/bin/7zr").for_set(ArchiveKind::Zip), None);
+        assert!(small("/usr/bin/7za").for_set(ArchiveKind::Zip).is_some());
+        assert!(
+            small("/usr/bin/7zr")
+                .for_set(ArchiveKind::SevenZip)
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn unrar_is_the_fallback_only_for_a_rar_set_run_by_7zip() {
+        let tools = Tools {
+            seven_zip: Some(PathBuf::from("/usr/bin/7z")),
+            unrar: Some(PathBuf::from("/usr/bin/unrar")),
+        };
+        let seven = tools.for_set(ArchiveKind::Rar).unwrap();
+        let fallback = tools.unrar_fallback(ArchiveKind::Rar, &seven).unwrap();
+        assert_eq!(fallback.kind, ToolKind::Unrar);
+        assert_eq!(tools.unrar_fallback(ArchiveKind::Zip, &seven), None);
+        assert_eq!(tools.unrar_fallback(ArchiveKind::Rar, &fallback), None);
+        let no_unrar = Tools {
+            unrar: None,
+            ..tools
+        };
+        assert_eq!(no_unrar.unrar_fallback(ArchiveKind::Rar, &seven), None);
     }
 }

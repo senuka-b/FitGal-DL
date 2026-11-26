@@ -158,17 +158,41 @@ pub fn discard_staging(folder: &Path) -> io::Result<()> {
     remove_child(folder, OsStr::new(STAGING_DIR), true).map(drop)
 }
 
+/// Which new top-level entries a cleanup may remove.
+#[derive(Debug, Clone, Copy)]
+pub enum Scope<'a> {
+    /// Every new entry: the folder is one the app made for the run.
+    Everything,
+    /// Only new entries with one of these names: the folder is shared (the
+    /// game folder itself) and the names are what the archive unpacks to, so
+    /// a file another program put there meanwhile survives.
+    Only(&'a [String]),
+}
+
 /// Removes the top-level entries that appeared after `before`, except the
-/// tracked names in `keep`.
-pub fn discard_new_entries(folder: &Path, before: &Snapshot, keep: &[String]) -> io::Result<()> {
+/// tracked names in `keep`, and, when `scope` is `Only`, nothing that is not
+/// one of those names.
+pub fn discard_new_entries(
+    folder: &Path,
+    before: &Snapshot,
+    keep: &[String],
+    scope: Scope<'_>,
+) -> io::Result<()> {
     check_folder(folder)?;
     for name in keep {
         child_of(folder, OsStr::new(name))?;
     }
+    let in_scope = |name: &OsStr| match scope {
+        Scope::Everything => true,
+        Scope::Only(names) => names.iter().any(|n| OsStr::new(n) == name),
+    };
     let mut doomed = Vec::new();
     for entry in fs::read_dir(folder)? {
         let name = entry?.file_name();
-        if !before.0.contains(&name) && !keep.iter().any(|k| OsStr::new(k) == name) {
+        if !before.0.contains(&name)
+            && !keep.iter().any(|k| OsStr::new(k) == name)
+            && in_scope(&name)
+        {
             doomed.push(name);
         }
     }
@@ -268,7 +292,7 @@ mod tests {
         touch(tmp.path(), "new.txt");
         fs::create_dir(tmp.path().join("newdir")).unwrap();
         touch(&tmp.path().join("newdir"), "inner.txt");
-        discard_new_entries(tmp.path(), &snap, &[]).unwrap();
+        discard_new_entries(tmp.path(), &snap, &[], Scope::Everything).unwrap();
         assert!(tmp.path().join("before.txt").exists());
         assert!(!tmp.path().join("new.txt").exists());
         assert!(!tmp.path().join("newdir").exists());
@@ -280,9 +304,33 @@ mod tests {
         let snap = snapshot(tmp.path()).unwrap();
         touch(tmp.path(), "a.7z.001");
         touch(tmp.path(), "junk.bin");
-        discard_new_entries(tmp.path(), &snap, &["a.7z.001".to_owned()]).unwrap();
+        discard_new_entries(
+            tmp.path(),
+            &snap,
+            &["a.7z.001".to_owned()],
+            Scope::Everything,
+        )
+        .unwrap();
         assert!(tmp.path().join("a.7z.001").exists());
         assert!(!tmp.path().join("junk.bin").exists());
+    }
+
+    #[test]
+    fn discard_new_entries_in_a_shared_folder_removes_only_archive_names() {
+        let tmp = TempDir::new().unwrap();
+        let snap = snapshot(tmp.path()).unwrap();
+        touch(tmp.path(), "setup.exe");
+        fs::create_dir(tmp.path().join("Game")).unwrap();
+        touch(&tmp.path().join("Game"), "a.bin");
+        touch(tmp.path(), "browser-download.crdownload");
+        let names = ["setup.exe".to_owned(), "Game".to_owned()];
+        discard_new_entries(tmp.path(), &snap, &[], Scope::Only(&names)).unwrap();
+        assert!(!tmp.path().join("setup.exe").exists());
+        assert!(!tmp.path().join("Game").exists());
+        assert!(tmp.path().join("browser-download.crdownload").exists());
+
+        discard_new_entries(tmp.path(), &snap, &[], Scope::Only(&[])).unwrap();
+        assert!(tmp.path().join("browser-download.crdownload").exists());
     }
 
     #[test]
@@ -447,7 +495,9 @@ mod tests {
             assert!(delete_archives(tmp.path(), &[bad.to_owned()]).is_err());
         }
         let snap = snapshot(tmp.path()).unwrap();
-        assert!(discard_new_entries(tmp.path(), &snap, &["..".to_owned()]).is_err());
+        assert!(
+            discard_new_entries(tmp.path(), &snap, &["..".to_owned()], Scope::Everything).is_err()
+        );
         assert!(tmp.path().is_dir());
         assert!(tmp.path().join("a.7z.001").exists());
     }

@@ -232,11 +232,12 @@ async fn unpacked_size_matches_the_files() {
     let src = make_source(tmp.path());
     let arch = tmp.path().join("game.7z");
     sevenzip(&src, &["a", arch.to_str().unwrap(), "dir"]);
-    let size = ToolExtractor::new()
-        .unpacked_size(&tool(), &arch, None)
+    let listing = ToolExtractor::new()
+        .list_set(&tool(), &arch, None)
         .await
         .unwrap();
-    assert_eq!(size, Some(5_242_880));
+    assert_eq!(listing.unpacked_size, Some(5_242_880));
+    assert_eq!(listing.top_level, Some(vec!["dir".to_string()]));
 }
 
 #[tokio::test]

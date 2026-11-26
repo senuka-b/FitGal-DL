@@ -20,7 +20,7 @@ use super::{
     Planned, Progress, RunRequest, Stop, blocking, check_space, expected_parts, extract_set,
     plan_sets, tracked_names,
 };
-use crate::extract::fs_ops::{self, Snapshot};
+use crate::extract::fs_ops::{self, Scope, Snapshot};
 use crate::extract::output::failure_message;
 use crate::extract::{ExtractFailure, Extractor};
 
@@ -42,7 +42,7 @@ pub(super) async fn execute(
     progress: mpsc::UnboundedSender<u8>,
     cancel: &CancellationToken,
 ) -> Result<bool, Stop> {
-    let plan = plan_sets(extractor, request)?;
+    let mut plan = plan_sets(extractor, request)?;
     let states = classify_sets(request, &plan, cancel).await?;
     if cancel.is_cancelled() {
         return Err(Stop::Cancelled);
@@ -60,8 +60,18 @@ pub(super) async fn execute(
         .filter(|(_, state)| **state == SetState::Present)
         .map(|(planned, _)| planned.clone())
         .collect();
-    if !pending.is_empty() {
-        check_space(extractor, request, &pending, cancel).await?;
+    let mut listed = if pending.is_empty() {
+        Vec::new()
+    } else {
+        check_space(extractor, request, &pending, cancel).await?
+    }
+    .into_iter();
+    // Hand each set the names its listing gave (`None` for a set that is gone
+    // or whose listing gave none).
+    for (planned, state) in plan.iter_mut().zip(&states) {
+        if *state == SetState::Present {
+            planned.top_level = listed.next().flatten();
+        }
     }
 
     let count = plan.len();
@@ -146,6 +156,7 @@ fn classify(parts: &[(PathBuf, Option<u64>)]) -> Option<SetState> {
 
 /// Unpacks one set. When it fails or is cancelled, removes what it left behind
 /// in the output folder (only entries new since just before this set).
+/// The set's `top_level` is what its listing says it unpacks to.
 async fn unpack_set(
     extractor: &dyn Extractor,
     request: &RunRequest,
@@ -164,7 +175,7 @@ async fn unpack_set(
     )
     .await;
     if result.is_err() {
-        discard_set_output(request, output_dir, before).await;
+        discard_set_output(request, output_dir, before, planned.top_level.as_deref()).await;
     }
     result
 }
@@ -172,10 +183,39 @@ async fn unpack_set(
 /// Removes the entries a stopped set added to the output folder. Best effort:
 /// an error is logged and never replaces the run's own outcome. Tracked
 /// archive names are kept, and nothing that existed before the set is touched.
-async fn discard_set_output(request: &RunRequest, output_dir: &Path, before: Snapshot) {
+/// The game folder itself may be shared with other programs, so there only
+/// the entries `names` lists are removed (and nothing when it is unknown);
+/// `extracted` is the app's own folder.
+async fn discard_set_output(
+    request: &RunRequest,
+    output_dir: &Path,
+    before: Snapshot,
+    names: Option<&[String]>,
+) {
     let dir = output_dir.to_path_buf();
     let keep = tracked_names(request);
-    if let Err(err) = blocking(move || fs_ops::discard_new_entries(&dir, &before, &keep)).await {
+    let shared = output_dir == request.folder;
+    let only: Vec<String> = match (shared, names) {
+        (true, Some(names)) => names.to_vec(),
+        (true, None) => {
+            tracing::warn!(
+                "the archive listing did not name its files, so nothing was removed \
+                 from the game folder after the stopped set"
+            );
+            return;
+        }
+        (false, _) => Vec::new(),
+    };
+    let result = blocking(move || {
+        let scope = if shared {
+            Scope::Only(&only)
+        } else {
+            Scope::Everything
+        };
+        fs_ops::discard_new_entries(&dir, &before, &keep, scope)
+    })
+    .await;
+    if let Err(err) = result {
         tracing::warn!("cleanup after a stopped set failed: {err}");
     }
 }

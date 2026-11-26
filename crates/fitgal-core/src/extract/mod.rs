@@ -181,19 +181,29 @@ pub struct ExtractJob {
     pub password: Option<Password>,
 }
 
+/// What a set's listing says about its contents.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SetListing {
+    /// Total unpacked size, when the listing says.
+    pub unpacked_size: Option<u64>,
+    /// The distinct top-level names the set unpacks to, when the listing says.
+    /// `None` means unknown, and an unknown set may never be cleaned up by name.
+    pub top_level: Option<Vec<String>>,
+}
+
 /// Runs extraction programs. Boxed futures keep it object-safe so the queue
 /// can hold an `Arc<dyn Extractor>`; tests use a fake.
 pub trait Extractor: Send + Sync {
     /// The programs found right now (detection runs on each call).
     fn tools(&self) -> Tools;
 
-    /// Total unpacked size of a set, or `None` when the listing does not say.
-    fn unpacked_size<'a>(
+    /// What the listing of a set says (see [`SetListing`]).
+    fn list_set<'a>(
         &'a self,
         tool: &'a ToolRef,
         first_volume: &'a Path,
         password: Option<&'a Password>,
-    ) -> BoxFuture<'a, Result<Option<u64>, ExtractError>>;
+    ) -> BoxFuture<'a, Result<SetListing, ExtractError>>;
 
     /// Unpacks one set, sending increasing percentages (0 to 100). When
     /// `cancel` fires the child is killed and the error says `cancelled`.

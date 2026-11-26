@@ -3,11 +3,20 @@
 
 use super::{ExtractFailure, ToolKind};
 
-/// The last `NN%` (1 to 3 digits, at most 100) in a chunk of tool output.
-/// Progress redraws are separated by `\r`, so a chunk can hold several.
+/// The first `NN%` (1 to 3 digits, at most 100) of the last progress redraw
+/// in a chunk of tool output. Redraws are separated by `\r`, `\n` or `\b`;
+/// only the first percentage of a redraw counts, because the file name that
+/// follows it may hold a `%` of its own (`100% Orange Juice/x`).
 pub fn parse_percent(chunk: &str) -> Option<u8> {
-    let bytes = chunk.as_bytes();
-    let mut found = None;
+    chunk
+        .split(['\r', '\n', '\u{8}'])
+        .filter_map(first_percent)
+        .next_back()
+}
+
+/// The first `NN%` in one redraw.
+fn first_percent(segment: &str) -> Option<u8> {
+    let bytes = segment.as_bytes();
     for (i, &b) in bytes.iter().enumerate() {
         if b != b'%' {
             continue;
@@ -16,17 +25,50 @@ pub fn parse_percent(chunk: &str) -> Option<u8> {
         while start > 0 && bytes[start - 1].is_ascii_digit() {
             start -= 1;
         }
-        let digits = &chunk[start..i];
+        let digits = &segment[start..i];
         if digits.is_empty() || digits.len() > 3 {
             continue;
         }
         if let Ok(n) = digits.parse::<u16>()
             && n <= 100
         {
-            found = Some(n as u8);
+            return Some(n as u8);
         }
     }
-    found
+    None
+}
+
+/// The distinct top-level names the entries of a `7z l -slt` listing unpack
+/// to: the first path component of every `Path = ...` line after the last
+/// line made only of dashes (the lines before it describe the archive
+/// itself). `None` when the listing has no entries section or no entry.
+pub fn parse_top_level_names(listing: &str) -> Option<Vec<String>> {
+    let lines: Vec<&str> = listing.lines().collect();
+    let divider = lines.iter().rposition(|l| {
+        let t = l.trim();
+        t.len() >= 10 && t.bytes().all(|b| b == b'-')
+    })?;
+    let mut names: Vec<String> = Vec::new();
+    for line in &lines[divider + 1..] {
+        let Some(path) = line.strip_prefix("Path = ") else {
+            continue;
+        };
+        // 7-Zip lists with the separator of the OS it runs on; a backslash is
+        // an ordinary file-name character elsewhere.
+        let first = if cfg!(windows) {
+            path.split(['/', '\\']).find(|part| !part.is_empty())
+        } else {
+            path.split('/').find(|part| !part.is_empty())
+        }
+        .unwrap_or("");
+        if matches!(first, "" | "." | "..") {
+            continue;
+        }
+        if !names.iter().any(|n| n == first) {
+            names.push(first.to_string());
+        }
+    }
+    (!names.is_empty()).then_some(names)
 }
 
 /// The total unpacked size from a `7z l -slt` listing: the sum of the
@@ -150,6 +192,14 @@ mod tests {
         assert_eq!(parse_percent(" 5%\r 17%\r 99%"), Some(99));
         assert_eq!(parse_percent("Everything is Ok"), None);
         assert_eq!(parse_percent("150%"), None);
+        // A `%` in a file name never replaces the real percentage.
+        assert_eq!(parse_percent("\r 42% 3 - 100% Orange Juice/x"), Some(42));
+        assert_eq!(
+            parse_percent("\r  5% 1 - a\r 17% 2 - 99% Game/b.bin"),
+            Some(17)
+        );
+        assert_eq!(parse_percent("\r 30% 1 - dir/100% x\n"), Some(30));
+        assert_eq!(parse_percent("- 100% Orange Juice/x"), Some(100));
     }
 
     const LISTING: &str = "\
@@ -194,6 +244,22 @@ Packed Size = 2000
     #[test]
     fn unpacked_size_none_without_entries() {
         assert_eq!(parse_unpacked_size("Listing archive: x\nERROR"), None);
+    }
+
+    #[test]
+    fn top_level_names_come_from_the_entries_only() {
+        assert_eq!(
+            parse_top_level_names(LISTING),
+            Some(vec!["dir".to_string()])
+        );
+        let two =
+            "Path = a.7z\n\n----------\nPath = Game/a.bin\n\nPath = setup.exe\n\nPath = Game\n";
+        assert_eq!(
+            parse_top_level_names(two),
+            Some(vec!["Game".to_string(), "setup.exe".to_string()])
+        );
+        assert_eq!(parse_top_level_names("Listing archive: x\nERROR"), None);
+        assert_eq!(parse_top_level_names("----------\n"), None);
     }
 
     #[test]

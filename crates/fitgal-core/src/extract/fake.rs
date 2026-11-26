@@ -11,7 +11,10 @@ use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
 use super::output::failure_message;
-use super::{ExtractError, ExtractFailure, ExtractJob, Extractor, Password, ToolRef, Tools};
+use super::{
+    ExtractError, ExtractFailure, ExtractJob, Extractor, Password, SetListing, ToolKind, ToolRef,
+    Tools,
+};
 
 /// What the fake was asked to extract.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +31,8 @@ struct Script {
     failure: Option<ExtractFailure>,
     free_space: Option<u64>,
     unpacked_size: Option<u64>,
+    top_level: Option<Vec<String>>,
+    tool_failure: Option<(ToolKind, ExtractFailure, String)>,
     listing_failure: Option<ExtractFailure>,
     hold_listing: bool,
     listing_passwords: Vec<Option<Password>>,
@@ -119,6 +124,17 @@ impl FakeExtractor {
         self.lock().unpacked_size = size;
     }
 
+    /// Sets the top-level names every listing reports (default: unknown).
+    pub fn set_top_level(&self, names: &[&str]) {
+        self.lock().top_level = Some(names.iter().map(|n| (*n).to_string()).collect());
+    }
+
+    /// Makes every `extract` run with a `kind` tool fail with `reason` and
+    /// exactly `message`; runs with another tool are not affected.
+    pub fn fail_tool(&self, kind: ToolKind, reason: ExtractFailure, message: &str) {
+        self.lock().tool_failure = Some((kind, reason, message.to_string()));
+    }
+
     /// Every `extract` call so far, in order.
     pub fn calls(&self) -> Vec<ExtractJobRecord> {
         self.lock().calls.clone()
@@ -161,17 +177,20 @@ impl Extractor for FakeExtractor {
         self.lock().tools.clone()
     }
 
-    fn unpacked_size<'a>(
+    fn list_set<'a>(
         &'a self,
         _tool: &'a ToolRef,
         _first_volume: &'a Path,
         password: Option<&'a Password>,
-    ) -> BoxFuture<'a, Result<Option<u64>, ExtractError>> {
-        let (size, failure, hold) = {
+    ) -> BoxFuture<'a, Result<SetListing, ExtractError>> {
+        let (listing, failure, hold) = {
             let mut script = self.lock();
             script.listing_passwords.push(password.cloned());
             (
-                script.unpacked_size,
+                SetListing {
+                    unpacked_size: script.unpacked_size,
+                    top_level: script.top_level.clone(),
+                },
                 script.listing_failure,
                 script.hold_listing,
             )
@@ -185,7 +204,7 @@ impl Extractor for FakeExtractor {
                     reason,
                     message: failure_message(reason, ""),
                 }),
-                None => Ok(size),
+                None => Ok(listing),
             }
         }
         .boxed()
@@ -197,7 +216,7 @@ impl Extractor for FakeExtractor {
         progress: mpsc::UnboundedSender<u8>,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<(), ExtractError>> {
-        let (percents, hold, failure, writes, panics, message) = {
+        let (percents, hold, failure, writes, panics, message, tool_failure) = {
             let mut script = self.lock();
             let index = script.calls.len();
             script.calls.push(ExtractJobRecord {
@@ -224,6 +243,10 @@ impl Extractor for FakeExtractor {
                 writes,
                 script.panic_on_extract,
                 script.failure_message.clone(),
+                script
+                    .tool_failure
+                    .clone()
+                    .filter(|(kind, _, _)| *kind == job.tool.kind),
             )
         };
         let output_dir = job.output_dir;
@@ -238,6 +261,12 @@ impl Extractor for FakeExtractor {
             if hold {
                 cancel.cancelled().await;
                 return Err(ExtractError::cancelled());
+            }
+            if let Some((_, reason, text)) = tool_failure {
+                return Err(ExtractError {
+                    reason,
+                    message: text,
+                });
             }
             match failure {
                 Some(reason) => Err(ExtractError {
@@ -258,7 +287,6 @@ impl Extractor for FakeExtractor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::extract::ToolKind;
 
     fn job() -> ExtractJob {
         ExtractJob {
@@ -293,8 +321,11 @@ mod tests {
         assert_eq!(fake.free_space(Path::new("/")).unwrap(), 777);
         let tool = job().tool;
         assert_eq!(
-            fake.unpacked_size(&tool, Path::new("x"), None).await,
-            Ok(Some(42))
+            fake.list_set(&tool, Path::new("x"), None).await,
+            Ok(SetListing {
+                unpacked_size: Some(42),
+                top_level: None
+            })
         );
 
         let failing = FakeExtractor::with_tools(Tools::default());
