@@ -400,6 +400,8 @@ Each item gets its own spec before any code. Phase placement is decided at spec 
 - **B8 — FitGirl search and browse (owner, 2026-11-26; not specified, not built).** An in-app search of `fitgirl-repacks.site`. Results appear as game-style cards (cover, title, size, genres and companies, repack info), all parsed from the FitGirl page itself. Opening a result shows the whole page content (description, screenshots, repack features, file list) formatted natively in the app. A **Download** button imports the page's `fuckingfast.co` links straight into the queue, reusing the B2 page import. When the page has no `fuckingfast.co` links, the app shows an error instead of the button. It lives in or next to the Dashboard (B5), and is bound by FR-2a (only the page allowlist is fetched).
 - **B10 — Game covers come from the FitGirl page (owner, 2026-11-27).** A game added from a FitGirl page uses that page's picture as its cover wherever a cover shows (sidebar tile and its collapsed rail, the focus panel, the Dashboard card), and it appears without restarting the app.
   - **Specified and built.** Spec: `docs/specs/2026-11-26-launcher.md` §8 items 1, 4 and 5. Requirements: FR-54.
+- **B9 — Header pause/resume icons (owner, 2026-11-27).** The top-right **Pause all** and **Resume all** buttons get icons.
+  - **Specified and built.** Spec: `docs/specs/2026-11-27-header-icons.md`. As implemented: inline icon plus the visible label on all three header buttons (Settings too, for consistency).
 - B1–B4 are bound by FR-2a: nothing outside the trusted-domain allowlist is fetched.
 
 ## 12. Development process and tooling
