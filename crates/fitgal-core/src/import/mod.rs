@@ -48,4 +48,10 @@ pub enum ImportError {
     /// The key is wrong or the data is damaged.
     #[error("the paste could not be decrypted (wrong key?)")]
     DecryptFailed,
+    /// The post is not on the site (the site answered with no post).
+    #[error("that post was not found")]
+    NotFound,
+    /// The site answered, but not in the form we expect.
+    #[error("the site answered in an unexpected form")]
+    BadResponse,
 }

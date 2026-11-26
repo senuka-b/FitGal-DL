@@ -114,3 +114,13 @@ pub struct SearchPage {
     /// How many posts matched in all.
     pub total: u32,
 }
+
+/// A picture fetched for a post, ready for the UI.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BrowseImage {
+    /// `image/png`, `image/jpeg`, `image/webp` or `image/gif`, from the
+    /// picture's own bytes.
+    pub mime: &'static str,
+    /// The picture as a `data:` URL.
+    pub data_url: String,
+}

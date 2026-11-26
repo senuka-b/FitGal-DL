@@ -1,0 +1,503 @@
+//! Browsing the FitGirl site through the page fetcher: search, one post, and
+//! pictures.
+//!
+//! The site's WordPress REST API answers a search with ten posts and their
+//! full HTML in one request, so a result card, the post page and the import
+//! links all come from that one reply. The rules that keep the site calm:
+//!
+//! - **Serial.** Search and post requests run one at a time, pictures at most
+//!   three at a time. The limits live in state shared by every clone of the
+//!   fetcher.
+//! - **Cached.** Search pages and post bodies are kept for ten minutes,
+//!   pictures under a 48 MiB budget (see [`crate::browse::cache`]).
+//! - **Trusted.** The request goes through the page check like any page. Each
+//!   post's own `link` is checked again, since a reply is not trusted just
+//!   because the request was. A picture is fetched only when a post named it.
+//!
+//! The caches sit behind one [`Mutex`] that is never held across an `await`.
+
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Instant;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use percent_encoding::percent_decode_str;
+use reqwest::header::HeaderMap;
+use serde::Deserialize;
+use serde_json::Value;
+use tokio::sync::Semaphore;
+use url::Url;
+
+use super::{
+    MAX_IMAGE_BYTES, PageFetcher, PageKind, error_kind, page_kind, read_limited, read_response,
+    sniff_image,
+};
+use crate::browse::cache::{
+    CACHE_TTL, IMAGE_CACHE_BYTES, ImageCache, POST_CACHE_CAPACITY, REGISTRY_CAPACITY,
+    SEARCH_CACHE_CAPACITY, TtlCache, UrlRegistry,
+};
+use crate::browse::{BrowseImage, PostCard, PostDetail, SearchPage, parse_post};
+use crate::import::ImportError;
+use crate::trust::{self, Untrusted};
+
+/// The site the REST API lives on, when no test origin is set.
+const SITE_ORIGIN: &str = "https://fitgirl-repacks.site";
+
+/// The REST route that lists posts.
+const POSTS_PATH: &str = "/wp-json/wp/v2/posts";
+
+/// The post fields we ask for; nothing else is sent back.
+const FIELDS: &str = "id,link,date,title,content";
+
+/// Posts per search page (the site's own page size).
+const PER_PAGE: &str = "10";
+
+/// The highest page number a search may ask for.
+const MAX_PAGE: u32 = 500;
+
+/// The longest search text, in characters.
+const MAX_QUERY_CHARS: usize = 100;
+
+/// The largest search reply we read: ten posts have measured up to about 2 MB.
+const MAX_SEARCH_BYTES: u64 = 8 * 1024 * 1024;
+
+/// How many pictures are fetched at the same time.
+const MAX_PARALLEL_IMAGES: usize = 3;
+
+/// The error code WordPress gives for a page past the last one.
+const PAGE_PAST_END: &str = "rest_post_invalid_page_number";
+
+/// What the app remembers of one post between requests.
+#[derive(Debug)]
+struct CachedPost {
+    /// The title as the site sent it (may hold entities).
+    title: String,
+    /// The post date as the site sent it.
+    date: String,
+    /// The post body HTML.
+    content: String,
+}
+
+/// The caches and the picture registry, all behind one lock.
+struct Caches {
+    /// `(lowercased query, page)` to the page of cards.
+    searches: TtlCache<(String, u32), SearchPage>,
+    /// Post address to the post as the site sent it.
+    posts: TtlCache<String, Arc<CachedPost>>,
+    images: ImageCache,
+    registry: UrlRegistry,
+}
+
+/// Browse state shared by every clone of a [`PageFetcher`].
+pub(super) struct BrowseState {
+    caches: Mutex<Caches>,
+    /// One search or post request at a time.
+    rest: Semaphore,
+    /// At most [`MAX_PARALLEL_IMAGES`] picture requests at a time.
+    images: Semaphore,
+}
+
+impl BrowseState {
+    /// Empty caches and full request limits.
+    pub(super) fn new() -> BrowseState {
+        BrowseState {
+            caches: Mutex::new(Caches {
+                searches: TtlCache::new(SEARCH_CACHE_CAPACITY, CACHE_TTL),
+                posts: TtlCache::new(POST_CACHE_CAPACITY, CACHE_TTL),
+                images: ImageCache::new(IMAGE_CACHE_BYTES),
+                registry: UrlRegistry::new(REGISTRY_CAPACITY),
+            }),
+            rest: Semaphore::new(1),
+            images: Semaphore::new(MAX_PARALLEL_IMAGES),
+        }
+    }
+
+    /// The caches. A panic elsewhere cannot leave them half-changed (every
+    /// change is one call), so a poisoned lock is still safe to use.
+    fn lock(&self) -> MutexGuard<'_, Caches> {
+        self.caches.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+/// One post of a REST reply, as the site sends it.
+#[derive(Deserialize)]
+struct RestPost {
+    link: String,
+    date: String,
+    title: Rendered,
+    content: Rendered,
+}
+
+/// A WordPress field that holds rendered HTML.
+#[derive(Deserialize)]
+struct Rendered {
+    rendered: String,
+}
+
+/// A post of a reply that passed the link check, parsed.
+struct Fetched {
+    /// The cache key (the post address without query or fragment).
+    key: String,
+    post: Arc<CachedPost>,
+    detail: PostDetail,
+}
+
+impl PageFetcher {
+    /// One page of the site's search, or of the latest posts when `query` is
+    /// empty.
+    ///
+    /// The query is trimmed and cut to 100 characters. `page` starts at 1 and
+    /// is at most 500, else `NotFound`. Posts that are not games (digests) are
+    /// left out of `hits`, so a page can hold fewer than ten. A page past the
+    /// last one is an empty page, not an error. Repeating a search within ten
+    /// minutes makes no request.
+    pub async fn search(&self, query: &str, page: u32) -> Result<SearchPage, ImportError> {
+        let result: Result<SearchPage, ImportError> = self.search_inner(query, page).await;
+        if let Err(error) = &result {
+            self.log_failure("browse search failed", &self.rest_host(), error);
+        }
+        result
+    }
+
+    /// One post, from the cache when it is there, else by its slug.
+    ///
+    /// `url` must be a post address on a trusted page host. A post that has no
+    /// facts (not a game) is still returned, with empty facts.
+    pub async fn post(&self, url: &Url) -> Result<PostDetail, ImportError> {
+        let result: Result<PostDetail, ImportError> = self.post_inner(url).await;
+        if let Err(error) = &result {
+            self.log_failure("browse post failed", &self.rest_host(), error);
+        }
+        result
+    }
+
+    /// A picture that a post named, as a `data:` URL.
+    ///
+    /// Only an address that [`PageFetcher::search`] or [`PageFetcher::post`]
+    /// read from a post is fetched; any other is `Untrusted`. The picture
+    /// follows the cover rule (`https` on a domain name on every hop, at most
+    /// 5 MiB, a PNG, JPEG, WebP or GIF by its first bytes).
+    pub async fn image(&self, url: &Url) -> Result<BrowseImage, ImportError> {
+        let result: Result<BrowseImage, ImportError> = self.image_inner(url).await;
+        if let Err(error) = &result {
+            self.log_failure(
+                "browse image failed",
+                url.host_str().unwrap_or("(none)"),
+                error,
+            );
+        }
+        result
+    }
+
+    /// Lets `image` fetch `url` without a post having named it. For tests
+    /// only: a post's picture addresses are always `https`, which a test
+    /// server cannot serve.
+    #[doc(hidden)]
+    pub fn register_image(&self, url: Url) {
+        self.browse.lock().registry.add(url);
+    }
+
+    /// The cached HTML body of a post the app already read while browsing.
+    ///
+    /// Only addresses that passed the page check as a reply's own link are in
+    /// the cache, so a hit needs no second check.
+    pub(super) fn cached_post_html(&self, url: &Url) -> Option<String> {
+        let cached: Option<Arc<CachedPost>> =
+            self.browse.lock().posts.get(&post_key(url), Instant::now());
+        cached.map(|post: Arc<CachedPost>| post.content.clone())
+    }
+
+    async fn search_inner(&self, query: &str, page: u32) -> Result<SearchPage, ImportError> {
+        if page == 0 || page > MAX_PAGE {
+            return Err(ImportError::NotFound);
+        }
+        let query: String = query
+            .trim()
+            .chars()
+            .take(MAX_QUERY_CHARS)
+            .collect::<String>()
+            .trim_end()
+            .to_owned();
+        let key: (String, u32) = (query.to_lowercase(), page);
+        if let Some(cached) = self.cached_search(&key) {
+            return Ok(cached);
+        }
+
+        let _turn = self
+            .browse
+            .rest
+            .acquire()
+            .await
+            .map_err(|_| ImportError::Network)?;
+        // A search that was waiting for its turn may have been answered by
+        // the one ahead of it.
+        if let Some(cached) = self.cached_search(&key) {
+            return Ok(cached);
+        }
+
+        let mut url: Url = self.rest_posts_url()?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            if !query.is_empty() {
+                pairs.append_pair("search", &query);
+            }
+            pairs
+                .append_pair("per_page", PER_PAGE)
+                .append_pair("page", &page.to_string())
+                .append_pair("_fields", FIELDS);
+        }
+        let (status, headers, body): (u16, HeaderMap, Vec<u8>) =
+            self.rest_get(&url, MAX_SEARCH_BYTES, &[200, 400]).await?;
+
+        let result: SearchPage = if status == 400 {
+            page_past_the_end(&headers, &body, page)?
+        } else {
+            let fetched: Vec<Fetched> = parse_reply(&body)?;
+            self.remember(&fetched);
+            SearchPage {
+                hits: fetched
+                    .into_iter()
+                    .filter(|item: &Fetched| item.detail.is_game())
+                    .map(|item: Fetched| item.detail.card)
+                    .collect(),
+                page,
+                total_pages: header_number(&headers, "x-wp-totalpages")
+                    .ok_or(ImportError::BadResponse)?,
+                total: header_number(&headers, "x-wp-total").ok_or(ImportError::BadResponse)?,
+            }
+        };
+        self.browse
+            .lock()
+            .searches
+            .insert(key, result.clone(), Instant::now());
+        Ok(result)
+    }
+
+    fn cached_search(&self, key: &(String, u32)) -> Option<SearchPage> {
+        self.browse.lock().searches.get(key, Instant::now())
+    }
+
+    async fn post_inner(&self, url: &Url) -> Result<PostDetail, ImportError> {
+        // The address names the post, it is not a request target, so the
+        // production rule applies whatever check this fetcher was built with.
+        trust::check_page_trusted(url).map_err(untrusted)?;
+        if page_kind(url) != Some(PageKind::Post) {
+            return Err(ImportError::NotFound);
+        }
+        let key: String = post_key(url);
+        if let Some(cached) = self.cached_post(&key) {
+            return Ok(detail_of(url.as_str(), &cached));
+        }
+        let slug: String = last_segment(url).ok_or(ImportError::NotFound)?;
+
+        let _turn = self
+            .browse
+            .rest
+            .acquire()
+            .await
+            .map_err(|_| ImportError::Network)?;
+        if let Some(cached) = self.cached_post(&key) {
+            return Ok(detail_of(url.as_str(), &cached));
+        }
+
+        let mut request_url: Url = self.rest_posts_url()?;
+        request_url
+            .query_pairs_mut()
+            .append_pair("slug", &slug)
+            .append_pair("_fields", FIELDS);
+        let (_, _, body): (u16, HeaderMap, Vec<u8>) = self
+            .rest_get(&request_url, MAX_SEARCH_BYTES, &[200])
+            .await?;
+        let mut fetched: Vec<Fetched> = parse_reply(&body)?;
+        self.remember(&fetched);
+        if fetched.is_empty() {
+            return Err(ImportError::NotFound);
+        }
+        Ok(fetched.swap_remove(0).detail)
+    }
+
+    fn cached_post(&self, key: &str) -> Option<Arc<CachedPost>> {
+        self.browse
+            .lock()
+            .posts
+            .get(&key.to_owned(), Instant::now())
+    }
+
+    async fn image_inner(&self, url: &Url) -> Result<BrowseImage, ImportError> {
+        let cached: Option<BrowseImage> = {
+            let mut caches: MutexGuard<'_, Caches> = self.browse.lock();
+            if !caches.registry.contains(url) {
+                return Err(ImportError::Untrusted {
+                    host: url.host_str().unwrap_or("(none)").to_owned(),
+                });
+            }
+            caches.images.get(url.as_str())
+        };
+        if let Some(image) = cached {
+            return Ok(image);
+        }
+        (self.image_check)(url).map_err(untrusted)?;
+
+        let _slot = self
+            .browse
+            .images
+            .acquire()
+            .await
+            .map_err(|_| ImportError::Network)?;
+        let bytes: Vec<u8> =
+            read_limited(self.image_client.get(url.clone()), MAX_IMAGE_BYTES).await?;
+        let mime: &'static str = match sniff_image(&bytes).ok_or(ImportError::NotAnImage)? {
+            "png" => "image/png",
+            "jpg" => "image/jpeg",
+            "webp" => "image/webp",
+            _ => "image/gif",
+        };
+        let image: BrowseImage = BrowseImage {
+            mime,
+            data_url: format!("data:{mime};base64,{}", STANDARD.encode(&bytes)),
+        };
+        self.browse
+            .lock()
+            .images
+            .insert(url.as_str().to_owned(), image.clone());
+        Ok(image)
+    }
+
+    /// Puts the posts of a reply in the post cache and their picture
+    /// addresses in the registry.
+    fn remember(&self, fetched: &[Fetched]) {
+        let now: Instant = Instant::now();
+        let mut caches: MutexGuard<'_, Caches> = self.browse.lock();
+        for item in fetched {
+            caches
+                .posts
+                .insert(item.key.clone(), Arc::clone(&item.post), now);
+            let card: &PostCard = &item.detail.card;
+            let pictures = card.cover.iter().chain(&item.detail.screenshots);
+            for picture in pictures {
+                if let Ok(url) = Url::parse(picture) {
+                    caches.registry.add(url);
+                }
+            }
+        }
+    }
+
+    /// GETs `url` after the page check and returns the status (one of
+    /// `accepted`), the headers and the body.
+    async fn rest_get(
+        &self,
+        url: &Url,
+        max: u64,
+        accepted: &[u16],
+    ) -> Result<(u16, HeaderMap, Vec<u8>), ImportError> {
+        (self.check)(url).map_err(untrusted)?;
+        read_response(self.client.get(url.clone()), max, accepted).await
+    }
+
+    /// The posts route, on the test origin or the FitGirl site, with no query.
+    fn rest_posts_url(&self) -> Result<Url, ImportError> {
+        let mut url: Url = match &self.rest_origin {
+            Some(origin) => origin.clone(),
+            None => Url::parse(SITE_ORIGIN).map_err(|_| ImportError::Network)?,
+        };
+        url.set_path(POSTS_PATH);
+        url.set_query(None);
+        url.set_fragment(None);
+        Ok(url)
+    }
+
+    /// The host browse requests go to, for logs.
+    fn rest_host(&self) -> String {
+        match self.rest_posts_url() {
+            Ok(url) => url.host_str().unwrap_or("(none)").to_owned(),
+            Err(_) => "(none)".to_owned(),
+        }
+    }
+
+    /// Logs a failed browse call: the host and the error kind, never a query,
+    /// a post path or a picture address.
+    fn log_failure(&self, message: &'static str, host: &str, error: &ImportError) {
+        tracing::warn!(host = host, error = error_kind(error), "{message}");
+    }
+}
+
+/// The answer to a page past the last one: an empty page. Any other 400 is an
+/// error.
+fn page_past_the_end(
+    headers: &HeaderMap,
+    body: &[u8],
+    page: u32,
+) -> Result<SearchPage, ImportError> {
+    let reply: Value = serde_json::from_slice(body).map_err(|_| ImportError::Http(400))?;
+    if reply["code"].as_str() != Some(PAGE_PAST_END) {
+        return Err(ImportError::Http(400));
+    }
+    Ok(SearchPage {
+        hits: Vec::new(),
+        page,
+        total_pages: header_number(headers, "x-wp-totalpages").unwrap_or(page - 1),
+        total: header_number(headers, "x-wp-total").unwrap_or(0),
+    })
+}
+
+/// Reads a REST reply (a JSON array of posts) into the posts whose own link
+/// is a trusted post address; the others are skipped.
+fn parse_reply(body: &[u8]) -> Result<Vec<Fetched>, ImportError> {
+    let posts: Vec<RestPost> =
+        serde_json::from_slice(body).map_err(|_| ImportError::BadResponse)?;
+    let mut fetched: Vec<Fetched> = Vec::new();
+    for post in posts {
+        let Some(url) = trusted_post_link(&post.link) else {
+            continue;
+        };
+        let cached: CachedPost = CachedPost {
+            title: post.title.rendered,
+            date: post.date,
+            content: post.content.rendered,
+        };
+        fetched.push(Fetched {
+            key: post_key(&url),
+            detail: detail_of(url.as_str(), &cached),
+            post: Arc::new(cached),
+        });
+    }
+    Ok(fetched)
+}
+
+/// The parsed post for a cached one.
+fn detail_of(link: &str, post: &CachedPost) -> PostDetail {
+    parse_post(link, &post.title, &post.date, &post.content)
+}
+
+/// `link` as a URL, when it is a post on a trusted page host.
+fn trusted_post_link(link: &str) -> Option<Url> {
+    let url: Url = Url::parse(link).ok()?;
+    trust::check_page_trusted(&url).ok()?;
+    (page_kind(&url) == Some(PageKind::Post)).then_some(url)
+}
+
+/// The cache key of a post: its address without query and fragment.
+fn post_key(url: &Url) -> String {
+    let mut key: Url = url.clone();
+    key.set_query(None);
+    key.set_fragment(None);
+    key.into()
+}
+
+/// The last non-empty path segment of `url`, percent-decoded.
+fn last_segment(url: &Url) -> Option<String> {
+    let segment: &str = url
+        .path_segments()?
+        .rev()
+        .find(|segment: &&str| !segment.is_empty())?;
+    Some(percent_decode_str(segment).decode_utf8_lossy().into_owned())
+}
+
+/// A header read as a whole number.
+fn header_number(headers: &HeaderMap, name: &str) -> Option<u32> {
+    headers.get(name)?.to_str().ok()?.trim().parse().ok()
+}
+
+fn untrusted(error: Untrusted) -> ImportError {
+    ImportError::Untrusted { host: error.host }
+}

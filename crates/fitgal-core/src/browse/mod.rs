@@ -4,8 +4,9 @@
 //! [`parse`] is pure and separate from the network code; [`model`] holds the
 //! HTML-free types it produces.
 
+pub mod cache;
 pub mod model;
 pub mod parse;
 
-pub use model::{Block, PostCard, PostDetail, Run, SearchPage, Section};
+pub use model::{Block, BrowseImage, PostCard, PostDetail, Run, SearchPage, Section};
 pub use parse::{parse_post, upgrade_image_url};

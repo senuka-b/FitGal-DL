@@ -18,18 +18,24 @@
 //! JPEG, WebP or GIF, judged by the file's first bytes, not by what the host
 //! claims.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use futures::StreamExt;
-use reqwest::header::{CONTENT_LENGTH, HeaderName, HeaderValue};
+use reqwest::header::{CONTENT_LENGTH, HeaderMap, HeaderName, HeaderValue};
 use serde::Serialize;
 use serde_json::Value;
 use url::Url;
 
+use self::browse::BrowseState;
 use super::ImportError;
 use super::paste::{decrypt_paste, paste_links};
 use super::post::{PASTE_HOST, post_image_url, post_links, post_paste_link};
 use crate::trust::{self, Untrusted};
+
+mod browse;
+
+pub use crate::browse::BrowseImage;
 
 /// How long one request may take, redirects and body included.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -100,6 +106,11 @@ pub struct PageFetcher {
     /// Where paste requests really go. `None` in production (the paste URL
     /// itself); tests point it at a mock server.
     paste_origin: Option<Url>,
+    /// Where browse (REST) requests really go. `None` in production (the
+    /// FitGirl site); tests point it at a mock server.
+    rest_origin: Option<Url>,
+    /// The browse caches and request limits, shared by every clone.
+    browse: Arc<BrowseState>,
 }
 
 impl PageFetcher {
@@ -130,7 +141,18 @@ impl PageFetcher {
             image_client: build_client(image_check)?,
             image_check,
             paste_origin: None,
+            rest_origin: None,
+            browse: Arc::new(BrowseState::new()),
         })
+    }
+
+    /// Sends browse requests to `origin` instead of the FitGirl site. For
+    /// tests only: the site's address is always the real `https` host, which
+    /// a test cannot serve.
+    #[doc(hidden)]
+    pub fn with_rest_origin(mut self, origin: Url) -> PageFetcher {
+        self.rest_origin = Some(origin);
+        self
     }
 
     /// Sends paste requests to `origin` instead of the paste host. For tests
@@ -164,8 +186,13 @@ impl PageFetcher {
 
     /// Reads a post: its own links, else the links of the paste it points at.
     async fn fetch_post(&self, url: &Url) -> Result<Vec<String>, ImportError> {
-        let body: Vec<u8> = self.get_body(url, false).await?;
-        let html: String = String::from_utf8_lossy(&body).into_owned();
+        let html: String = match self.cached_post_html(url) {
+            Some(cached) => cached,
+            None => {
+                let body: Vec<u8> = self.get_body(url, false).await?;
+                String::from_utf8_lossy(&body).into_owned()
+            }
+        };
         let links: Vec<String> = post_links(&html);
         if !links.is_empty() {
             return Ok(links);
@@ -292,9 +319,23 @@ fn build_client(check: fn(&Url) -> Result<(), Untrusted>) -> Result<reqwest::Cli
 /// Sends `request` and reads a 200 body of at most `max` bytes, checked early
 /// from `Content-Length` and again while streaming.
 async fn read_limited(request: reqwest::RequestBuilder, max: u64) -> Result<Vec<u8>, ImportError> {
+    let (_, _, body): (u16, HeaderMap, Vec<u8>) = read_response(request, max, &[200]).await?;
+    Ok(body)
+}
+
+/// Sends `request` and reads a body of at most `max` bytes, checked early
+/// from `Content-Length` and again while streaming. Only a status in
+/// `accepted` is read; any other is `Http(status)`. The status and the
+/// response headers come back with the body.
+async fn read_response(
+    request: reqwest::RequestBuilder,
+    max: u64,
+    accepted: &[u16],
+) -> Result<(u16, HeaderMap, Vec<u8>), ImportError> {
     let response: reqwest::Response = request.send().await.map_err(request_error)?;
-    if response.status().as_u16() != 200 {
-        return Err(ImportError::Http(response.status().as_u16()));
+    let status: u16 = response.status().as_u16();
+    if !accepted.contains(&status) {
+        return Err(ImportError::Http(status));
     }
     let announced: Option<u64> = response
         .headers()
@@ -305,6 +346,7 @@ async fn read_limited(request: reqwest::RequestBuilder, max: u64) -> Result<Vec<
         return Err(ImportError::TooLarge);
     }
 
+    let headers: HeaderMap = response.headers().clone();
     let mut body: Vec<u8> = Vec::new();
     let mut stream = response.bytes_stream();
     while let Some(chunk) = stream.next().await {
@@ -314,7 +356,7 @@ async fn read_limited(request: reqwest::RequestBuilder, max: u64) -> Result<Vec<
         }
         body.extend_from_slice(&chunk);
     }
-    Ok(body)
+    Ok((status, headers, body))
 }
 
 /// The extension of a PNG, JPEG, WebP or GIF, judged by its first bytes.
@@ -360,6 +402,8 @@ fn error_kind(error: &ImportError) -> &'static str {
         ImportError::PasteGone => "paste_gone",
         ImportError::UnsupportedPaste(_) => "unsupported_paste",
         ImportError::DecryptFailed => "decrypt_failed",
+        ImportError::NotFound => "not_found",
+        ImportError::BadResponse => "bad_response",
     }
 }
 
