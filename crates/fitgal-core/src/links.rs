@@ -882,6 +882,23 @@ mod tests {
         assert_eq!(link.filename(), "My Game [FitGirl].part01.rar");
     }
 
+    /// The fixtures of `link_copy_text_round_trips_...` in `src/lib/checks.test.ts`:
+    /// the copied link's `encodeURIComponent` fragment reads back as the file name.
+    #[test]
+    fn copied_link_text_parses_back_to_the_same_file_name() {
+        let fixtures = [
+            ("a b.rar", "a%20b.rar"),
+            ("Game #2.rar", "Game%20%232.rar"),
+            ("100% Orange Juice.rar", "100%25%20Orange%20Juice.rar"),
+            ("Café 日本.rar", "Caf%C3%A9%20%E6%97%A5%E6%9C%AC.rar"),
+        ];
+        for (name, encoded) in fixtures {
+            let link = ok(&format!("https://fuckingfast.co/abc123#{encoded}"));
+            assert_eq!(link.filename(), name);
+            assert_eq!(link.file_id(), "abc123");
+        }
+    }
+
     #[test]
     fn replaces_windows_illegal_characters() {
         let link =
