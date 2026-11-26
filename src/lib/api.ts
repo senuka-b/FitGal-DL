@@ -332,6 +332,10 @@ export const snapshot = (): Promise<QueueSnapshot> => invoke("snapshot");
 export const parseLinks = (text: string, pages: FetchedPage[]): Promise<ParseResult> =>
   invoke("parse_links", { text, pages });
 export const fetchPage = (url: string): Promise<FetchedPage> => invoke("fetch_page", { url });
+export const browseSearch = (query: string, page: number): Promise<SearchPage> =>
+  invoke("browse_search", { query, page });
+export const browsePost = (url: string): Promise<PostDetail> => invoke("browse_post", { url });
+export const browseImage = (url: string): Promise<string> => invoke("browse_image", { url });
 export const addGame = (
   name: string,
   folder: string,
