@@ -48,21 +48,20 @@ impl From<QueueError> for AppError {
             QueueError::LinkEdit(LinkEditError::NotFound) => {
                 AppError::new("file_not_found", "That file is no longer in the queue.")
             }
-            QueueError::LinkEdit(LinkEditError::Busy) => AppError::new(
-                "file_busy",
-                "This file is downloading. Pause it before replacing its link.",
-            ),
+            QueueError::LinkEdit(LinkEditError::Busy) => {
+                AppError::new("file_busy", "Pause the file before replacing its link.")
+            }
             QueueError::LinkEdit(LinkEditError::NotReplaceable) => AppError::new(
                 "not_replaceable",
                 "This file is already downloaded, so its link needs no replacing.",
             ),
             QueueError::LinkEdit(LinkEditError::DuplicateLink) => AppError::new(
                 "duplicate_link",
-                "Another file in the queue already uses this link.",
+                "One of these links is already in the queue.",
             ),
             QueueError::LinkEdit(LinkEditError::DuplicateFilename) => AppError::new(
                 "duplicate_filename",
-                "Another file of this game already has this file name.",
+                "Two of these links would be saved under the same file name.",
             ),
             QueueError::Stopped => {
                 AppError::new("queue_stopped", "The download queue has stopped.")
@@ -132,6 +131,23 @@ mod tests {
         for (error, kind) in cases {
             assert_eq!(AppError::from(error).kind, kind);
         }
+    }
+
+    #[test]
+    fn link_edit_messages_follow_the_spec() {
+        let message = |error: LinkEditError| AppError::from(QueueError::LinkEdit(error)).message;
+        assert_eq!(
+            message(LinkEditError::Busy),
+            "Pause the file before replacing its link."
+        );
+        assert_eq!(
+            message(LinkEditError::DuplicateLink),
+            AppError::from(QueueError::Add(AddError::DuplicateLink)).message
+        );
+        assert_eq!(
+            message(LinkEditError::DuplicateFilename),
+            AppError::from(QueueError::Add(AddError::DuplicateFilename)).message
+        );
     }
 
     #[test]
