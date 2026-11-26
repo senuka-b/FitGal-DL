@@ -993,6 +993,115 @@ async fn set_cover_refuses_other_files_and_unknown_games() {
 }
 
 #[tokio::test]
+async fn a_page_cover_is_taken_only_while_the_game_has_none() {
+    let fx = fixture().await;
+    fx.probe().await;
+    assert!(fx.handle.cover_wanted(fx.game).await.unwrap());
+
+    assert!(
+        fx.handle
+            .set_page_cover(fx.game, "png", b"page".to_vec())
+            .await
+            .unwrap()
+    );
+    assert!(fx.view().await.has_cover);
+    assert!(!fx.handle.cover_wanted(fx.game).await.unwrap());
+    let url = fx.handle.cover(fx.game).await.unwrap().unwrap();
+    assert!(url.starts_with("data:image/png;base64,"), "{url}");
+
+    // A cover that is there already is never replaced.
+    assert!(
+        !fx.handle
+            .set_page_cover(fx.game, "jpg", b"late".to_vec())
+            .await
+            .unwrap()
+    );
+    let saved = load_library(fx.data.path()).unwrap();
+    assert!(
+        saved[&fx.game]
+            .cover
+            .as_deref()
+            .is_some_and(|n| n.ends_with(".png"))
+    );
+}
+
+#[tokio::test]
+async fn a_removed_cover_is_not_replaced_by_a_page_cover() {
+    let fx = fixture().await;
+    fx.probe().await;
+    fx.handle.clear_cover(fx.game).await.unwrap();
+    assert!(!fx.handle.cover_wanted(fx.game).await.unwrap());
+    assert!(
+        !fx.handle
+            .set_page_cover(fx.game, "png", b"page".to_vec())
+            .await
+            .unwrap()
+    );
+    assert!(!fx.view().await.has_cover);
+    assert_eq!(
+        fx.data
+            .path()
+            .join("covers")
+            .read_dir()
+            .map_or(0, |d| d.count()),
+        0
+    );
+}
+
+fn loopback_only(url: &url::Url) -> Result<(), crate::trust::Untrusted> {
+    if url.scheme() == "http" && url.host_str() == Some("127.0.0.1") {
+        Ok(())
+    } else {
+        Err(crate::trust::Untrusted {
+            host: url.host_str().unwrap_or("(none)").to_owned(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_page_cover_is_fetched_stored_and_never_fetched_over_a_removed_one() {
+    use super::super::page_cover::fetch_and_store;
+    use crate::import::fetcher::PageFetcher;
+    use wiremock::matchers::{method, path};
+    use wiremock::{Mock, MockServer, ResponseTemplate};
+
+    let server = MockServer::start().await;
+    let png: Vec<u8> = vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 7];
+    Mock::given(method("GET"))
+        .and(path("/game/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"<meta property="og:image" content="/box.png">"#),
+        )
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/box.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(png.clone()))
+        .mount(&server)
+        .await;
+    let pages = PageFetcher::with_checks(loopback_only, loopback_only).unwrap();
+    let page = url::Url::parse(&format!("{}/game/", server.uri())).unwrap();
+
+    let fx = fixture().await;
+    fx.probe().await;
+    assert!(fetch_and_store(&pages, &fx.handle, fx.game, &page).await);
+    assert!(fx.view().await.has_cover);
+    let saved = load_library(fx.data.path()).unwrap();
+    let name = saved[&fx.game].cover.clone().unwrap();
+    assert_eq!(
+        std::fs::read(fx.data.path().join("covers").join(name)).unwrap(),
+        png
+    );
+
+    // Removed by the user: nothing is fetched at all.
+    fx.handle.clear_cover(fx.game).await.unwrap();
+    let before = server.received_requests().await.unwrap().len();
+    assert!(!fetch_and_store(&pages, &fx.handle, fx.game, &page).await);
+    assert_eq!(server.received_requests().await.unwrap().len(), before);
+}
+
+#[tokio::test]
 async fn forget_removes_the_entry_and_its_cover_file() {
     let mut fx = fixture().await;
     fx.probe().await;

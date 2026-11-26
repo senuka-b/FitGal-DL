@@ -5,6 +5,7 @@
 
 use fitgal_core::import::fetcher::PageFetcher;
 use fitgal_core::library::LibraryHandle;
+use fitgal_core::library::page_cover::PageCovers;
 use fitgal_core::queue::QueueHandle;
 use fitgal_core::queue::worker::WindowControl;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -23,6 +24,8 @@ pub struct AppState {
     pub library: LibraryHandle,
     /// Fetches FitGirl posts and pastes for the page import.
     pub pages: PageFetcher,
+    /// The games whose page cover was already tried in this run.
+    pub page_covers: PageCovers,
     /// Reads and changes the settings.
     pub settings: SettingsHandle,
     /// Asks the resolver worker to show the browser window.

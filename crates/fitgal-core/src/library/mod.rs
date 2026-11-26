@@ -13,6 +13,7 @@ pub mod installdirs;
 pub mod layout;
 pub mod manager;
 pub mod md5;
+pub mod page_cover;
 pub mod proton;
 pub mod runner;
 pub mod store;

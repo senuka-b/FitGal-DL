@@ -210,6 +210,16 @@ enum Command {
         game: GameId,
         reply: oneshot::Sender<Option<String>>,
     },
+    CoverWanted {
+        game: GameId,
+        reply: oneshot::Sender<bool>,
+    },
+    SetPageCover {
+        game: GameId,
+        ext: &'static str,
+        bytes: Vec<u8>,
+        reply: oneshot::Sender<Result<bool, LibraryError>>,
+    },
     SetOptions(LibraryOptions),
     Forget(GameId),
     Snapshot(oneshot::Sender<Vec<LibraryView>>),
@@ -346,6 +356,32 @@ impl LibraryHandle {
     /// Removes the cover (only the copy inside the app's data folder).
     pub async fn clear_cover(&self, game: GameId) -> Result<(), LibraryError> {
         self.send(Command::ClearCover(game)).await
+    }
+
+    /// True when the game has no cover and the user has not removed one, so a
+    /// cover taken from its FitGirl page would be welcome.
+    pub async fn cover_wanted(&self, game: GameId) -> Result<bool, LibraryError> {
+        self.ask(|reply| Command::CoverWanted { game, reply }).await
+    }
+
+    /// Stores a picture fetched from the game's page as its cover, but only
+    /// if the game still has no cover and none was removed (the user may
+    /// have picked or removed one while the picture downloaded). `ext` is a
+    /// cover extension (`png`, `jpg`, `webp`, `gif`). Returns whether it was
+    /// stored.
+    pub async fn set_page_cover(
+        &self,
+        game: GameId,
+        ext: &'static str,
+        bytes: Vec<u8>,
+    ) -> Result<bool, LibraryError> {
+        self.ask(|reply| Command::SetPageCover {
+            game,
+            ext,
+            bytes,
+            reply,
+        })
+        .await?
     }
 
     /// The cover as a `data:` URL, if the game has one.
@@ -571,6 +607,21 @@ impl Manager {
                 let name: Option<String> =
                     self.slots.get(&game).and_then(|s| s.entry.cover.clone());
                 let _ = reply.send(name);
+            }
+            Command::CoverWanted { game, reply } => {
+                let wanted: bool = self
+                    .slots
+                    .get(&game)
+                    .is_some_and(|s| s.entry.cover.is_none() && !s.entry.cover_cleared);
+                let _ = reply.send(wanted);
+            }
+            Command::SetPageCover {
+                game,
+                ext,
+                bytes,
+                reply,
+            } => {
+                let _ = reply.send(self.set_page_cover(game, ext, &bytes));
             }
             Command::Runners(reply) => {
                 let home: Option<PathBuf> = self.env.home.clone();
@@ -969,6 +1020,28 @@ impl Manager {
         slot.entry.cover_cleared = false;
         self.commit(game);
         Ok(())
+    }
+
+    /// Takes a cover fetched from the game's page, unless the game got one
+    /// (or the user removed one) in the meantime.
+    fn set_page_cover(
+        &mut self,
+        game: GameId,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Result<bool, LibraryError> {
+        let Some(slot) = self.slots.get_mut(&game) else {
+            return Err(LibraryError::UnknownGame);
+        };
+        if slot.entry.cover.is_some() || slot.entry.cover_cleared {
+            return Ok(false);
+        }
+        let key: String = game_key(game)?;
+        let name: String = cover::store_cover_bytes(bytes, &self.env.covers_dir, &key, ext)
+            .map_err(cover_error)?;
+        slot.entry.cover = Some(name);
+        self.commit(game);
+        Ok(true)
     }
 
     fn clear_cover(&mut self, game: GameId) {

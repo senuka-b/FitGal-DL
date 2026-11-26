@@ -101,11 +101,39 @@ pub fn import_cover(src: &Path, covers_dir: &Path, game: &str) -> Result<String,
     if !same {
         fs::copy(src, &dest)?;
     }
-    // Drop covers of the same game with another extension.
-    for other in COVER_EXTENSIONS.iter().filter(|e| **e != ext) {
+    remove_other_extensions(covers_dir, game, &ext);
+    Ok(name)
+}
+
+/// Write `bytes` (a downloaded picture) to `<covers_dir>/<game>.<ext>`,
+/// replacing an older cover of another extension. Returns the stored file name.
+pub fn store_cover_bytes(
+    bytes: &[u8],
+    covers_dir: &Path,
+    game: &str,
+    ext: &str,
+) -> Result<String, CoverError> {
+    if !plain_name(game) {
+        return Err(CoverError::Io("invalid game id".into()));
+    }
+    if !COVER_EXTENSIONS.contains(&ext) {
+        return Err(CoverError::NotAnImage);
+    }
+    if bytes.len() as u64 > MAX_COVER_BYTES {
+        return Err(CoverError::TooLarge);
+    }
+    fs::create_dir_all(covers_dir)?;
+    let name = format!("{game}.{ext}");
+    fs::write(covers_dir.join(&name), bytes)?;
+    remove_other_extensions(covers_dir, game, ext);
+    Ok(name)
+}
+
+/// Drop covers of the same game with another extension.
+fn remove_other_extensions(covers_dir: &Path, game: &str, keep: &str) {
+    for other in COVER_EXTENSIONS.iter().filter(|e| **e != keep) {
         let _ = fs::remove_file(covers_dir.join(format!("{game}.{other}")));
     }
-    Ok(name)
 }
 
 /// Delete a stored cover; a missing file is fine.
@@ -235,5 +263,26 @@ mod tests {
         assert!(!d.path().join("g.png").exists());
         remove_cover(d.path(), "g.png").unwrap();
         assert!(remove_cover(d.path(), "../x.png").is_err());
+    }
+
+    #[test]
+    fn store_bytes_writes_replaces_and_checks() {
+        let d = tempfile::tempdir().unwrap();
+        let covers = d.path().join("c");
+        assert_eq!(
+            store_cover_bytes(b"a", &covers, "g", "png").unwrap(),
+            "g.png"
+        );
+        assert_eq!(
+            store_cover_bytes(b"b", &covers, "g", "webp").unwrap(),
+            "g.webp"
+        );
+        assert!(!covers.join("g.png").exists());
+        assert_eq!(fs::read(covers.join("g.webp")).unwrap(), b"b");
+        assert_eq!(
+            store_cover_bytes(b"a", &covers, "g", "exe"),
+            Err(CoverError::NotAnImage)
+        );
+        assert!(store_cover_bytes(b"a", &covers, "../g", "png").is_err());
     }
 }

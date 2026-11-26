@@ -33,6 +33,12 @@ pub enum ImportError {
     /// The page holds no `fuckingfast.co` links.
     #[error("no FuckingFast links on this page")]
     NoLinks,
+    /// The post has no cover picture.
+    #[error("the page has no picture")]
+    NoImage,
+    /// The picture is not a PNG, JPEG, WebP or GIF.
+    #[error("the picture is not a supported image")]
+    NotAnImage,
     /// The paste was deleted or has expired.
     #[error("the paste no longer exists")]
     PasteGone,

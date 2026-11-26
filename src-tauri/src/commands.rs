@@ -413,13 +413,45 @@ fn require_full_path(path: &Path) -> Result<(), AppError> {
 /// A copy of every game's library state.
 #[tauri::command]
 pub async fn library_snapshot(state: State<'_, AppState>) -> Result<Vec<LibraryView>, AppError> {
-    Ok(state.library.snapshot().await?)
+    let views: Vec<LibraryView> = state.library.snapshot().await?;
+    request_page_covers(&state, &views).await;
+    Ok(views)
+}
+
+/// Asks, in the background, for the page cover of every game that has no
+/// cover and was added from a FitGirl page. A game is tried once per run, and
+/// the fetch never runs on the library actor.
+async fn request_page_covers(state: &AppState, views: &[LibraryView]) {
+    if views.iter().all(|view: &LibraryView| view.has_cover) {
+        return;
+    }
+    let Ok(queue) = state.queue.snapshot().await else {
+        return;
+    };
+    for game in queue.games {
+        let without_cover: bool = views
+            .iter()
+            .any(|view: &LibraryView| view.game == game.id && !view.has_cover);
+        if without_cover {
+            request_page_cover(state, &game);
+        }
+    }
+}
+
+/// Starts the page-cover fetch for `game` when it came from a FitGirl page.
+fn request_page_cover(state: &AppState, game: &GameView) {
+    if let Some(Origin::Page { url }) = &game.origin {
+        state
+            .page_covers
+            .request(&state.pages, &state.library, game.id, url.clone());
+    }
 }
 
 /// Looks at the game's folder for a repack, executables and a cover. Starts nothing.
 #[tauri::command]
 pub async fn library_probe(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
     let game: GameView = find_game(&state, game_id).await?;
+    request_page_cover(&state, &game);
     Ok(state.library.probe(game_id, game.folder, game.name).await?)
 }
 

@@ -51,6 +51,79 @@ fn decode_entities(text: &str) -> String {
     text.replace("&#038;", "&").replace("&amp;", "&")
 }
 
+/// The post's main picture, if it has one: the `og:image` meta tag, else the
+/// first `<img>` inside the entry content. A relative address is resolved
+/// against `page`. Only `http` and `https` addresses are returned; whether the
+/// host may be fetched is the fetcher's call.
+pub fn post_image_url(html: &str, page: &Url) -> Option<Url> {
+    let candidate: String = og_image(html).or_else(|| first_entry_image(html))?;
+    let url: Url = page.join(&decode_entities(candidate.trim())).ok()?;
+    matches!(url.scheme(), "http" | "https").then_some(url)
+}
+
+/// The `content` of the first `<meta property="og:image">` tag.
+fn og_image(html: &str) -> Option<String> {
+    let lowered: String = html.to_ascii_lowercase();
+    let mut from: usize = 0;
+    while let Some(found) = lowered[from..].find("<meta") {
+        let start: usize = from + found;
+        let end: usize = start + lowered[start..].find('>')?;
+        let tag: &str = &html[start..=end];
+        let is_og: bool = tag_attr(tag, "property")
+            .or_else(|| tag_attr(tag, "name"))
+            .is_some_and(|value: String| value.eq_ignore_ascii_case("og:image"));
+        if is_og && let Some(content) = tag_attr(tag, "content").filter(|c| !c.trim().is_empty()) {
+            return Some(content);
+        }
+        from = end;
+    }
+    None
+}
+
+/// The `src` of the first `<img>` after the `entry-content` marker.
+fn first_entry_image(html: &str) -> Option<String> {
+    let lowered: String = html.to_ascii_lowercase();
+    let body: usize = lowered.find("entry-content")?;
+    let mut from: usize = body;
+    while let Some(found) = lowered[from..].find("<img") {
+        let start: usize = from + found;
+        let end: usize = start + lowered[start..].find('>')?;
+        let tag: &str = &html[start..=end];
+        if let Some(src) = tag_attr(tag, "src").filter(|s| !s.trim().is_empty()) {
+            return Some(src);
+        }
+        from = end;
+    }
+    None
+}
+
+/// The value of attribute `name` in one tag (quoted with `"` or `'`), matched
+/// whole-word and without regard to case, so `data-src` is not `src`.
+fn tag_attr(tag: &str, name: &str) -> Option<String> {
+    let lowered: String = tag.to_ascii_lowercase();
+    let mut from: usize = 0;
+    while let Some(found) = lowered[from..].find(name) {
+        let start: usize = from + found;
+        from = start + name.len();
+        let boundary: bool = lowered[..start]
+            .chars()
+            .next_back()
+            .is_some_and(|c: char| c.is_ascii_whitespace());
+        if !boundary {
+            continue;
+        }
+        let rest: &str = tag[from..].trim_start();
+        let Some(rest) = rest.strip_prefix('=') else {
+            continue;
+        };
+        let rest: &str = rest.trim_start();
+        let quote: char = rest.chars().next().filter(|c| *c == '"' || *c == '\'')?;
+        let value: &str = &rest[1..];
+        return Some(value[..value.find(quote)?].to_owned());
+    }
+    None
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -124,5 +197,49 @@ mod tests {
         // item does too; only the labelled one counts.
         let url: Url = post_paste_link(FIXTURE).expect("paste link");
         assert!(url.as_str().contains("4e9d5110a8fd8f09"));
+    }
+
+    fn page() -> Url {
+        Url::parse("https://fitgirl-repacks.site/some-game/").unwrap()
+    }
+
+    #[test]
+    fn og_image_wins_in_either_attribute_order() {
+        let html: &str = concat!(
+            r#"<meta name="viewport" content="width=device-width">"#,
+            r#"<meta content="https://fitgirl-repacks.site/wp-content/cover.jpg?a=1&#038;b=2" property="og:image" />"#,
+            r#"<div class="entry-content"><img src="/other.png"></div>"#,
+        );
+        assert_eq!(
+            post_image_url(html, &page()).unwrap().as_str(),
+            "https://fitgirl-repacks.site/wp-content/cover.jpg?a=1&b=2"
+        );
+    }
+
+    #[test]
+    fn first_entry_image_is_the_fallback_and_skips_data_src() {
+        let html: &str = concat!(
+            r#"<img src="/logo.png"><div class='entry-content'>"#,
+            r#"<img data-src="/lazy.png" SRC='/wp-content/box.webp' alt="x">"#,
+            r#"<img src="/second.png"></div>"#,
+        );
+        assert_eq!(
+            post_image_url(html, &page()).unwrap().as_str(),
+            "https://fitgirl-repacks.site/wp-content/box.webp"
+        );
+    }
+
+    #[test]
+    fn a_page_without_a_picture_gives_none() {
+        assert_eq!(post_image_url("<p>no picture</p>", &page()), None);
+        if let Some(url) = post_image_url(FIXTURE, &page()) {
+            assert!(matches!(url.scheme(), "http" | "https"));
+        }
+    }
+
+    #[test]
+    fn non_web_image_addresses_are_dropped() {
+        let html: &str = r#"<meta property="og:image" content="data:image/png;base64,AAAA">"#;
+        assert_eq!(post_image_url(html, &page()), None);
     }
 }
