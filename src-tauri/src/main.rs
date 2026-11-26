@@ -101,6 +101,20 @@ fn main() {
             commands::set_settings,
             commands::open_folder,
             commands::show_browser,
+            commands::library_snapshot,
+            commands::library_probe,
+            commands::library_verify,
+            commands::library_cancel_verify,
+            commands::library_install_anyway,
+            commands::library_launch_setup,
+            commands::library_mark_installed,
+            commands::library_set_install_folder,
+            commands::library_set_executable,
+            commands::library_clear_executable,
+            commands::library_play,
+            commands::library_set_cover,
+            commands::library_clear_cover,
+            commands::library_cover,
         ])
         .build(tauri::generate_context!())
         .expect("the Tauri app should build")

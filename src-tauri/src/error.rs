@@ -6,6 +6,7 @@
 //! from core errors happens here, so no command words an error by itself.
 
 use fitgal_core::error::{LinkError, StoreError};
+use fitgal_core::library::LibraryError;
 use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
 use serde::Serialize;
 
@@ -103,6 +104,28 @@ impl From<LinkError> for AppError {
             "invalid_link",
             format!("This link cannot be used: {error}."),
         )
+    }
+}
+
+impl From<LibraryError> for AppError {
+    fn from(error: LibraryError) -> AppError {
+        match error {
+            LibraryError::NotInstalled => {
+                AppError::new("not_installed", "The game is not installed yet.")
+            }
+            LibraryError::NoExecutable => {
+                AppError::new("no_executable", "No program to start is set for this game.")
+            }
+            LibraryError::InvalidPath(text) => AppError::new("invalid_path", text),
+            LibraryError::NoRunner(text) => AppError::new("no_runner", text),
+            LibraryError::Io(text) => {
+                AppError::new("library_io", format!("A file could not be used: {text}."))
+            }
+            LibraryError::UnknownGame => {
+                AppError::new("unknown_game", "The library does not know this game.")
+            }
+            LibraryError::Stopped => AppError::new("library_stopped", "The app is closing."),
+        }
     }
 }
 
@@ -220,6 +243,29 @@ mod tests {
             "settings_save_failed"
         );
         assert_eq!(AppError::from(LinkError::Empty).kind, "invalid_link");
+    }
+
+    #[test]
+    fn library_errors_map_to_their_kinds() {
+        let cases: Vec<(LibraryError, &str)> = vec![
+            (LibraryError::NotInstalled, "not_installed"),
+            (LibraryError::NoExecutable, "no_executable"),
+            (LibraryError::InvalidPath("x".into()), "invalid_path"),
+            (LibraryError::NoRunner("x".into()), "no_runner"),
+            (LibraryError::Io("x".into()), "library_io"),
+            (LibraryError::UnknownGame, "unknown_game"),
+            (LibraryError::Stopped, "library_stopped"),
+        ];
+        for (error, kind) in cases {
+            assert_eq!(AppError::from(error).kind, kind);
+        }
+    }
+
+    #[test]
+    fn a_path_or_runner_error_keeps_its_own_text() {
+        let error = AppError::from(LibraryError::NoRunner("Install Wine.".to_string()));
+
+        assert_eq!(error.message, "Install Wine.");
     }
 
     #[test]

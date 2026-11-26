@@ -27,6 +27,20 @@ const COMMANDS: &[&str] = &[
     "set_settings",
     "open_folder",
     "show_browser",
+    "library_snapshot",
+    "library_probe",
+    "library_verify",
+    "library_cancel_verify",
+    "library_install_anyway",
+    "library_launch_setup",
+    "library_mark_installed",
+    "library_set_install_folder",
+    "library_set_executable",
+    "library_clear_executable",
+    "library_play",
+    "library_set_cover",
+    "library_clear_cover",
+    "library_cover",
 ];
 
 /// Where the built frontend goes, relative to this crate (`frontendDist` in

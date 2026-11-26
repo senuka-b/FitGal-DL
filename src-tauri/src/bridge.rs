@@ -1,19 +1,25 @@
-//! The event bridge: copies queue events to the webview.
+//! The event bridge: copies queue and library events to the webview.
 //!
-//! One task listens to the queue's broadcast channel and emits each event as
-//! `queue-event`. A listener that falls behind loses events; it then emits
-//! `queue-resync`, and the page fetches a fresh snapshot. The same task also
-//! raises the desktop notification when a file needs a click.
+//! One task listens to the queue's and the library's broadcast channels and
+//! emits each event as `queue-event` or `library-event`. A listener that falls
+//! behind loses events; it then emits `queue-resync` or `library-resync`, and
+//! the page fetches a fresh snapshot. The same task raises the desktop
+//! notifications (a file needs a click, an extraction ended, a file check
+//! ended) and tells the library what the queue did: look at a finished game,
+//! check it after extraction, forget a removed game.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 
 use fitgal_core::extract::Extraction;
-use fitgal_core::queue::{GameId, GameView, QueueEvent};
+use fitgal_core::library::{Install, LibraryEvent, LibraryHandle, LibraryView};
+use fitgal_core::queue::{GameId, GameView, QueueEvent, QueueHandle};
 use fitgal_core::store::Settings;
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
+use tokio::sync::broadcast;
 use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::{broadcast, watch};
+use tokio::sync::watch;
 
 use crate::notify;
 
@@ -22,6 +28,12 @@ const EVENT_NAME: &str = "queue-event";
 
 /// The webview event that asks the page to fetch a new snapshot.
 const RESYNC_NAME: &str = "queue-resync";
+
+/// The webview event that carries one [`LibraryEvent`].
+const LIBRARY_EVENT_NAME: &str = "library-event";
+
+/// The webview event that asks the page to fetch a new library snapshot.
+const LIBRARY_RESYNC_NAME: &str = "library-resync";
 
 /// True if `event` should raise a notification: a file needs a click and the
 /// user wants to hear about it. A `ResolverWaiting(Some)` event lost to
@@ -85,37 +97,275 @@ fn track_extraction(
     }
 }
 
+/// What the bridge asks the library to do after a queue event.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LibraryAction {
+    /// Look at the game's folder (repack, executables, cover).
+    Probe {
+        /// The game.
+        game: GameId,
+        /// The game's folder in the queue.
+        folder: PathBuf,
+        /// The game's name.
+        name: String,
+    },
+    /// Check the game's files against the repack's MD5 list.
+    Verify {
+        /// The game.
+        game: GameId,
+        /// The game's folder in the queue.
+        folder: PathBuf,
+    },
+    /// Drop the game's library entry.
+    Forget(GameId),
+}
+
+/// What the library should do after `event`. `previous` is the extraction
+/// state the bridge saw for that game before the event.
+///
+/// - A game whose extraction is done is probed (probing is idempotent).
+/// - If its extraction just went from running to done and `verify_after_extract`
+///   is on, it is also checked, after the probe.
+/// - A removed game is forgotten.
+pub fn library_triggers(
+    previous: Option<&Extraction>,
+    event: &QueueEvent,
+    verify_after_extract: bool,
+) -> Vec<LibraryAction> {
+    match event {
+        QueueEvent::GameAdded(view) | QueueEvent::GameChanged(view)
+            if matches!(view.extraction, Extraction::Done { .. }) =>
+        {
+            let mut actions: Vec<LibraryAction> = vec![LibraryAction::Probe {
+                game: view.id,
+                folder: view.folder.clone(),
+                name: view.name.clone(),
+            }];
+            let was_running: bool = matches!(previous, Some(Extraction::Extracting { .. }));
+            if was_running && verify_after_extract {
+                actions.push(LibraryAction::Verify {
+                    game: view.id,
+                    folder: view.folder.clone(),
+                });
+            }
+            actions
+        }
+        QueueEvent::GameRemoved(id) => vec![LibraryAction::Forget(*id)],
+        _ => Vec::new(),
+    }
+}
+
+/// A file check that just ended, as the desktop notification will say it.
+/// It holds the game's name and the outcome only: never a path or a file name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LibraryNotice {
+    /// The game's name.
+    pub game: String,
+    /// True if the game is ready to install, false if its files do not match.
+    pub passed: bool,
+}
+
+/// A notice for a game whose install state went from `Verifying` (`previous`)
+/// to ready or failed in `view`; `None` if notifications are off or the
+/// change is something else (a cancelled check, a setup, a new executable).
+pub fn library_notice(
+    previous: Option<&Install>,
+    view: &LibraryView,
+    name: &str,
+    enabled: bool,
+) -> Option<LibraryNotice> {
+    if !enabled || !matches!(previous, Some(Install::Verifying { .. })) {
+        return None;
+    }
+    let passed: bool = match view.install {
+        Install::Ready { .. } => true,
+        Install::VerifyFailed { .. } => false,
+        _ => return None,
+    };
+    Some(LibraryNotice {
+        game: name.to_string(),
+        passed,
+    })
+}
+
+/// Follows each game's install state through the library's event stream and
+/// returns a notice when a check ends. Forgotten games are dropped.
+fn track_library(
+    seen: &mut HashMap<GameId, Install>,
+    names: &HashMap<GameId, String>,
+    event: &LibraryEvent,
+    enabled: bool,
+) -> Option<LibraryNotice> {
+    match event {
+        LibraryEvent::Changed(view) => {
+            let name: &str = names.get(&view.game).map_or("A game", String::as_str);
+            let notice: Option<LibraryNotice> =
+                library_notice(seen.get(&view.game), view, name, enabled);
+            seen.insert(view.game, view.install.clone());
+            notice
+        }
+        LibraryEvent::Removed(game) => {
+            seen.remove(game);
+            None
+        }
+        LibraryEvent::VerifyProgress { .. } => None,
+    }
+}
+
+/// Tells the library what the queue event means for it. A failure (the
+/// library has stopped) is logged and dropped.
+async fn send_actions(library: &LibraryHandle, actions: Vec<LibraryAction>) {
+    for action in actions {
+        let result = match action {
+            LibraryAction::Probe { game, folder, name } => library.probe(game, folder, name).await,
+            LibraryAction::Verify { game, folder } => library.verify(game, folder).await,
+            LibraryAction::Forget(game) => library.forget(game).await,
+        };
+        if let Err(error) = result {
+            tracing::warn!(%error, "could not tell the library about a queue change");
+        }
+    }
+}
+
+/// Emits `payload` to the webview as `name`; a failure is logged and dropped.
+fn emit<S: serde::Serialize + Clone>(app: &AppHandle, name: &str, payload: &S) {
+    if let Err(error) = app.emit(name, payload) {
+        tracing::warn!(%error, event = name, "could not emit an event");
+    }
+}
+
+/// What the bridge remembers between events.
+#[derive(Default)]
+struct Seen {
+    extractions: HashMap<GameId, Extraction>,
+    names: HashMap<GameId, String>,
+    installs: HashMap<GameId, Install>,
+}
+
+impl Seen {
+    /// Remembers the games the queue held at start-up.
+    fn remember_games(&mut self, games: &[GameView]) {
+        for view in games {
+            self.extractions.insert(view.id, view.extraction.clone());
+            self.names.insert(view.id, view.name.clone());
+        }
+    }
+
+    /// Remembers a game's name from a queue event; forgets a removed game's.
+    fn track_name(&mut self, event: &QueueEvent) {
+        match event {
+            QueueEvent::GameAdded(view) | QueueEvent::GameChanged(view) => {
+                self.names.insert(view.id, view.name.clone());
+            }
+            QueueEvent::GameRemoved(id) => {
+                self.names.remove(id);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Probes every finished game the queue held at start-up, and remembers them.
+async fn probe_first_snapshot(queue: &QueueHandle, library: &LibraryHandle, seen: &mut Seen) {
+    let snapshot = match queue.snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the queue to probe the library");
+            return;
+        }
+    };
+    seen.remember_games(&snapshot.games);
+    for view in &snapshot.games {
+        if matches!(view.extraction, Extraction::Done { .. }) {
+            let probe = LibraryAction::Probe {
+                game: view.id,
+                folder: view.folder.clone(),
+                name: view.name.clone(),
+            };
+            send_actions(library, vec![probe]).await;
+        }
+    }
+}
+
+/// Handles one queue event: emit it, notify, and update the library.
+async fn on_queue_event(
+    app: &AppHandle,
+    library: &LibraryHandle,
+    settings: &watch::Receiver<Settings>,
+    seen: &mut Seen,
+    event: QueueEvent,
+) {
+    emit(app, EVENT_NAME, &event);
+    let (notifications, verify): (bool, bool) = {
+        let current = settings.borrow();
+        (current.notifications, current.verify_after_extract)
+    };
+    if wants_notification(&event, notifications) {
+        notify::waiting_for_click(app);
+    }
+    let previous: Option<&Extraction> = match &event {
+        QueueEvent::GameAdded(view) | QueueEvent::GameChanged(view) => {
+            seen.extractions.get(&view.id)
+        }
+        _ => None,
+    };
+    let actions: Vec<LibraryAction> = library_triggers(previous, &event, verify);
+    if let Some(notice) = track_extraction(&mut seen.extractions, &event, notifications) {
+        notify::extraction_finished(app, &notice);
+    }
+    seen.track_name(&event);
+    send_actions(library, actions).await;
+}
+
+/// Handles one library event: emit it and notify when a check ended.
+fn on_library_event(
+    app: &AppHandle,
+    settings: &watch::Receiver<Settings>,
+    seen: &mut Seen,
+    event: LibraryEvent,
+) {
+    emit(app, LIBRARY_EVENT_NAME, &event);
+    let enabled: bool = settings.borrow().notifications;
+    if let Some(notice) = track_library(&mut seen.installs, &seen.names, &event, enabled) {
+        notify::library_check_finished(app, &notice);
+    }
+}
+
 /// Starts the bridge. It ends when the queue's event channel closes, or when
-/// the shutdown task aborts it.
+/// the shutdown task aborts it. Both channels are subscribed to before this
+/// returns, so no event is missed once the page can call a command.
 pub fn spawn_bridge(
     app: AppHandle,
-    mut events: broadcast::Receiver<QueueEvent>,
+    queue: QueueHandle,
+    library: LibraryHandle,
     settings: watch::Receiver<Settings>,
 ) -> JoinHandle<()> {
+    let mut queue_events: broadcast::Receiver<QueueEvent> = queue.subscribe();
+    let mut library_events: broadcast::Receiver<LibraryEvent> = library.subscribe();
     tauri::async_runtime::spawn(async move {
-        let mut extractions: HashMap<GameId, Extraction> = HashMap::new();
+        let mut seen = Seen::default();
+        probe_first_snapshot(&queue, &library, &mut seen).await;
+        // The library stops after the queue at shutdown; once its channel is
+        // closed only the queue branch is polled.
+        let mut library_open: bool = true;
         loop {
-            match events.recv().await {
-                Ok(event) => {
-                    if let Err(error) = app.emit(EVENT_NAME, &event) {
-                        tracing::warn!(%error, "could not emit a queue event");
+            tokio::select! {
+                received = queue_events.recv() => match received {
+                    Ok(event) => on_queue_event(&app, &library, &settings, &mut seen, event).await,
+                    Err(RecvError::Lagged(missed)) => {
+                        tracing::debug!(missed, "the event bridge fell behind; asking for a resync");
+                        emit(&app, RESYNC_NAME, &());
                     }
-                    if wants_notification(&event, settings.borrow().notifications) {
-                        notify::waiting_for_click(&app);
+                    Err(RecvError::Closed) => break,
+                },
+                received = library_events.recv(), if library_open => match received {
+                    Ok(event) => on_library_event(&app, &settings, &mut seen, event),
+                    Err(RecvError::Lagged(missed)) => {
+                        tracing::debug!(missed, "the library bridge fell behind; asking for a resync");
+                        emit(&app, LIBRARY_RESYNC_NAME, &());
                     }
-                    if let Some(notice) =
-                        track_extraction(&mut extractions, &event, settings.borrow().notifications)
-                    {
-                        notify::extraction_finished(&app, &notice);
-                    }
-                }
-                Err(RecvError::Lagged(missed)) => {
-                    tracing::debug!(missed, "the event bridge fell behind; asking for a resync");
-                    if let Err(error) = app.emit(RESYNC_NAME, ()) {
-                        tracing::warn!(%error, "could not emit a resync request");
-                    }
-                }
-                Err(RecvError::Closed) => break,
+                    Err(RecvError::Closed) => library_open = false,
+                },
             }
         }
     })
@@ -227,5 +477,194 @@ mod tests {
             ),
             None
         );
+    }
+
+    fn done() -> Extraction {
+        Extraction::Done {
+            archives_removed: false,
+        }
+    }
+
+    fn probe_of(view: &GameView) -> LibraryAction {
+        LibraryAction::Probe {
+            game: view.id,
+            folder: view.folder.clone(),
+            name: view.name.clone(),
+        }
+    }
+
+    fn verify_of(view: &GameView) -> LibraryAction {
+        LibraryAction::Verify {
+            game: view.id,
+            folder: view.folder.clone(),
+        }
+    }
+
+    #[test]
+    fn a_run_that_ends_probes_then_verifies_when_the_setting_is_on() {
+        let extracting = Extraction::Extracting { percent: 99 };
+        let game = view("G", done());
+        let event = QueueEvent::GameChanged(game.clone());
+
+        assert_eq!(
+            library_triggers(Some(&extracting), &event, true),
+            vec![probe_of(&game), verify_of(&game)]
+        );
+        assert_eq!(
+            library_triggers(Some(&extracting), &event, false),
+            vec![probe_of(&game)]
+        );
+    }
+
+    #[test]
+    fn a_finished_game_that_was_not_running_is_probed_but_never_verified() {
+        let game = view("G", done());
+
+        for event in [
+            QueueEvent::GameAdded(game.clone()),
+            QueueEvent::GameChanged(game.clone()),
+        ] {
+            // Seen as done already (an archive switch), seen as interrupted,
+            // or not seen at all (the first snapshot, a restart).
+            for previous in [Some(done()), Some(Extraction::Interrupted), None] {
+                assert_eq!(
+                    library_triggers(previous.as_ref(), &event, true),
+                    vec![probe_of(&game)]
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_game_that_is_not_extracted_triggers_nothing() {
+        let extracting = Extraction::Extracting { percent: 5 };
+
+        for extraction in [
+            Extraction::NotStarted,
+            Extraction::Extracting { percent: 9 },
+            Extraction::Interrupted,
+            failed(),
+        ] {
+            let event = QueueEvent::GameChanged(view("G", extraction));
+
+            assert_eq!(library_triggers(Some(&extracting), &event, true), vec![]);
+        }
+        let other = QueueEvent::ResolverWaiting(None);
+        assert_eq!(library_triggers(None, &other, true), vec![]);
+    }
+
+    #[test]
+    fn a_removed_game_is_forgotten() {
+        let id = GameId::new();
+
+        assert_eq!(
+            library_triggers(Some(&done()), &QueueEvent::GameRemoved(id), false),
+            vec![LibraryAction::Forget(id)]
+        );
+    }
+
+    fn library_view(install: Install) -> LibraryView {
+        LibraryView {
+            game: GameId::new(),
+            install,
+            install_folder: Some(PathBuf::from("/secret/install")),
+            executable: None,
+            executable_chosen: false,
+            has_cover: false,
+            play_seconds: 0,
+            last_played: None,
+            playing: false,
+            repack: None,
+            candidates: Vec::new(),
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn a_check_that_ends_gives_one_notice_with_only_the_game_name() {
+        let verifying = Install::Verifying { percent: 99 };
+        let failed = Install::VerifyFailed {
+            bad: 2,
+            message: "a.bin in /secret/folder".to_string(),
+        };
+
+        let passed = library_notice(
+            Some(&verifying),
+            &library_view(Install::Ready { checked: true }),
+            "Elden Ring",
+            true,
+        );
+        let bad = library_notice(Some(&verifying), &library_view(failed), "Elden Ring", true);
+
+        assert_eq!(
+            passed,
+            Some(LibraryNotice {
+                game: "Elden Ring".to_string(),
+                passed: true
+            })
+        );
+        assert_eq!(
+            bad,
+            Some(LibraryNotice {
+                game: "Elden Ring".to_string(),
+                passed: false
+            })
+        );
+    }
+
+    #[test]
+    fn no_check_notice_when_off_cancelled_or_not_a_check() {
+        let verifying = Install::Verifying { percent: 10 };
+        let ready = library_view(Install::Ready { checked: true });
+
+        assert_eq!(library_notice(Some(&verifying), &ready, "G", false), None);
+        assert_eq!(library_notice(None, &ready, "G", true), None);
+        assert_eq!(
+            library_notice(Some(&Install::NotChecked), &ready, "G", true),
+            None
+        );
+        assert_eq!(
+            library_notice(
+                Some(&verifying),
+                &library_view(Install::NotChecked),
+                "G",
+                true
+            ),
+            None
+        );
+        assert_eq!(
+            library_notice(
+                Some(&Install::SettingUp { checked: true }),
+                &library_view(Install::Installed),
+                "G",
+                true
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn a_check_is_followed_through_the_event_stream_and_a_forgotten_game_is_dropped() {
+        let mut seen: HashMap<GameId, Install> = HashMap::new();
+        let names: HashMap<GameId, String> = HashMap::new();
+        let running = library_view(Install::Verifying { percent: 50 });
+        let game = running.game;
+        let mut finished = library_view(Install::Ready { checked: true });
+        finished.game = game;
+
+        let first = track_library(&mut seen, &names, &LibraryEvent::Changed(running), true);
+        let second = track_library(
+            &mut seen,
+            &names,
+            &LibraryEvent::Changed(finished.clone()),
+            true,
+        );
+        let again = track_library(&mut seen, &names, &LibraryEvent::Changed(finished), true);
+        track_library(&mut seen, &names, &LibraryEvent::Removed(game), true);
+
+        assert_eq!(first, None);
+        assert_eq!(second.map(|notice| notice.passed), Some(true));
+        assert_eq!(again, None);
+        assert!(seen.is_empty());
     }
 }

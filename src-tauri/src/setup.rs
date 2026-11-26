@@ -1,5 +1,5 @@
 //! Startup, in the order the app needs it: app-data folder, logging,
-//! settings, resolver, queue, settings owner, shared state.
+//! settings, resolver, queue, library, settings owner, shared state.
 //!
 //! This is startup code, so it may fail loudly. A bad settings file or
 //! queue file is reported to the user in a dialog and the app then exits,
@@ -12,6 +12,8 @@ use std::sync::Arc;
 use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
 use fitgal_core::extract::ToolExtractor;
 use fitgal_core::import::fetcher::PageFetcher;
+use fitgal_core::library::runner::TokioRunner;
+use fitgal_core::library::{LibraryConfig, LibraryHandle, LibraryOptions, spawn_library};
 use fitgal_core::queue::worker::{WindowControl, spawn_resolver_worker};
 use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
 use fitgal_core::resolve::LazyResolver;
@@ -24,13 +26,14 @@ use tokio::task::JoinHandle;
 
 use crate::bridge::spawn_bridge;
 use crate::logging::init_logging;
-use crate::settings::{SettingsHandle, spawn_settings_owner};
+use crate::settings::{SettingsHandle, library_options, spawn_settings_owner};
 use crate::shutdown::{ShutdownTrigger, spawn_shutdown};
 use crate::state::{AppState, LogGuard, MAIN_WINDOW};
 
 /// What starting the resolver worker and the queue produced.
 struct Core {
     queue: QueueHandle,
+    library: LibraryHandle,
     pages: PageFetcher,
     window: WindowControl,
     /// The resolver worker. It ends once the queue lets go of its client, and
@@ -63,23 +66,30 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
     };
-    let settings_handle: SettingsHandle =
-        spawn_settings_owner(data_dir, settings_sender, core.queue.clone());
-    // Subscribe before the state is managed, so no event is missed once the
-    // page can call a command.
+    let settings_handle: SettingsHandle = spawn_settings_owner(
+        data_dir,
+        settings_sender,
+        core.queue.clone(),
+        core.library.clone(),
+    );
+    // The bridge subscribes before the state is managed, so no event is
+    // missed once the page can call a command.
     let bridge: tauri::async_runtime::JoinHandle<()> = spawn_bridge(
         app.handle().clone(),
-        core.queue.subscribe(),
+        core.queue.clone(),
+        core.library.clone(),
         settings_handle.subscribe(),
     );
     let shutdown: ShutdownTrigger = spawn_shutdown(
         app.handle().clone(),
         core.queue.clone(),
+        core.library.clone(),
         core.worker,
         bridge,
     );
     app.manage(AppState {
         queue: core.queue,
+        library: core.library,
         pages: core.pages,
         settings: settings_handle,
         window: core.window,
@@ -88,9 +98,9 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
-/// Starts the resolver worker and the queue. Both spawn tasks, so this runs
-/// inside Tauri's async runtime. The browser is not launched here: the lazy
-/// resolver starts it at the first resolve.
+/// Starts the resolver worker, the queue and the library. All spawn tasks, so
+/// this runs inside Tauri's async runtime. The browser is not launched here:
+/// the lazy resolver starts it at the first resolve.
 fn start_core(
     data_dir: &Path,
     settings: &Settings,
@@ -116,13 +126,53 @@ fn start_core(
             extract_target: settings.extract_target,
         })
         .await?;
+        let library: LibraryHandle =
+            spawn_library(library_config(data_dir, library_options(settings))).await?;
         Ok(Core {
             queue,
+            library,
             pages: PageFetcher::new()?,
             window,
             worker,
         })
     })
+}
+
+/// The library's start-up configuration: real processes, the real `PATH`, the
+/// user's home folder and (on Windows) the Program Files folders.
+pub fn library_config(data_dir: &Path, options: LibraryOptions) -> LibraryConfig {
+    LibraryConfig {
+        data_dir: data_dir.to_path_buf(),
+        runner: Arc::new(TokioRunner),
+        options,
+        is_windows: cfg!(windows),
+        lookup: Arc::new(find_on_path),
+        home: directories::BaseDirs::new().map(|dirs| dirs.home_dir().to_path_buf()),
+        program_files: program_files_dirs(),
+    }
+}
+
+/// The first file called `name` in the folders of `PATH`.
+fn find_on_path(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os("PATH")?;
+    let dirs: Vec<PathBuf> = std::env::split_paths(&path).collect();
+    find_in_dirs(&dirs, name)
+}
+
+/// The first file called `name` in `dirs`, searched in order.
+fn find_in_dirs(dirs: &[PathBuf], name: &str) -> Option<PathBuf> {
+    dirs.iter()
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+/// The Windows `%ProgramFiles%` folders; empty where the variables do not exist.
+fn program_files_dirs() -> Vec<PathBuf> {
+    ["ProgramFiles", "ProgramFiles(x86)"]
+        .iter()
+        .filter_map(std::env::var_os)
+        .map(PathBuf::from)
+        .collect()
 }
 
 /// Tells the user why the app cannot start, hides the window, and exits
@@ -140,4 +190,33 @@ fn abort_startup(app: &App, message: &str) {
         .title("FitGal-DL")
         .kind(MessageDialogKind::Error)
         .show(move |_| handle.exit(1));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    #[test]
+    fn a_program_is_found_in_the_first_folder_that_has_it() {
+        let first = TempDir::new().unwrap();
+        let second = TempDir::new().unwrap();
+        std::fs::write(second.path().join("wine"), b"x").unwrap();
+        std::fs::write(first.path().join("other"), b"x").unwrap();
+        let dirs: Vec<PathBuf> = vec![first.path().to_path_buf(), second.path().to_path_buf()];
+
+        assert_eq!(
+            find_in_dirs(&dirs, "wine"),
+            Some(second.path().join("wine"))
+        );
+        assert_eq!(find_in_dirs(&dirs, "missing"), None);
+    }
+
+    #[test]
+    fn a_folder_with_the_name_is_not_a_program() {
+        let dir = TempDir::new().unwrap();
+        std::fs::create_dir(dir.path().join("wine")).unwrap();
+
+        assert_eq!(find_in_dirs(&[dir.path().to_path_buf()], "wine"), None);
+    }
 }

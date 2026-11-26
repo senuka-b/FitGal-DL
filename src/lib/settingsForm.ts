@@ -14,7 +14,15 @@ export const APPLIES_NOTES: Record<keyof Settings, string> = {
   schedule: "Applies now",
   auto_extract: "Games that finish from now on",
   extract_target: "Next extraction",
+  verify_after_extract: "Games that finish from now on",
+  wine_prefix: "Next setup or game start",
+  proton_path: "Next setup or game start",
 };
+
+/** A path text field: blank text means "not set" (`null`). */
+export function blankToNull(text: string): string | null {
+  return text.trim() === "" ? null : text;
+}
 
 /**
  * Whether the form differs from the last loaded or saved settings. Both are

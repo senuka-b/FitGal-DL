@@ -1,9 +1,10 @@
 //! What the commands share: cheap-to-clone handles.
 //!
 //! Nothing here is behind a lock. Each handle talks to a task that owns its
-//! data (the queue, the settings owner, the resolver worker).
+//! data (the queue, the library, the settings owner, the resolver worker).
 
 use fitgal_core::import::fetcher::PageFetcher;
+use fitgal_core::library::LibraryHandle;
 use fitgal_core::queue::QueueHandle;
 use fitgal_core::queue::worker::WindowControl;
 use tracing_appender::non_blocking::WorkerGuard;
@@ -18,13 +19,15 @@ pub const MAIN_WINDOW: &str = "main";
 pub struct AppState {
     /// Talks to the download queue.
     pub queue: QueueHandle,
+    /// Talks to the library (checks, setup, install folder, play time, cover).
+    pub library: LibraryHandle,
     /// Fetches FitGirl posts and pastes for the page import.
     pub pages: PageFetcher,
     /// Reads and changes the settings.
     pub settings: SettingsHandle,
     /// Asks the resolver worker to show the browser window.
     pub window: WindowControl,
-    /// Asks the shutdown task to stop the queue and the browser, then exit.
+    /// Asks the shutdown task to stop the queue, the library and the browser, then exit.
     pub shutdown: ShutdownTrigger,
 }
 

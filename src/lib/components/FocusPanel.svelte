@@ -24,9 +24,11 @@
   import { windowLabel } from "../window";
   import { filesOf } from "../ui";
   import type { RemoveRequest, Run } from "../ui";
+  import InstallPanel from "./InstallPanel.svelte";
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
   import PasswordDialog from "./PasswordDialog.svelte";
+  import { coverCache } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
@@ -138,7 +140,7 @@
 
 <section class="panel" style="--game: {accent}">
   <div class="hero" class:flash={flashing} style="--flash: var(--game)" onanimationend={endFlash}>
-    <div class="cover"><Cover name={game.name} variant="backdrop" /></div>
+    <div class="cover"><Cover name={game.name} variant="backdrop" src={coverCache[game.id]} /></div>
     <div class="heading">
       <p class="folder" title={game.folder}>{game.folder}</p>
       <p class="origin" title={lineTip}>{line}</p>
@@ -216,6 +218,8 @@
           {/if}
         </div>
       {/if}
+
+      <InstallPanel {game} {run} />
 
       {#if waiting}
         <p class="waiting">

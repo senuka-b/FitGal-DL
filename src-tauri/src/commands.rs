@@ -8,13 +8,14 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use fitgal_core::extract::DeleteMode;
+use fitgal_core::extract::{DeleteMode, Extraction};
 use fitgal_core::import::fetcher::{PageKind, page_kind};
+use fitgal_core::library::LibraryView;
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
 use fitgal_core::queue::{
-    AddedLinks, BulkAction, FileId, GameId, Origin, QueueSnapshot, Selection, Target,
+    AddedLinks, BulkAction, FileId, GameId, GameView, Origin, QueueSnapshot, Selection, Target,
 };
 use fitgal_core::store::Settings;
 use fitgal_core::trust::check_page_trusted;
@@ -352,6 +353,17 @@ fn validate_settings(settings: &Settings) -> Result<(), AppError> {
             "The browser path must be a full path.",
         ));
     }
+    for (path, what) in [
+        (settings.wine_prefix.as_deref(), "The Wine folder"),
+        (settings.proton_path.as_deref(), "The Proton folder"),
+    ] {
+        if path.is_some_and(|p| !p.is_absolute()) {
+            return Err(AppError::new(
+                "invalid_setting",
+                format!("{what} must be a full path."),
+            ));
+        }
+    }
     Ok(())
 }
 
@@ -407,6 +419,181 @@ pub async fn open_folder(
 pub async fn show_browser(state: State<'_, AppState>) -> Result<(), AppError> {
     state.window.show();
     Ok(())
+}
+
+/// The game with `id` as the queue holds it, or `unknown_game`.
+async fn find_game(state: &AppState, id: GameId) -> Result<GameView, AppError> {
+    let queue: QueueSnapshot = state.queue.snapshot().await?;
+    queue
+        .games
+        .into_iter()
+        .find(|game| game.id == id)
+        .ok_or_else(|| AppError::new("unknown_game", "That game is no longer in the queue."))
+}
+
+/// Checks that the game's files are unpacked: a check or a setup needs them.
+fn require_extracted(game: &GameView) -> Result<(), AppError> {
+    if matches!(game.extraction, Extraction::Done { .. }) {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            "not_extracted",
+            "Unpack the game's files first.",
+        ))
+    }
+}
+
+/// Checks a path the page picked: it must be a full path.
+fn require_full_path(path: &Path) -> Result<(), AppError> {
+    if path.is_absolute() {
+        Ok(())
+    } else {
+        Err(AppError::new(
+            "invalid_path",
+            "The path must be a full path.",
+        ))
+    }
+}
+
+/// A copy of every game's library state.
+#[tauri::command]
+pub async fn library_snapshot(state: State<'_, AppState>) -> Result<Vec<LibraryView>, AppError> {
+    Ok(state.library.snapshot().await?)
+}
+
+/// Looks at the game's folder for a repack, executables and a cover. Starts nothing.
+#[tauri::command]
+pub async fn library_probe(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
+    let game: GameView = find_game(&state, game_id).await?;
+    Ok(state.library.probe(game_id, game.folder, game.name).await?)
+}
+
+/// Starts the checksum check of an unpacked game.
+#[tauri::command]
+pub async fn library_verify(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
+    let game: GameView = find_game(&state, game_id).await?;
+    require_extracted(&game)?;
+    Ok(state.library.verify(game_id, game.folder).await?)
+}
+
+/// Stops a running checksum check.
+#[tauri::command]
+pub async fn library_cancel_verify(
+    state: State<'_, AppState>,
+    game_id: GameId,
+) -> Result<(), AppError> {
+    find_game(&state, game_id).await?;
+    Ok(state.library.cancel_verify(game_id).await?)
+}
+
+/// Treats a failed or missing check as good enough to install.
+#[tauri::command]
+pub async fn library_install_anyway(
+    state: State<'_, AppState>,
+    game_id: GameId,
+) -> Result<(), AppError> {
+    find_game(&state, game_id).await?;
+    Ok(state.library.install_anyway(game_id).await?)
+}
+
+/// Runs the repack's `setup.exe` (through Wine or Proton on Linux).
+#[tauri::command]
+pub async fn library_launch_setup(
+    state: State<'_, AppState>,
+    game_id: GameId,
+) -> Result<(), AppError> {
+    let game: GameView = find_game(&state, game_id).await?;
+    require_extracted(&game)?;
+    Ok(state
+        .library
+        .launch_setup(game_id, game.folder, game.name)
+        .await?)
+}
+
+/// The user says the game is installed.
+#[tauri::command]
+pub async fn library_mark_installed(
+    state: State<'_, AppState>,
+    game_id: GameId,
+) -> Result<(), AppError> {
+    find_game(&state, game_id).await?;
+    Ok(state.library.mark_installed(game_id).await?)
+}
+
+/// Sets the folder the game was installed into.
+#[tauri::command]
+pub async fn library_set_install_folder(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    folder: PathBuf,
+) -> Result<(), AppError> {
+    require_full_path(&folder)?;
+    let game: GameView = find_game(&state, game_id).await?;
+    Ok(state
+        .library
+        .set_install_folder(game_id, folder, game.name)
+        .await?)
+}
+
+/// Sets the program that starts the game.
+#[tauri::command]
+pub async fn library_set_executable(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    path: PathBuf,
+) -> Result<(), AppError> {
+    require_full_path(&path)?;
+    find_game(&state, game_id).await?;
+    Ok(state.library.set_executable(game_id, path).await?)
+}
+
+/// Goes back to the program the app detected.
+#[tauri::command]
+pub async fn library_clear_executable(
+    state: State<'_, AppState>,
+    game_id: GameId,
+) -> Result<(), AppError> {
+    let game: GameView = find_game(&state, game_id).await?;
+    Ok(state.library.clear_executable(game_id, game.name).await?)
+}
+
+/// Starts the game and counts its play time.
+#[tauri::command]
+pub async fn library_play(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
+    find_game(&state, game_id).await?;
+    Ok(state.library.play(game_id).await?)
+}
+
+/// Uses the picked image as the game's cover.
+#[tauri::command]
+pub async fn library_set_cover(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    path: PathBuf,
+) -> Result<(), AppError> {
+    require_full_path(&path)?;
+    find_game(&state, game_id).await?;
+    Ok(state.library.set_cover(game_id, path).await?)
+}
+
+/// Removes the game's cover.
+#[tauri::command]
+pub async fn library_clear_cover(
+    state: State<'_, AppState>,
+    game_id: GameId,
+) -> Result<(), AppError> {
+    find_game(&state, game_id).await?;
+    Ok(state.library.clear_cover(game_id).await?)
+}
+
+/// The game's cover as a data URL, or `None` when it has none.
+#[tauri::command]
+pub async fn library_cover(
+    state: State<'_, AppState>,
+    game_id: GameId,
+) -> Result<Option<String>, AppError> {
+    find_game(&state, game_id).await?;
+    Ok(state.library.cover(game_id).await?)
 }
 
 #[cfg(test)]
@@ -593,5 +780,76 @@ mod tests {
         );
         assert!(validate_settings(&absolute).is_ok());
         assert!(validate_settings(&Settings::default()).is_ok());
+    }
+
+    fn game_with(extraction: Extraction) -> GameView {
+        GameView {
+            id: GameId::new(),
+            name: "Game".to_string(),
+            folder: PathBuf::from("/games/one"),
+            created_at: 0,
+            status: fitgal_core::queue::state::GameStatus::Done,
+            bytes_done: 0,
+            bytes_total: None,
+            files: Vec::new(),
+            origin: None,
+            release: None,
+            scheduled: false,
+            extraction,
+            delete_archives: false,
+            delete_mode: DeleteMode::default(),
+        }
+    }
+
+    #[test]
+    fn only_an_unpacked_game_can_be_checked_or_set_up() {
+        let done = Extraction::Done {
+            archives_removed: true,
+        };
+
+        assert!(require_extracted(&game_with(done)).is_ok());
+        for extraction in [
+            Extraction::NotStarted,
+            Extraction::Extracting { percent: 50 },
+            Extraction::Interrupted,
+        ] {
+            let error = require_extracted(&game_with(extraction)).unwrap_err();
+
+            assert_eq!(error.kind, "not_extracted");
+        }
+    }
+
+    #[test]
+    fn a_picked_library_path_must_be_a_full_path() {
+        assert!(require_full_path(Path::new("/games/one")).is_ok());
+        assert_eq!(
+            require_full_path(Path::new("games/one")).unwrap_err().kind,
+            "invalid_path"
+        );
+    }
+
+    #[test]
+    fn relative_wine_and_proton_folders_are_refused() {
+        let relative_prefix = Settings {
+            wine_prefix: Some(PathBuf::from("pfx")),
+            ..Settings::default()
+        };
+        let relative_proton = Settings {
+            proton_path: Some(PathBuf::from("proton")),
+            ..Settings::default()
+        };
+        let absolute = Settings {
+            wine_prefix: Some(PathBuf::from("/pfx")),
+            proton_path: Some(PathBuf::from("/proton")),
+            ..Settings::default()
+        };
+
+        for refused in [relative_prefix, relative_proton] {
+            assert_eq!(
+                validate_settings(&refused).unwrap_err().kind,
+                "invalid_setting"
+            );
+        }
+        assert!(validate_settings(&absolute).is_ok());
     }
 }

@@ -56,6 +56,12 @@ pub struct Settings {
     pub auto_extract: bool,
     /// Where unpacked files go.
     pub extract_target: ExtractTarget,
+    /// Check a game's files against the repack's MD5 list once it is unpacked.
+    pub verify_after_extract: bool,
+    /// The Wine prefix folder (Linux). `None` means an app-owned prefix.
+    pub wine_prefix: Option<PathBuf>,
+    /// The Proton folder (Linux). `None` means Wine from the system.
+    pub proton_path: Option<PathBuf>,
 }
 
 impl Default for Settings {
@@ -70,6 +76,9 @@ impl Default for Settings {
             schedule: Schedule::default(),
             auto_extract: true,
             extract_target: ExtractTarget::default(),
+            verify_after_extract: true,
+            wine_prefix: None,
+            proton_path: None,
         }
     }
 }
@@ -177,6 +186,52 @@ mod tests {
     }
 
     #[test]
+    fn defaults_include_the_library_options() {
+        let settings = Settings::default();
+
+        assert!(settings.verify_after_extract);
+        assert_eq!(settings.wine_prefix, None);
+        assert_eq!(settings.proton_path, None);
+    }
+
+    #[test]
+    fn a_file_without_the_library_fields_loads_with_their_defaults() {
+        let dir = TempDir::new().unwrap();
+        write_file(
+            &dir,
+            r#"{"schema_version":1,"max_concurrent":2,"auto_extract":false}"#,
+        );
+
+        let settings = load_settings(dir.path()).unwrap();
+
+        assert_eq!(settings.max_concurrent, 2);
+        assert!(!settings.auto_extract);
+        assert!(settings.verify_after_extract);
+        assert_eq!(settings.wine_prefix, None);
+        assert_eq!(settings.proton_path, None);
+    }
+
+    #[test]
+    fn library_options_round_trip_in_their_json_shape() {
+        let dir = TempDir::new().unwrap();
+        let settings = Settings {
+            verify_after_extract: false,
+            wine_prefix: Some(PathBuf::from("/pfx")),
+            proton_path: Some(PathBuf::from("/proton")),
+            ..Settings::default()
+        };
+
+        save_settings(dir.path(), &settings).unwrap();
+
+        assert_eq!(load_settings(dir.path()).unwrap(), settings);
+        let bytes = std::fs::read(dir.path().join(SETTINGS_FILE)).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(written["verify_after_extract"], false);
+        assert_eq!(written["wine_prefix"], "/pfx");
+        assert_eq!(written["proton_path"], "/proton");
+    }
+
+    #[test]
     fn extraction_options_round_trip_in_their_json_shape() {
         let dir = TempDir::new().unwrap();
         let settings = Settings {
@@ -233,6 +288,9 @@ mod tests {
             },
             auto_extract: false,
             extract_target: ExtractTarget::InPlace,
+            verify_after_extract: false,
+            wine_prefix: Some(PathBuf::from("/pfx")),
+            proton_path: Some(PathBuf::from("/proton")),
         };
 
         save_settings(&dir.path().join("nested"), &settings).unwrap();
@@ -335,6 +393,9 @@ mod tests {
             schedule: Schedule::default(),
             auto_extract: true,
             extract_target: ExtractTarget::Subfolder,
+            verify_after_extract: true,
+            wine_prefix: None,
+            proton_path: None,
         };
 
         save_settings(dir.path(), &settings).unwrap();
@@ -358,7 +419,10 @@ mod tests {
                     "days": [true, true, true, true, true, true, true]
                 },
                 "auto_extract": true,
-                "extract_target": "subfolder"
+                "extract_target": "subfolder",
+                "verify_after_extract": true,
+                "wine_prefix": null,
+                "proton_path": null
             })
         );
     }
