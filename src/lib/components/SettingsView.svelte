@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import * as api from "../api";
   import type { Schedule, Settings } from "../api";
-  import { APPLIES_NOTES, saveState, settingsDirty } from "../settingsForm";
+  import { APPLIES_NOTES, blankToNull, saveState, settingsDirty } from "../settingsForm";
   import {
     DAY_NAMES,
     isEmptyWindow,
@@ -22,6 +22,9 @@
   }
 
   let { onClose, onSaved }: Props = $props();
+
+  /** Wine and Proton exist on Linux only; the webview exposes the system in its user agent. */
+  const onLinux = navigator.userAgent.includes("Linux");
 
   let settings: Settings | null = $state(null);
   let errorText = $state("");
@@ -43,11 +46,6 @@
       (error) => (errorText = api.errorMessage(error)),
     );
   });
-
-  /** An empty text box means "not set". */
-  function blankToNull(text: string): string | null {
-    return text.trim() === "" ? null : text;
-  }
 
   /** Any edit hides the old "Saved" line. */
   function touched(): void {
@@ -78,6 +76,26 @@
     } catch (error) {
       errorText = api.errorMessage(error);
     }
+  }
+
+  /** Lets the user choose the Wine or Proton folder in the system folder dialog. */
+  async function pickPath(field: "wine_prefix" | "proton_path"): Promise<void> {
+    try {
+      const chosen = await api.pickFolder();
+      if (chosen !== null && settings) {
+        settings[field] = chosen;
+        touched();
+      }
+    } catch (error) {
+      errorText = api.errorMessage(error);
+    }
+  }
+
+  /** Empties the Wine or Proton folder (the default applies). */
+  function clearPath(field: "wine_prefix" | "proton_path"): void {
+    if (!settings) return;
+    settings[field] = null;
+    touched();
   }
 
   /** Sends the form to the backend and shows what it kept. */
@@ -288,6 +306,77 @@
           </label>
           <p class="hint">The game folder mode leaves partial files after a crash.</p>
         </div>
+      </section>
+
+      <section class="group" aria-labelledby="sec-windows">
+        <h2 id="sec-windows">Windows games</h2>
+
+        <div class="field">
+          <div class="line">
+            <label class="check">
+              <input type="checkbox" bind:checked={settings.verify_after_extract} />
+              Check files after extracting
+            </label>
+            <span class="note">{APPLIES_NOTES.verify_after_extract}</span>
+          </div>
+          <p class="hint">Compares the repack's files with its checksum list.</p>
+        </div>
+
+        {#if onLinux}
+          <div class="field">
+            <div class="line">
+              <label for="wine-prefix">Wine folder</label>
+              <span class="note">{APPLIES_NOTES.wine_prefix}</span>
+            </div>
+            <div class="row">
+              <input
+                id="wine-prefix"
+                type="text"
+                value={settings.wine_prefix ?? ""}
+                oninput={(event) => {
+                  if (settings) settings.wine_prefix = blankToNull(event.currentTarget.value);
+                }}
+              />
+              <button type="button" class="tall" onclick={() => void pickPath("wine_prefix")}>Pick…</button>
+              <button
+                type="button"
+                class="tall"
+                disabled={settings.wine_prefix === null}
+                onclick={() => clearPath("wine_prefix")}
+              >
+                Clear
+              </button>
+            </div>
+            <p class="hint">Empty: an app-owned prefix is used.</p>
+          </div>
+
+          <div class="field">
+            <div class="line">
+              <label for="proton-path">Proton folder</label>
+              <span class="note">{APPLIES_NOTES.proton_path}</span>
+            </div>
+            <div class="row">
+              <input
+                id="proton-path"
+                type="text"
+                value={settings.proton_path ?? ""}
+                oninput={(event) => {
+                  if (settings) settings.proton_path = blankToNull(event.currentTarget.value);
+                }}
+              />
+              <button type="button" class="tall" onclick={() => void pickPath("proton_path")}>Pick…</button>
+              <button
+                type="button"
+                class="tall"
+                disabled={settings.proton_path === null}
+                onclick={() => clearPath("proton_path")}
+              >
+                Clear
+              </button>
+            </div>
+            <p class="hint">Empty: Wine from the system is used.</p>
+          </div>
+        {/if}
       </section>
 
       <section class="group" aria-labelledby="sec-notifications">
@@ -542,6 +631,11 @@
 
   button:disabled {
     opacity: 0.5;
+  }
+
+  /* The Wine and Proton rows: 32px tall targets. */
+  .tall {
+    min-height: 32px;
   }
 
   .never {

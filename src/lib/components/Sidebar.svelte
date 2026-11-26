@@ -6,6 +6,8 @@
   import { completionStage, gameCompleted, prefersReducedMotion, staggerDelayMs } from "../motion";
   import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
   import Cover from "./Cover.svelte";
+  import { libraryLine } from "../library";
+  import { coverCache, libraryStore } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
@@ -57,6 +59,7 @@
   <ul aria-label="Games">
     {#each games as game, index (game.id)}
       {@const line = gameSidebarLine(game, speeds, opensAt)}
+      {@const lib = libraryLine(libraryStore.views[game.id], game.extraction.state === "done")}
       {@const accent = gameAccent(game)}
       <li class="fade-up" style="--delay: {staggerDelayMs(index)}ms">
         <button
@@ -67,15 +70,19 @@
           class:flash={flashing.has(game.id)}
           aria-current={game.id === selectedId ? "true" : undefined}
           data-game-id={game.id}
-          style="--game: {accent}; --flash: {accent}; --tile-edge: var(--st-{line.key})"
+          style="--game: {accent}; --flash: {accent}; --tile-edge: var({lib?.tone === 'amber' ? '--st-waiting' : `--st-${line.key}`})"
           onclick={() => onSelect(game.id)}
           onanimationend={(event) => endFlash(event, game.id)}
         >
-          <Cover name={game.name} variant="tile" />
+          <Cover name={game.name} variant="tile" src={coverCache[game.id]} />
           <span class="text">
             <span class="name" title={game.name}>{game.name}</span>
             <span class="line num">
-              <span style="color: var(--st-{line.key}-text)">{line.text}</span>
+              {#if lib}
+                <span style="color: {lib.tone === 'amber' ? 'var(--st-waiting-text)' : 'var(--text-muted)'}">{lib.text}</span>
+              {:else}
+                <span style="color: var(--st-{line.key}-text)">{line.text}</span>
+              {/if}
               {#if line.failedNote}
                 <span style="color: var(--st-failed-text)"> · {line.failedNote}</span>
               {/if}

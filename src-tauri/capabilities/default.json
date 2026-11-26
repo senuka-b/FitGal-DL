@@ -25,6 +25,20 @@
     "allow-get-settings",
     "allow-set-settings",
     "allow-open-folder",
-    "allow-show-browser"
+    "allow-show-browser",
+    "allow-library-snapshot",
+    "allow-library-probe",
+    "allow-library-verify",
+    "allow-library-cancel-verify",
+    "allow-library-install-anyway",
+    "allow-library-launch-setup",
+    "allow-library-mark-installed",
+    "allow-library-set-install-folder",
+    "allow-library-set-executable",
+    "allow-library-clear-executable",
+    "allow-library-play",
+    "allow-library-set-cover",
+    "allow-library-clear-cover",
+    "allow-library-cover"
   ]
 }

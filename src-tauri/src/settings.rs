@@ -5,14 +5,15 @@
 //! values, saves them atomically (on a blocking thread, as it is file I/O),
 //! publishes them on a `watch` channel for readers such as the lazy resolver,
 //! and tells the queue when the download limit, the download window or the
-//! extraction options
-//! changed. A failed save changes nothing: nothing is published and the old
-//! settings stay in force.
+//! extraction options changed, and the library when its options changed. A
+//! failed save changes nothing: nothing is published and the old settings stay
+//! in force.
 
 use std::path::{Path, PathBuf};
 
 use directories::{BaseDirs, UserDirs};
 use fitgal_core::extract::ExtractTarget;
+use fitgal_core::library::{LibraryHandle, LibraryOptions};
 use fitgal_core::queue::QueueHandle;
 use fitgal_core::store::{Settings, save_settings};
 use fitgal_core::window::Schedule;
@@ -75,13 +76,14 @@ pub fn spawn_settings_owner(
     dir: PathBuf,
     current: watch::Sender<Settings>,
     queue: QueueHandle,
+    library: LibraryHandle,
 ) -> SettingsHandle {
     let (requests, receiver) = mpsc::channel(REQUEST_BUFFER);
     let handle = SettingsHandle {
         current: current.subscribe(),
         requests,
     };
-    tauri::async_runtime::spawn(run_owner(dir, current, queue, receiver));
+    tauri::async_runtime::spawn(run_owner(dir, current, queue, library, receiver));
     handle
 }
 
@@ -90,22 +92,24 @@ async fn run_owner(
     dir: PathBuf,
     current: watch::Sender<Settings>,
     queue: QueueHandle,
+    library: LibraryHandle,
     mut requests: mpsc::Receiver<ChangeRequest>,
 ) {
     while let Some(request) = requests.recv().await {
-        let result = apply_change(&dir, &current, &queue, request.wanted).await;
+        let result = apply_change(&dir, &current, &queue, &library, request.wanted).await;
         // The caller may have given up waiting; nothing to do then.
         let _ = request.reply.send(result);
     }
 }
 
 /// Clamps and saves `wanted`; only after the save succeeds is it published
-/// and, if the limit, the download window or the extraction options changed,
-/// sent to the queue.
+/// and, if the limit, the download window, the extraction options or the
+/// library options changed, sent to the queue or the library.
 async fn apply_change(
     dir: &Path,
     current: &watch::Sender<Settings>,
     queue: &QueueHandle,
+    library: &LibraryHandle,
     wanted: Settings,
 ) -> Result<Settings, AppError> {
     let clamped: Settings = wanted.clamped();
@@ -130,6 +134,11 @@ async fn apply_change(
     {
         tracing::warn!(%error, "could not tell the queue the new extraction options");
     }
+    if let Some(options) = changed_library_options(&old, &clamped)
+        && let Err(error) = library.set_options(options).await
+    {
+        tracing::warn!(%error, "could not tell the library the new options");
+    }
     Ok(clamped)
 }
 
@@ -138,6 +147,21 @@ async fn apply_change(
 fn changed_extract_options(old: &Settings, new: &Settings) -> Option<(bool, ExtractTarget)> {
     (old.auto_extract != new.auto_extract || old.extract_target != new.extract_target)
         .then_some((new.auto_extract, new.extract_target))
+}
+
+/// The library's options as the settings hold them.
+pub fn library_options(settings: &Settings) -> LibraryOptions {
+    LibraryOptions {
+        verify_after_extract: settings.verify_after_extract,
+        wine_prefix: settings.wine_prefix.clone(),
+        proton_path: settings.proton_path.clone(),
+    }
+}
+
+/// The library options to send, if `new` differs from `old` in any of them.
+fn changed_library_options(old: &Settings, new: &Settings) -> Option<LibraryOptions> {
+    let options: LibraryOptions = library_options(new);
+    (library_options(old) != options).then_some(options)
 }
 
 /// Runs `save_settings` on a blocking thread so file I/O never stalls the runtime.
@@ -177,6 +201,7 @@ pub fn download_root(settings: &Settings) -> Option<PathBuf> {
 mod tests {
     use super::*;
     use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+    use fitgal_core::library::spawn_library;
     use fitgal_core::queue::worker::spawn_resolver_worker;
     use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
     use fitgal_core::resolve::LazyResolver;
@@ -185,7 +210,7 @@ mod tests {
     use tempfile::TempDir;
     use tokio::sync::{mpsc, watch};
 
-    /// A real queue and settings owner in `dir`. The browser is never launched.
+    /// A real queue, library and settings owner in `dir`. The browser is never launched.
     async fn start(dir: &Path, initial: Settings) -> (QueueHandle, SettingsHandle) {
         let (sender, receiver) = watch::channel(initial.clone());
         let (events, worker_events) = mpsc::unbounded_channel();
@@ -207,7 +232,10 @@ mod tests {
         })
         .await
         .unwrap();
-        let handle = spawn_settings_owner(dir.to_path_buf(), sender, queue.clone());
+        let library = spawn_library(crate::setup::library_config(dir, library_options(&initial)))
+            .await
+            .unwrap();
+        let handle = spawn_settings_owner(dir.to_path_buf(), sender, queue.clone(), library);
         (queue, handle)
     }
 
@@ -306,6 +334,60 @@ mod tests {
         );
     }
 
+    #[test]
+    fn library_options_are_sent_only_when_they_changed() {
+        let old = Settings::default();
+        let same = old.clone();
+        let verify_off = Settings {
+            verify_after_extract: false,
+            ..old.clone()
+        };
+        let prefix = Settings {
+            wine_prefix: Some(PathBuf::from("/pfx")),
+            ..old.clone()
+        };
+        let proton = Settings {
+            proton_path: Some(PathBuf::from("/proton")),
+            ..old.clone()
+        };
+
+        assert_eq!(changed_library_options(&old, &same), None);
+        assert_eq!(
+            changed_library_options(&old, &verify_off),
+            Some(LibraryOptions {
+                verify_after_extract: false,
+                wine_prefix: None,
+                proton_path: None,
+            })
+        );
+        assert_eq!(
+            changed_library_options(&old, &prefix).and_then(|options| options.wine_prefix),
+            Some(PathBuf::from("/pfx"))
+        );
+        assert_eq!(
+            changed_library_options(&old, &proton).and_then(|options| options.proton_path),
+            Some(PathBuf::from("/proton"))
+        );
+    }
+
+    #[tokio::test]
+    async fn set_saves_and_publishes_the_library_options() {
+        let dir = TempDir::new().unwrap();
+        let (_queue, handle) = start(dir.path(), Settings::default()).await;
+        let wanted = Settings {
+            verify_after_extract: false,
+            wine_prefix: Some(PathBuf::from("/pfx")),
+            proton_path: Some(PathBuf::from("/proton")),
+            ..Settings::default()
+        };
+
+        let returned = handle.set(wanted.clone()).await.unwrap();
+
+        assert_eq!(returned, wanted);
+        assert_eq!(handle.get(), wanted);
+        assert_eq!(load_settings(dir.path()).unwrap(), wanted);
+    }
+
     #[tokio::test]
     async fn a_failed_save_changes_nothing() {
         let dir = TempDir::new().unwrap();
@@ -314,7 +396,13 @@ mod tests {
         let blocker: PathBuf = dir.path().join("not-a-folder");
         std::fs::write(&blocker, b"x").unwrap();
         let (sender, _receiver) = watch::channel(Settings::default());
-        let broken = spawn_settings_owner(blocker, sender, queue.clone());
+        let library = spawn_library(crate::setup::library_config(
+            dir.path(),
+            LibraryOptions::default(),
+        ))
+        .await
+        .unwrap();
+        let broken = spawn_settings_owner(blocker, sender, queue.clone(), library);
         let before = broken.get();
 
         let result = broken
