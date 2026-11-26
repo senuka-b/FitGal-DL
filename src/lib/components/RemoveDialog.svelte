@@ -29,7 +29,11 @@
     const { target } = request;
     busy = true;
     try {
-      await run(() => api.remove(target, deleteFiles));
+      await run(() =>
+        typeof target === "object" && "files" in target
+          ? api.bulkAction({ remove: { delete_files: deleteFiles } }, target)
+          : api.remove(target, deleteFiles),
+      );
     } finally {
       busy = false;
     }

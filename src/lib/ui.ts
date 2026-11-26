@@ -1,6 +1,6 @@
 // Small types shared by the library components and App.svelte.
 
-import type { Target } from "./api";
+import type { FileId, Target } from "./api";
 
 /**
  * Runs a backend command for a component. Resolves to `true` on success; on
@@ -8,9 +8,9 @@ import type { Target } from "./api";
  */
 export type Run = (action: () => Promise<unknown>) => Promise<boolean>;
 
-/** A request to remove a file or a game, waiting for the user to confirm. */
+/** A request to remove a file, a game or a set of checked files, waiting for the user to confirm. */
 export interface RemoveRequest {
-  target: Target;
-  /** Name shown in the confirmation text (a filename or a game name). */
+  target: Target | { files: FileId[] };
+  /** Name shown in the confirmation text (a filename, a game name or "3 files"). */
   name: string;
 }
