@@ -1,8 +1,8 @@
 //! Browsing the FitGirl site from inside the app.
 //!
-//! This module reads the FitGirl post list and post bodies. [`parse`] is pure
-//! (HTML text in, typed values out) and apart from any network code;
-//! [`model`] holds the HTML-free types it produces.
+//! This module reads the FitGirl post list and post bodies. The parsing in
+//! [`parse`] is pure and separate from the network code; [`model`] holds the
+//! HTML-free types it produces.
 
 pub mod model;
 pub mod parse;

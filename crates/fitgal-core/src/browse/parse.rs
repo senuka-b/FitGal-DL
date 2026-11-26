@@ -165,9 +165,17 @@ fn first_image(root: ElementRef, base: Option<&Url>) -> Option<Url> {
     root.descendent_elements().find_map(|el| image_of(el, base))
 }
 
-/// The address of `el` if it is an `<img>` with an acceptable, non-badge source.
+/// The address of `el` if it is an `<img>` with an acceptable, non-badge source
+/// that does not sit inside an element the walk skips (`template`, `form`, ...).
 fn image_of(el: ElementRef, base: Option<&Url>) -> Option<Url> {
     if el.value().name() != "img" {
+        return None;
+    }
+    let hidden: bool = el
+        .ancestors()
+        .filter_map(ElementRef::wrap)
+        .any(|ancestor| SKIPPED.contains(&ancestor.value().name()));
+    if hidden {
         return None;
     }
     let url: Url = upgrade_image_url(el.value().attr("src")?, base?)?;
@@ -299,9 +307,9 @@ enum Mode {
 /// Walks the top-level nodes, splitting at each `<h3>`.
 ///
 /// Returns the kept sections and the screenshot addresses.
-fn read_sections(
-    root: ElementRef,
-    facts_paragraph: Option<ElementRef>,
+fn read_sections<'a>(
+    root: ElementRef<'a>,
+    facts_paragraph: Option<ElementRef<'a>>,
     base: Option<&Url>,
 ) -> (Vec<Section>, Vec<String>) {
     let mut walker: Walker = Walker {
@@ -310,7 +318,7 @@ fn read_sections(
     };
     let mut sections: Vec<Section> = Vec::new();
     let mut screenshots: Vec<String> = Vec::new();
-    let mut level: Level = Level::new();
+    let mut level: Level = Level::new(facts_paragraph);
     let mut heading: Option<String> = None;
     let mut mode: Mode = Mode::Keep;
 
@@ -378,15 +386,15 @@ fn collect_screenshots(piece: Piece, base: Option<&Url>, screenshots: &mut Vec<S
 }
 
 /// Blocks being collected at one nesting level, plus the paragraph in progress.
-struct Level {
-    runs: RunBuilder,
+struct Level<'a> {
+    runs: RunBuilder<'a>,
     blocks: Vec<Block>,
 }
 
-impl Level {
-    fn new() -> Level {
+impl<'a> Level<'a> {
+    fn new(skip: Option<ElementRef<'a>>) -> Level<'a> {
         Level {
-            runs: RunBuilder::new(),
+            runs: RunBuilder::new(skip),
             blocks: Vec::new(),
         }
     }
@@ -402,7 +410,7 @@ struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     /// Adds a block unless the budget is spent.
-    fn push(&mut self, level: &mut Level, block: Block) {
+    fn push(&mut self, level: &mut Level<'a>, block: Block) {
         if self.budget > 0 {
             self.budget -= 1;
             level.blocks.push(block);
@@ -410,8 +418,9 @@ impl<'a> Walker<'a> {
     }
 
     /// Ends the paragraph in progress, if it has any text.
-    fn flush(&mut self, level: &mut Level) {
-        let runs: RunBuilder = std::mem::replace(&mut level.runs, RunBuilder::new());
+    fn flush(&mut self, level: &mut Level<'a>) {
+        let fresh: RunBuilder = RunBuilder::new(self.facts_paragraph);
+        let runs: RunBuilder = std::mem::replace(&mut level.runs, fresh);
         if let Some(runs) = runs.finish() {
             self.push(level, Block::Paragraph { runs });
         }
@@ -419,7 +428,13 @@ impl<'a> Walker<'a> {
 
     /// Handles one node of a container: loose text and inline elements join the
     /// paragraph in progress, block elements become blocks.
-    fn place(&mut self, level: &mut Level, piece: Piece<'a>, spoiler_depth: usize, depth: usize) {
+    fn place(
+        &mut self,
+        level: &mut Level<'a>,
+        piece: Piece<'a>,
+        spoiler_depth: usize,
+        depth: usize,
+    ) {
         match piece {
             Piece::Text(text) => level.runs.text(text, false),
             Piece::Element(el) => self.place_element(level, el, spoiler_depth, depth),
@@ -428,7 +443,7 @@ impl<'a> Walker<'a> {
 
     fn place_element(
         &mut self,
-        level: &mut Level,
+        level: &mut Level<'a>,
         el: ElementRef<'a>,
         spoiler_depth: usize,
         depth: usize,
@@ -444,7 +459,7 @@ impl<'a> Walker<'a> {
         self.flush(level);
         match name {
             "p" => {
-                let mut runs: RunBuilder = RunBuilder::new();
+                let mut runs: RunBuilder = RunBuilder::new(self.facts_paragraph);
                 runs.fill(el, false, depth);
                 if let Some(runs) = runs.finish() {
                     self.push(level, Block::Paragraph { runs });
@@ -468,7 +483,7 @@ impl<'a> Walker<'a> {
     }
 
     /// A list: one item per `<li>`, nested lists flattened into their item.
-    fn list(&mut self, level: &mut Level, el: ElementRef<'a>, ordered: bool, depth: usize) {
+    fn list(&mut self, level: &mut Level<'a>, el: ElementRef<'a>, ordered: bool, depth: usize) {
         let mut items: Vec<Vec<Run>> = Vec::new();
         for child in pieces(el) {
             let Piece::Element(item) = child else {
@@ -477,7 +492,7 @@ impl<'a> Walker<'a> {
             if item.value().name() != "li" || items.len() >= MAX_BLOCKS {
                 continue;
             }
-            let mut runs: RunBuilder = RunBuilder::new();
+            let mut runs: RunBuilder = RunBuilder::new(self.facts_paragraph);
             runs.fill(item, false, depth + 1);
             if let Some(runs) = runs.finish() {
                 items.push(runs);
@@ -492,7 +507,7 @@ impl<'a> Walker<'a> {
     /// [`MAX_SPOILER_DEPTH`].
     fn spoiler(
         &mut self,
-        level: &mut Level,
+        level: &mut Level<'a>,
         el: ElementRef<'a>,
         spoiler_depth: usize,
         depth: usize,
@@ -510,7 +525,7 @@ impl<'a> Walker<'a> {
         let title: String = with_class("su-spoiler-title")
             .map(text_of)
             .unwrap_or_default();
-        let mut inner: Level = Level::new();
+        let mut inner: Level<'a> = Level::new(self.facts_paragraph);
         if let Some(content) = with_class("su-spoiler-content") {
             for child in pieces(content) {
                 self.place(&mut inner, child, spoiler_depth + 1, depth + 1);
@@ -531,7 +546,10 @@ impl<'a> Walker<'a> {
 
 /// Collects the text of one paragraph as runs: whitespace collapsed, `<br>` as
 /// a `\n`, bold kept.
-struct RunBuilder {
+struct RunBuilder<'a> {
+    /// The facts paragraph: data for the card, never text, even when it sits
+    /// inside an inline element.
+    skip: Option<ElementRef<'a>>,
     runs: Vec<Run>,
     /// Nothing written yet on this line, so a space is not wanted.
     at_line_start: bool,
@@ -539,9 +557,10 @@ struct RunBuilder {
     space_pending: bool,
 }
 
-impl RunBuilder {
-    fn new() -> RunBuilder {
+impl<'a> RunBuilder<'a> {
+    fn new(skip: Option<ElementRef<'a>>) -> RunBuilder<'a> {
         RunBuilder {
+            skip,
             runs: Vec::new(),
             at_line_start: true,
             space_pending: false,
@@ -584,7 +603,8 @@ impl RunBuilder {
         }
     }
 
-    /// Adds a `<br>` as a `\n`, unless the line is still empty.
+    /// Adds a `<br>` as a `\n`, unless the line is still empty. A doubled `<br>`
+    /// therefore gives one line break, not a blank line.
     fn line_break(&mut self) {
         if self.at_line_start {
             return;
@@ -601,9 +621,9 @@ impl RunBuilder {
     /// Adds an element: `<br>` breaks the line, `<b>` and `<strong>` are bold,
     /// block-like elements inside a paragraph (a nested list) only separate
     /// their text with a space, anything else contributes its text.
-    fn element(&mut self, el: ElementRef, bold: bool, depth: usize) {
+    fn element(&mut self, el: ElementRef<'a>, bold: bool, depth: usize) {
         let name: &str = el.value().name();
-        if depth > MAX_WALK_DEPTH || SKIPPED.contains(&name) {
+        if depth > MAX_WALK_DEPTH || SKIPPED.contains(&name) || self.skip == Some(el) {
             return;
         }
         if name == "br" {
@@ -621,7 +641,7 @@ impl RunBuilder {
     }
 
     /// Adds everything inside `el`.
-    fn fill(&mut self, el: ElementRef, bold: bool, depth: usize) {
+    fn fill(&mut self, el: ElementRef<'a>, bold: bool, depth: usize) {
         for piece in pieces(el) {
             match piece {
                 Piece::Text(text) => self.text(text, bold),
@@ -872,10 +892,13 @@ mod tests {
     }
 
     #[test]
-    fn deep_nesting_does_not_overflow() {
-        let html = format!("{}deep{}", "<div>".repeat(100), "</div>".repeat(100));
-        let detail = parse(&html);
-        assert!(count_blocks(&all_blocks_owned(&detail)) <= 1);
+    fn nesting_deeper_than_the_walk_limit_is_dropped() {
+        let nest =
+            |levels: usize| format!("{}deep{}", "<div>".repeat(levels), "</div>".repeat(levels));
+        let shallow = serde_json::to_string(&parse(&nest(20))).unwrap();
+        assert!(shallow.contains("deep"));
+        let deep = serde_json::to_string(&parse(&nest(100))).unwrap();
+        assert!(!deep.contains("deep"));
     }
 
     fn all_blocks_owned(detail: &PostDetail) -> Vec<Block> {
@@ -974,5 +997,81 @@ mod tests {
             ok(&format!("https://example.com/{}", "a".repeat(3000))),
             None
         );
+    }
+
+    #[test]
+    fn screenshots_are_capped_at_24_and_deduplicated() {
+        let mut html = String::from("<h3>Screenshots (Click to enlarge)</h3><p>");
+        for index in (0..5).chain(0..30).chain(0..5) {
+            html.push_str(&format!(r#"<img src="https://shots.example/{index}.jpg">"#));
+        }
+        html.push_str("</p>");
+        let shots = parse(&html).screenshots;
+        assert_eq!(shots.len(), 24);
+        let mut unique = shots.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 24);
+        assert_eq!(shots[0], "https://shots.example/0.jpg");
+    }
+
+    #[test]
+    fn an_empty_heading_starts_a_section_without_a_title() {
+        let detail = parse("<h3></h3><p>x</p>");
+        assert_eq!(detail.sections.len(), 1);
+        assert_eq!(detail.sections[0].heading, None);
+    }
+
+    #[test]
+    fn empty_content_gives_an_empty_non_game_post() {
+        let detail = parse("");
+        assert!(!detail.is_game());
+        assert!(detail.sections.is_empty());
+        assert!(detail.screenshots.is_empty());
+        assert!(detail.files.is_empty());
+        assert!(!detail.has_paste);
+        assert_eq!(detail.card.cover, None);
+    }
+
+    #[test]
+    fn a_multibyte_text_node_is_cut_on_a_char_boundary() {
+        let detail = parse(&format!("<p>{}</p>", "\u{e9}".repeat(20_001)));
+        match all_blocks(&detail)[0] {
+            Block::Paragraph { runs } => {
+                let text: String = runs.iter().map(|run| run.text.as_str()).collect();
+                assert_eq!(text.chars().count(), 20_000);
+                assert!(text.chars().all(|c| c == '\u{e9}'));
+            }
+            other => panic!("expected a paragraph, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn pictures_inside_skipped_elements_are_ignored() {
+        let detail = parse(
+            r#"<form><img src="https://bad.example/form.jpg"></form>
+<template><img src="https://bad.example/template.jpg"></template>
+<video><img src="https://bad.example/video.jpg"></video>
+<object><img src="https://bad.example/object.jpg"></object>
+<p><img src="https://good.example/ok.jpg"></p>
+<h3>Screenshots</h3>
+<form><img src="https://bad.example/shot.jpg"></form>
+<p><img src="https://good.example/shot.jpg"></p>"#,
+        );
+        assert_eq!(
+            detail.card.cover.as_deref(),
+            Some("https://good.example/ok.jpg")
+        );
+        assert_eq!(detail.screenshots, ["https://good.example/shot.jpg"]);
+    }
+
+    #[test]
+    fn a_facts_paragraph_inside_an_inline_element_is_not_a_block() {
+        let detail = parse("<span><p>Repack Size: <b>1.2 GB</b></p></span><p>after</p>");
+        assert_eq!(detail.card.repack_size.as_deref(), Some("1.2 GB"));
+        let json: String = serde_json::to_string(&detail.sections).unwrap();
+        assert!(!json.contains("Repack Size"));
+        assert!(!json.contains("1.2 GB"));
+        assert!(json.contains("after"));
     }
 }
