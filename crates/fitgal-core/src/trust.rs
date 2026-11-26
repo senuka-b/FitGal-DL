@@ -41,6 +41,37 @@ pub fn check_page_trusted(url: &Url) -> Result<(), Untrusted> {
     check_against(url, &PAGE_HOSTS)
 }
 
+/// Checks the host of a page's cover image: `https` and a real domain name
+/// (it has a dot), never an IP address or `localhost`. Any such host passes,
+/// because FitGirl posts keep their pictures on image hosts as well as on
+/// their own site. The image fetch adds its own size and type limits.
+pub fn check_image_trusted(url: &Url) -> Result<(), Untrusted> {
+    let host: Option<&str> = match url.host() {
+        Some(url::Host::Domain(domain)) => Some(domain),
+        _ => None,
+    };
+    let Some(host) = host else {
+        return Err(Untrusted {
+            host: url.host_str().unwrap_or("(none)").to_owned(),
+        });
+    };
+    if url.scheme() != "https" {
+        return Err(Untrusted {
+            host: format!("{host} (not https)"),
+        });
+    }
+    let local: bool = host.eq_ignore_ascii_case("localhost")
+        || host.ends_with(".localhost")
+        || host.ends_with(".local");
+    if !local && host.contains('.') && !host.ends_with('.') {
+        Ok(())
+    } else {
+        Err(Untrusted {
+            host: host.to_owned(),
+        })
+    }
+}
+
 /// The one rule behind both checks: `https`, and a host that is exactly in
 /// `hosts`.
 fn check_against(url: &Url, hosts: &[&str]) -> Result<(), Untrusted> {
@@ -197,6 +228,28 @@ mod tests {
                 check_page_trusted(&url(&format!("https://{host}/a"))).is_err(),
                 "{host}"
             );
+        }
+    }
+
+    #[test]
+    fn image_hosts_need_https_and_a_domain_name() {
+        for text in [
+            "https://fitgirl-repacks.site/a.jpg",
+            "https://i.imgur.com/a.png",
+        ] {
+            assert!(check_image_trusted(&url(text)).is_ok(), "{text}");
+        }
+        for text in [
+            "http://i.imgur.com/a.png",
+            "https://127.0.0.1/a.png",
+            "https://[::1]/a.png",
+            "https://localhost/a.png",
+            "https://app.localhost/a.png",
+            "https://printer.local/a.png",
+            "https://LOCALHOST/a.png",
+            "data:image/png;base64,AAAA",
+        ] {
+            assert!(check_image_trusted(&url(text)).is_err(), "{text}");
         }
     }
 }

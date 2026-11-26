@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-library-runners"
+description = "Enables the library_runners command without any pre-configured scope."
+commands.allow = ["library_runners"]
+
+[[permission]]
+identifier = "deny-library-runners"
+description = "Denies the library_runners command without any pre-configured scope."
+commands.deny = ["library_runners"]

@@ -1,6 +1,6 @@
 <!-- The library window: sidebar with the games, main area with the header and
-     either the selected game's focus panel or the settings view, plus the paste
-     and remove dialogs. -->
+     the selected game's focus panel, the Dashboard or the settings view, plus the
+     paste and remove dialogs. -->
 <script lang="ts">
   import { flushSync, onMount, untrack } from "svelte";
   import * as api from "./lib/api";
@@ -10,11 +10,13 @@
   import { Queue } from "./lib/queue.svelte";
   import { libraryStore, startLibrary, syncCovers } from "./lib/library.svelte";
   import { pickSelection } from "./lib/selection";
+  import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
   import { activeFileCount, primaryAction, totalSpeed } from "./lib/status";
   import type { RemoveRequest, Run } from "./lib/ui";
   import { opensAtText } from "./lib/window";
   import FocusPanel from "./lib/components/FocusPanel.svelte";
   import ErrorStrip from "./lib/components/ErrorStrip.svelte";
+  import Dashboard from "./lib/components/Dashboard.svelte";
   import Header from "./lib/components/Header.svelte";
   import PasteDialog from "./lib/components/PasteDialog.svelte";
   import RemoveDialog from "./lib/components/RemoveDialog.svelte";
@@ -26,7 +28,13 @@
   let pasteDialog: PasteDialog | undefined = $state();
   /** The game the add dialog adds to; `null` starts a new game. */
   let addTo: { id: GameId; name: string } | null = $state(null);
-  let view: "library" | "settings" = $state("library");
+  let view = $state<"library" | "dashboard" | "settings">("library");
+  /** The sidebar's collapsed choice; the Dashboard view collapses it until the user leaves. */
+  let sidebar = $state(INITIAL_SIDEBAR);
+  const sidebarCollapsed = $derived(isCollapsed(sidebar, view === "dashboard"));
+  $effect(() => {
+    if (view !== "dashboard") untrack(() => (sidebar = leftDashboard(sidebar)));
+  });
   /** The download window setting; kept here because the sidebar, focus panel and add dialog read it. */
   let schedule: Schedule = $state({
     enabled: false,
@@ -115,13 +123,15 @@
     lastIndex = queue.games.findIndex((game) => game.id === id);
   }
 
-  /** Moves the selection by `step` games and focuses that game's sidebar button. */
+  /** Moves the selection by `step` games and focuses that game's sidebar button; the view stays. */
   function move(step: number): void {
     const games = queue.games;
     if (games.length === 0) return;
     const index = selectedId === null ? -1 : games.findIndex((game) => game.id === selectedId);
     const next = games[Math.min(games.length - 1, Math.max(0, index + step))];
+    const keep = view;
     select(next.id);
+    view = keep;
     document.querySelector<HTMLElement>(`[data-game-id="${CSS.escape(String(next.id))}"]`)?.focus();
   }
 
@@ -160,7 +170,7 @@
       flushSync(() => openPaste(null));
       void pasteDialog?.pasteClipboard();
     } else if (shortcut === "escape") {
-      if (view !== "settings") return;
+      if (view === "library") return;
       view = "library";
     } else if (shortcut === "up" || shortcut === "down") {
       move(shortcut === "up" ? -1 : 1);
@@ -189,6 +199,10 @@
       {run}
       onSelect={select}
       onPaste={() => openPaste(null)}
+      dashboardOpen={view === "dashboard"}
+      onDashboard={() => (view = view === "dashboard" ? "library" : "dashboard")}
+      collapsed={sidebarCollapsed}
+      onToggleCollapsed={() => (sidebar = toggled(sidebar, view === "dashboard"))}
     />
 
     <main style={glow ? `--glow: ${glow}` : undefined} class:glowing={glow !== null}>
@@ -205,6 +219,8 @@
 
       {#if view === "settings"}
         <SettingsView onClose={() => (view = "library")} onSaved={(saved) => (schedule = saved)} />
+      {:else if view === "dashboard"}
+        <Dashboard games={queue.games} speeds={queue.speeds} {run} onOpen={select} {selectedId} />
       {:else if selectedGame}
         {#key selectedGame.id}
           <FocusPanel
@@ -249,7 +265,7 @@
 
   .layout {
     display: grid;
-    grid-template-columns: var(--sidebar-width) 1fr;
+    grid-template-columns: auto 1fr;
     height: 100vh;
   }
 

@@ -1,10 +1,12 @@
-<!-- Library sidebar: brand row, one entry per game, and the paste button. -->
+<!-- Library sidebar: brand row with the collapse toggle, the Dashboard entry, one
+     entry per game, and the paste button. Collapsed, it is a narrow rail of cover tiles. -->
 <script lang="ts">
   import type { GameId, GameView } from "../api";
   import { gameAccent } from "../color";
   import { untrack } from "svelte";
   import { completionStage, gameCompleted, prefersReducedMotion, staggerDelayMs } from "../motion";
   import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
+  import { railLabel } from "../sidebar";
   import Cover from "./Cover.svelte";
   import { libraryLine } from "../library";
   import { coverCache, libraryStore } from "../library.svelte";
@@ -22,9 +24,27 @@
     run: Run;
     onSelect: (id: GameId) => void;
     onPaste: () => void;
+    /** Whether the Dashboard is the open view. */
+    dashboardOpen: boolean;
+    onDashboard: () => void;
+    /** Drawn as a narrow rail: no names, tiles and bars only. */
+    collapsed: boolean;
+    onToggleCollapsed: () => void;
   }
 
-  let { games, selectedId, speeds, opensAt, run, onSelect, onPaste }: Props = $props();
+  let {
+    games,
+    selectedId,
+    speeds,
+    opensAt,
+    run,
+    onSelect,
+    onPaste,
+    dashboardOpen,
+    onDashboard,
+    collapsed,
+    onToggleCollapsed,
+  }: Props = $props();
 
   // Last completion stage seen per game. A game with no entry here (first
   // render, snapshot load, newly added) has no previous stage and never flashes.
@@ -109,22 +129,55 @@
   }
 </script>
 
-<aside aria-label="Library" class:any={checked.size > 0}>
+<aside aria-label="Library" class:collapsed class:any={checked.size > 0}>
+  <div class="inner">
   <div class="brand">
-    <span class="logo">FITGAL</span>
-    <span class="all">
-      {#if games.length > 0}
-        <input
-          type="checkbox"
-          class="selall"
-          aria-label="Select all games"
-          checked={allChecked === "all"}
-          use:indeterminate={allChecked === "some"}
-          onclick={checkAll}
-        />
+    {#if !collapsed}
+      <span class="id">
+        <span class="logo">FITGAL</span>
+        <span class="all">
+          {#if games.length > 0}
+            <input
+              type="checkbox"
+              class="selall"
+              aria-label="Select all games"
+              checked={allChecked === "all"}
+              use:indeterminate={allChecked === "some"}
+              onclick={checkAll}
+            />
+          {/if}
+          <span class="count num">{games.length} {games.length === 1 ? "game" : "games"}</span>
+        </span>
+      </span>
+    {/if}
+    <button
+      type="button"
+      class="collapse"
+      aria-expanded={!collapsed}
+      aria-label={collapsed ? "Expand library" : "Collapse library"}
+      title={collapsed ? "Expand library" : "Collapse library"}
+      onclick={onToggleCollapsed}
+    >
+      <span class="panel-mark" aria-hidden="true"></span>
+    </button>
+  </div>
+
+  <div class="dash-row">
+    <button
+      type="button"
+      class="dash"
+      class:selected={dashboardOpen}
+      aria-pressed={dashboardOpen}
+      aria-label="Dashboard"
+      title="Dashboard"
+      onclick={onDashboard}
+    >
+      {#if collapsed}
+        <span class="grid-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+      {:else}
+        <span class="name">Dashboard</span>
       {/if}
-      <span class="count num">{games.length} {games.length === 1 ? "game" : "games"}</span>
-    </span>
+    </button>
   </div>
 
   <ul aria-label="Games" class:any={checked.size > 0}>
@@ -147,35 +200,50 @@
           type="button"
           class="entry"
           class:selected={game.id === selectedId}
+          class:rail={collapsed}
           class:waiting={line.key === "waiting"}
           class:flash={flashing.has(game.id)}
           aria-current={game.id === selectedId ? "true" : undefined}
           data-game-id={game.id}
+          aria-label={collapsed ? railLabel(game.name, lib?.text ?? line.text, line.failedNote) : undefined}
+          title={collapsed ? game.name : undefined}
           style="--game: {accent}; --flash: {accent}; --tile-edge: var({lib?.tone === 'amber' ? '--st-waiting' : `--st-${line.key}`})"
           onclick={() => onSelect(game.id)}
           onanimationend={(event) => endFlash(event, game.id)}
         >
           <Cover name={game.name} variant="tile" src={coverCache[game.id]} />
-          <span class="text">
-            <span class="name" title={game.name}>{game.name}</span>
-            <span class="line num">
-              {#if lib}
-                <span style="color: {lib.tone === 'amber' ? 'var(--st-waiting-text)' : 'var(--text-muted)'}">{lib.text}</span>
-              {:else}
-                <span style="color: var(--st-{line.key}-text)">{line.text}</span>
-              {/if}
-              {#if line.failedNote}
-                <span style="color: var(--st-failed-text)"> · {line.failedNote}</span>
-              {/if}
+          {#if collapsed}
+            <span class="rail-bar">
+              <ProgressBar
+                segments={barSegments(game.files)}
+                {accent}
+                size="thin"
+                percent={gamePercent(game.files) * 100}
+                label="{game.name} progress"
+              />
             </span>
-            <ProgressBar
-              segments={barSegments(game.files)}
-              {accent}
-              size="thin"
-              percent={gamePercent(game.files) * 100}
-              label="{game.name} progress"
-            />
-          </span>
+          {:else}
+            <span class="text">
+              <span class="name" title={game.name}>{game.name}</span>
+              <span class="line num">
+                {#if lib}
+                  <span style="color: {lib.tone === 'amber' ? 'var(--st-waiting-text)' : 'var(--text-muted)'}">{lib.text}</span>
+                {:else}
+                  <span style="color: var(--st-{line.key}-text)">{line.text}</span>
+                {/if}
+                {#if line.failedNote}
+                  <span style="color: var(--st-failed-text)"> · {line.failedNote}</span>
+                {/if}
+              </span>
+              <ProgressBar
+                segments={barSegments(game.files)}
+                {accent}
+                size="thin"
+                percent={gamePercent(game.files) * 100}
+                label="{game.name} progress"
+              />
+            </span>
+          {/if}
         </button>
       </li>
     {/each}
@@ -185,7 +253,7 @@
   <span class="sr-only" aria-live="polite">{checked.size > 0 ? `${checked.size} selected` : ""}</span>
   {#if checked.size > 0}
     <div class="bar">
-      <span class="picked num" aria-hidden="true">{checked.size} selected</span>
+      <span class="picked num" aria-hidden="true">{collapsed ? checked.size : `${checked.size} selected`}</span>
       {#if bulk.pause}
         <button type="button" onclick={() => bulkRun("pause")}>Pause</button>
       {/if}
@@ -196,26 +264,60 @@
     </div>
   {/if}
 
-  <button type="button" class="paste" onclick={onPaste}>
-    <span>+ Paste links</span>
-    <kbd>Ctrl V</kbd>
+  <button type="button" class="paste" aria-label="Paste links" title="Paste links (Ctrl V)" onclick={onPaste}>
+    <span>{collapsed ? "+" : "+ Paste links"}</span>
+    {#if !collapsed}<kbd>Ctrl V</kbd>{/if}
   </button>
+  </div>
 </aside>
 
 <style>
   aside {
     display: flex;
     flex-direction: column;
+    flex: none;
+    width: var(--sidebar-width);
     min-height: 0;
+    overflow: hidden;
     background: var(--bg-sidebar);
     border-right: 1px solid var(--rule);
+    transition: width var(--dur-slow) var(--ease-out);
+  }
+
+  aside.collapsed {
+    width: var(--sidebar-rail);
+  }
+
+  /* Fixed at the open width, so the text does not reflow while the aside animates and clips it. */
+  .inner {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    width: var(--sidebar-width);
+  }
+
+  .collapsed .inner {
+    width: var(--sidebar-rail);
   }
 
   .brand {
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
-    padding: var(--sp-4) var(--sp-4) var(--sp-3);
+    padding: var(--sp-3) var(--sp-3) var(--sp-3) var(--sp-4);
+  }
+
+  .collapsed .brand {
+    justify-content: center;
+    padding: var(--sp-3) 0;
+  }
+
+  .id {
+    display: flex;
+    align-items: baseline;
+    gap: var(--sp-3);
+    min-width: 0;
   }
 
   .logo {
@@ -237,6 +339,7 @@
     padding: 6px;
     list-style: none;
     overflow-y: auto;
+    overflow-x: hidden;
   }
 
   /* The frame and glow are one box-shadow list, so selecting fades both in. */
@@ -414,6 +517,23 @@
     color: var(--text);
   }
 
+  /* In the rail the bar stacks: the count over its actions, centred in the narrow column. */
+  .collapsed .bar {
+    flex-direction: column;
+    gap: var(--sp-1);
+    margin: 0 6px;
+    text-align: center;
+  }
+
+  .collapsed .bar .picked {
+    flex: none;
+  }
+
+  .collapsed .bar button {
+    letter-spacing: 0.02em;
+    font-size: 11px;
+  }
+
   .paste {
     display: flex;
     align-items: center;
@@ -435,5 +555,120 @@
     font-family: var(--font-body);
     font-size: var(--fs-small);
     color: var(--text-faint);
+  }
+
+  /* The collapse toggle: a small panel drawn in CSS, its left bar marking the sidebar. */
+  .collapse {
+    display: grid;
+    place-items: center;
+    flex: none;
+    width: 32px;
+    min-height: 32px;
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    color: var(--text-muted);
+    transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
+  }
+
+  .collapse:hover {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
+
+  .panel-mark {
+    position: relative;
+    width: 14px;
+    height: 12px;
+    border: 1.5px solid currentColor;
+    border-radius: 1px;
+  }
+
+  .panel-mark::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 4px;
+    background: currentColor;
+  }
+
+  /* The Dashboard entry: a plain full-width row, selected with a neutral stripe. */
+  .dash-row {
+    padding: 0 6px;
+  }
+
+  .dash {
+    position: relative;
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 32px;
+    padding: var(--sp-1) calc(var(--sp-4) - 6px);
+    color: var(--text-muted);
+    box-shadow: inset 0 0 0 1px transparent;
+    transition:
+      color var(--dur-fast) linear,
+      background-color var(--dur-fast) linear,
+      box-shadow var(--dur-mid) var(--ease-out);
+  }
+
+  .collapsed .dash {
+    justify-content: center;
+    padding-inline: 0;
+  }
+
+  .dash .name {
+    color: inherit;
+  }
+
+  .dash:hover {
+    color: var(--text);
+    background: var(--bg-selected);
+  }
+
+  .dash.selected {
+    color: var(--text);
+    background: var(--bg-selected);
+    box-shadow: inset 0 0 0 1px var(--text-faint);
+  }
+
+  .dash.selected::before {
+    content: "";
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    width: 3px;
+    background: var(--text-muted);
+  }
+
+  /* Four small squares: the rail's mark for the Dashboard. */
+  .grid-mark {
+    display: grid;
+    grid-template-columns: repeat(2, 5px);
+    gap: 2px;
+  }
+
+  .grid-mark i {
+    height: 5px;
+    background: currentColor;
+  }
+
+  /* Rail entries: the tile over its thin bar, centred. */
+  .entry.rail {
+    flex-direction: column;
+    gap: 6px;
+    padding: var(--sp-2) 0;
+  }
+
+  .rail-bar {
+    width: 36px;
+  }
+
+  .collapsed .paste {
+    justify-content: center;
+    margin: var(--sp-3) 6px var(--sp-4);
+    padding: var(--sp-3) 0;
   }
 </style>

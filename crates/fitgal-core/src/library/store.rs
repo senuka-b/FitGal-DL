@@ -105,7 +105,7 @@ pub fn save_library(dir: &Path, games: &HashMap<GameId, LibraryEntry>) -> Result
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::Install;
+    use crate::library::{EnvVar, Install, LaunchSettings, RunnerPick};
     use tempfile::TempDir;
 
     fn entry_with(install: Install) -> LibraryEntry {
@@ -118,6 +118,15 @@ mod tests {
             cover_cleared: true,
             play_seconds: 3720,
             last_played: Some(1_700_000_000),
+            launch: LaunchSettings {
+                runner: RunnerPick::Wine,
+                own_prefix: true,
+                args: "-windowed".to_owned(),
+                env: vec![EnvVar {
+                    name: "DXVK_HUD".to_owned(),
+                    value: "fps".to_owned(),
+                }],
+            },
         }
     }
 

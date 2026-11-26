@@ -12,6 +12,7 @@ use std::sync::Arc;
 use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
 use fitgal_core::extract::ToolExtractor;
 use fitgal_core::import::fetcher::PageFetcher;
+use fitgal_core::library::page_cover::PageCovers;
 use fitgal_core::library::runner::TokioRunner;
 use fitgal_core::library::{LibraryConfig, LibraryHandle, LibraryOptions, spawn_library};
 use fitgal_core::queue::worker::{WindowControl, spawn_resolver_worker};
@@ -49,6 +50,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         _writer: init_logging(&data_dir),
     });
     tracing::info!(data_dir = %data_dir.display(), "starting");
+    crate::hypr::place_main_window();
 
     let settings: Settings = match load_settings(&data_dir) {
         Ok(settings) => settings,
@@ -91,6 +93,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         queue: core.queue,
         library: core.library,
         pages: core.pages,
+        page_covers: PageCovers::new(),
         settings: settings_handle,
         window: core.window,
         shutdown,

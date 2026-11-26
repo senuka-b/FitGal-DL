@@ -27,7 +27,7 @@
 #[path = "manager_tests.rs"]
 mod manager_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -42,12 +42,15 @@ use super::exe::rank_executables;
 use super::installdirs::{new_install_dirs, pick_install_folder};
 use super::layout::{Repack, find_repack};
 use super::md5::{CheckReason, VerifyOutcome, failure_message, plan_checks, verify};
+use super::proton::{RunnerReport, detect_runners};
 use super::runner::{
-    ExitInfo, ProcessRunner, RunSpec, Runner, RunnerError, RunnerOptions, choose_runner,
-    install_roots,
+    ExitInfo, ProcessRunner, RunArgs, RunSpec, Runner, RunnerOptions, choose_runner, install_roots,
+    prefix_for, run_args_of, validate_launch,
 };
 use super::store::{load_library, save_library};
-use super::{Install, LibraryEntry, LibraryError, LibraryEvent, LibraryView, RepackView};
+use super::{
+    Install, LaunchSettings, LibraryEntry, LibraryError, LibraryEvent, LibraryView, RepackView,
+};
 use crate::error::StoreError;
 use crate::queue::GameId;
 
@@ -135,6 +138,8 @@ pub async fn spawn_library(config: LibraryConfig) -> Result<LibraryHandle, Store
             program_files: config.program_files,
         },
         slots,
+        cover_tried: HashSet::new(),
+        forgotten: HashSet::new(),
         events: events.clone(),
         finished_sender,
         next_run: 0,
@@ -192,6 +197,11 @@ enum Command {
         name: String,
     },
     Play(GameId),
+    SetLaunch {
+        game: GameId,
+        launch: LaunchSettings,
+        reply: oneshot::Sender<Result<(), LibraryError>>,
+    },
     SetCover {
         game: GameId,
         path: PathBuf,
@@ -202,9 +212,24 @@ enum Command {
         game: GameId,
         reply: oneshot::Sender<Option<String>>,
     },
+    ClaimCoverTry {
+        game: GameId,
+        reply: oneshot::Sender<bool>,
+    },
+    CoverWanted {
+        game: GameId,
+        reply: oneshot::Sender<bool>,
+    },
+    SetPageCover {
+        game: GameId,
+        ext: &'static str,
+        bytes: Vec<u8>,
+        reply: oneshot::Sender<Result<bool, LibraryError>>,
+    },
     SetOptions(LibraryOptions),
     Forget(GameId),
     Snapshot(oneshot::Sender<Vec<LibraryView>>),
+    Runners(oneshot::Sender<RunnerReport>),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -313,6 +338,21 @@ impl LibraryHandle {
         self.send(Command::Play(game)).await
     }
 
+    /// Sets how the game is started: runner, own prefix, arguments and
+    /// environment. Refused with a plain sentence when a value is not valid.
+    pub async fn set_launch(
+        &self,
+        game: GameId,
+        launch: LaunchSettings,
+    ) -> Result<(), LibraryError> {
+        self.ask(|reply| Command::SetLaunch {
+            game,
+            launch,
+            reply,
+        })
+        .await?
+    }
+
     /// Copies an image in as the game's cover.
     pub async fn set_cover(&self, game: GameId, path: PathBuf) -> Result<(), LibraryError> {
         self.ask(|reply| Command::SetCover { game, path, reply })
@@ -322,6 +362,39 @@ impl LibraryHandle {
     /// Removes the cover (only the copy inside the app's data folder).
     pub async fn clear_cover(&self, game: GameId) -> Result<(), LibraryError> {
         self.send(Command::ClearCover(game)).await
+    }
+
+    /// True when the game has no cover and the user has not removed one, so a
+    /// cover taken from its FitGirl page would be welcome.
+    pub async fn cover_wanted(&self, game: GameId) -> Result<bool, LibraryError> {
+        self.ask(|reply| Command::CoverWanted { game, reply }).await
+    }
+
+    /// True the first time it is asked about `game` in this run, false
+    /// afterwards. Used to try a page cover at most once per run; not saved.
+    pub async fn claim_cover_try(&self, game: GameId) -> Result<bool, LibraryError> {
+        self.ask(|reply| Command::ClaimCoverTry { game, reply })
+            .await
+    }
+
+    /// Stores a picture fetched from the game's page as its cover, but only
+    /// if the game still has no cover and none was removed (the user may
+    /// have picked or removed one while the picture downloaded). `ext` is a
+    /// cover extension (`png`, `jpg`, `webp`, `gif`). Returns whether it was
+    /// stored.
+    pub async fn set_page_cover(
+        &self,
+        game: GameId,
+        ext: &'static str,
+        bytes: Vec<u8>,
+    ) -> Result<bool, LibraryError> {
+        self.ask(|reply| Command::SetPageCover {
+            game,
+            ext,
+            bytes,
+            reply,
+        })
+        .await?
     }
 
     /// The cover as a `data:` URL, if the game has one.
@@ -358,6 +431,12 @@ impl LibraryHandle {
     /// A view of every known game.
     pub async fn snapshot(&self) -> Result<Vec<LibraryView>, LibraryError> {
         self.ask(Command::Snapshot).await
+    }
+
+    /// Wine and the Proton installs found on this machine. The folder scan
+    /// runs on a blocking thread, each time this is called.
+    pub async fn runners(&self) -> Result<RunnerReport, LibraryError> {
+        self.ask(Command::Runners).await
     }
 
     /// A new listener for library events.
@@ -470,6 +549,10 @@ struct InstallSearch {
 struct Manager {
     env: Env,
     slots: HashMap<GameId, Slot>,
+    /// Games removed during this run: a late page cover must not bring them back.
+    forgotten: HashSet<GameId>,
+    /// Games whose page cover was tried in this run (not saved).
+    cover_tried: HashSet<GameId>,
     events: broadcast::Sender<LibraryEvent>,
     finished_sender: mpsc::UnboundedSender<Finished>,
     next_run: u64,
@@ -526,6 +609,13 @@ impl Manager {
             }
             Command::ClearExecutable { game, name } => self.clear_executable(game, name),
             Command::Play(game) => self.play(game),
+            Command::SetLaunch {
+                game,
+                launch,
+                reply,
+            } => {
+                let _ = reply.send(self.set_launch(game, launch));
+            }
             Command::SetCover { game, path, reply } => {
                 let _ = reply.send(self.set_cover(game, &path));
             }
@@ -534,6 +624,38 @@ impl Manager {
                 let name: Option<String> =
                     self.slots.get(&game).and_then(|s| s.entry.cover.clone());
                 let _ = reply.send(name);
+            }
+            Command::ClaimCoverTry { game, reply } => {
+                let _ = reply.send(self.cover_tried.insert(game));
+            }
+            Command::CoverWanted { game, reply } => {
+                // A game the library has not looked at yet wants a cover too.
+                let wanted: bool = match self.slots.get(&game) {
+                    Some(slot) => slot.entry.cover.is_none() && !slot.entry.cover_cleared,
+                    None => !self.forgotten.contains(&game),
+                };
+                let _ = reply.send(wanted);
+            }
+            Command::SetPageCover {
+                game,
+                ext,
+                bytes,
+                reply,
+            } => {
+                let _ = reply.send(self.set_page_cover(game, ext, &bytes));
+            }
+            Command::Runners(reply) => {
+                let home: Option<PathBuf> = self.env.home.clone();
+                let lookup: ProgramLookup = self.env.lookup.clone();
+                tokio::spawn(async move {
+                    let scan = tokio::task::spawn_blocking(move || {
+                        detect_runners(home.as_deref(), &*lookup)
+                    })
+                    .await;
+                    if let Ok(report) = scan {
+                        let _ = reply.send(report);
+                    }
+                });
             }
             Command::SetOptions(options) => self.env.options = options,
             Command::Forget(game) => self.forget(game),
@@ -699,7 +821,12 @@ impl Manager {
     // ----- setup -----
 
     fn launch_setup(&mut self, game: GameId, folder: PathBuf, name: String) {
-        let runner: Result<Runner, RunnerError> = choose(&self.env);
+        let launch: LaunchSettings = self
+            .slots
+            .get(&game)
+            .map(|slot| slot.entry.launch.clone())
+            .unwrap_or_default();
+        let runner: Result<Runner, String> = choose(&self.env, &launch, game);
         let run: u64 = self.next_run();
         let slot: &mut Slot = self.slots.entry(game).or_default();
         slot.folder = Some(folder);
@@ -725,7 +852,7 @@ impl Manager {
 
         let outcome: Result<(Runner, Repack), String> = match (runner, slot.repack.clone()) {
             (_, None) => Err("No setup.exe was found in this game's folder.".to_owned()),
-            (Err(error), _) => Err(error.to_string()),
+            (Err(message), _) => Err(message),
             (Ok(runner), Some(repack)) => Ok((runner, repack)),
         };
         let (runner, repack) = match outcome {
@@ -741,7 +868,12 @@ impl Manager {
         slot.entry.install = Install::SettingUp { checked };
         slot.setup = Some(run);
 
-        let spec = RunSpec::for_program(&runner, &repack.setup, self.env.home.as_deref());
+        let spec = RunSpec::for_program(
+            &runner,
+            &repack.setup,
+            self.env.home.as_deref(),
+            &RunArgs::default(),
+        );
         let search = InstallSearch {
             roots: install_roots(&runner, &self.env.program_files),
             since: SystemTime::now(),
@@ -829,7 +961,10 @@ impl Manager {
     // ----- play -----
 
     fn play(&mut self, game: GameId) {
-        let runner: Result<Runner, RunnerError> = choose(&self.env);
+        let Some(launch) = self.slots.get(&game).map(|slot| slot.entry.launch.clone()) else {
+            return;
+        };
+        let runner: Result<Runner, String> = choose(&self.env, &launch, game);
         let run: u64 = self.next_run();
         let Some(slot) = self.slots.get_mut(&game) else {
             return;
@@ -855,8 +990,8 @@ impl Manager {
         };
         let runner: Runner = match runner {
             Ok(runner) => runner,
-            Err(error) => {
-                slot.last_error = Some(error.to_string());
+            Err(message) => {
+                slot.last_error = Some(message);
                 self.publish(game);
                 return;
             }
@@ -866,7 +1001,12 @@ impl Manager {
             run,
             started: Instant::now(),
         });
-        let spec = RunSpec::for_program(&runner, &exe, self.env.home.as_deref());
+        let spec = RunSpec::for_program(
+            &runner,
+            &exe,
+            self.env.home.as_deref(),
+            &run_args_of(&slot.entry.launch),
+        );
         let process = self.env.process.clone();
         let sender = self.finished_sender.clone();
         tokio::spawn(async move {
@@ -875,6 +1015,17 @@ impl Manager {
         });
         // Not saved: `playing` is never written.
         self.publish(game);
+    }
+
+    fn set_launch(&mut self, game: GameId, launch: LaunchSettings) -> Result<(), LibraryError> {
+        let Some(slot) = self.slots.get_mut(&game) else {
+            return Err(LibraryError::UnknownGame);
+        };
+        validate_launch(&launch).map_err(LibraryError::InvalidPath)?;
+        slot.entry.launch = launch;
+        slot.last_error = None;
+        self.commit(game);
+        Ok(())
     }
 
     // ----- cover -----
@@ -890,6 +1041,30 @@ impl Manager {
         slot.entry.cover_cleared = false;
         self.commit(game);
         Ok(())
+    }
+
+    /// Takes a cover fetched from the game's page, unless the game got one
+    /// (or the user removed one) in the meantime. A game still downloading has
+    /// no entry yet; it gets one here, so its cover shows while it downloads.
+    fn set_page_cover(
+        &mut self,
+        game: GameId,
+        ext: &str,
+        bytes: &[u8],
+    ) -> Result<bool, LibraryError> {
+        if self.forgotten.contains(&game) {
+            return Err(LibraryError::UnknownGame);
+        }
+        let slot: &mut Slot = self.slots.entry(game).or_default();
+        if slot.entry.cover.is_some() || slot.entry.cover_cleared {
+            return Ok(false);
+        }
+        let key: String = game_key(game)?;
+        let name: String = cover::store_cover_bytes(bytes, &self.env.covers_dir, &key, ext)
+            .map_err(cover_error)?;
+        slot.entry.cover = Some(name);
+        self.commit(game);
+        Ok(true)
     }
 
     fn clear_cover(&mut self, game: GameId) {
@@ -911,6 +1086,7 @@ impl Manager {
     // ----- forget and shutdown -----
 
     fn forget(&mut self, game: GameId) {
+        self.forgotten.insert(game);
         let Some(mut slot) = self.slots.remove(&game) else {
             return;
         };
@@ -1075,14 +1251,27 @@ impl Manager {
 
 // ----- free helpers (no access to the actor) -----
 
-/// The runner for the current options.
-fn choose(env: &Env) -> Result<Runner, RunnerError> {
+/// The runner for the game's launch settings and the current options. The
+/// error is the plain sentence to show.
+fn choose(env: &Env, launch: &LaunchSettings, game: GameId) -> Result<Runner, String> {
     let options = RunnerOptions {
         wine_prefix: env.options.wine_prefix.clone(),
         proton_path: env.options.proton_path.clone(),
     };
-    let default_prefix: PathBuf = env.data_dir.join("wine-prefix");
-    choose_runner(&options, env.is_windows, &*env.lookup, &default_prefix)
+    let key: String = if launch.own_prefix {
+        game_key(game).map_err(|error| error.to_string())?
+    } else {
+        String::new()
+    };
+    let prefix = prefix_for(&options, launch.own_prefix, &env.data_dir, &key);
+    choose_runner(
+        &options,
+        &launch.runner,
+        env.is_windows,
+        &*env.lookup,
+        &prefix,
+    )
+    .map_err(|error| error.to_string())
 }
 
 /// The folders to look for a repack in: `<game>/extracted`, then the game folder.
@@ -1231,6 +1420,7 @@ fn view_of(game: GameId, slot: &Slot) -> LibraryView {
         repack,
         candidates: slot.candidates.clone(),
         last_error: slot.last_error.clone(),
+        launch: slot.entry.launch.clone(),
     }
 }
 

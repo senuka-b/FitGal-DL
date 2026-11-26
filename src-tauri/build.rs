@@ -38,6 +38,8 @@ const COMMANDS: &[&str] = &[
     "library_set_executable",
     "library_clear_executable",
     "library_play",
+    "library_set_launch",
+    "library_runners",
     "library_set_cover",
     "library_clear_cover",
     "library_cover",

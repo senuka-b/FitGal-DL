@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { Install, LibraryView } from "./api";
+import { defaultLaunch } from "./launch";
 import { formatLastPlayed, formatPlayTime, installActions, libraryLine } from "./library";
 import { applyLibraryEvent, coversToLoad } from "./library.svelte";
 
@@ -17,6 +18,7 @@ function view(install: Install, patch: Partial<LibraryView> = {}): LibraryView {
     repack: { setup_name: "setup.exe", checksum_files: 2 },
     candidates: [],
     last_error: null,
+    launch: defaultLaunch(),
     ...patch,
   };
 }

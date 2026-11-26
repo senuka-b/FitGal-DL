@@ -345,6 +345,36 @@ export interface RepackView {
   checksum_files: number;
 }
 
+/** `RunnerPick`: internally tagged by `kind`, snake_case. `auto` follows Settings. */
+export type RunnerPick = { kind: "auto" } | { kind: "wine" } | { kind: "proton"; folder: string };
+
+export interface EnvVar {
+  name: string;
+  value: string;
+}
+
+/** `LaunchSettings`: how one game is started. */
+export interface LaunchSettings {
+  runner: RunnerPick;
+  own_prefix: boolean;
+  /** Launch arguments as one text, split by the backend (quotes group words). */
+  args: string;
+  env: EnvVar[];
+}
+
+/** `ProtonInstall`: one detected Proton folder. */
+export interface ProtonInstall {
+  name: string;
+  folder: string;
+  source: "steam" | "custom";
+}
+
+/** `RunnerReport`: what the runner scan found. `wine` is the path of Wine on `PATH`. */
+export interface RunnerReport {
+  wine: string | null;
+  protons: ProtonInstall[];
+}
+
 /** `LibraryView`: one game's install state as the UI sees it. Paths are plain strings. */
 export interface LibraryView {
   game: GameId;
@@ -363,6 +393,8 @@ export interface LibraryView {
   candidates: string[];
   /** Why the last attempt to start the game failed; `null` when none did. */
   last_error: string | null;
+  /** Per-game run settings; the defaults for a game never configured. */
+  launch: LaunchSettings;
 }
 
 /** `LibraryEvent`: externally tagged (one key per event). */
@@ -412,3 +444,7 @@ export const libraryClearCover = (gameId: GameId): Promise<void> =>
 /** The cover as a data URL, or `null` when the game has none. */
 export const libraryCover = (gameId: GameId): Promise<string | null> =>
   invoke("library_cover", { gameId });
+export const librarySetLaunch = (gameId: GameId, launch: LaunchSettings): Promise<void> =>
+  invoke("library_set_launch", { gameId, launch });
+/** Scans for Wine and Proton installs; run when a settings panel opens. */
+export const libraryRunners = (): Promise<RunnerReport> => invoke("library_runners");

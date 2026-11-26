@@ -10,6 +10,13 @@
 //! - **Nothing secret is logged.** A failure logs the host and the error kind
 //!   only; the path, the paste id and the paste key never reach a log or an
 //!   error message. The key (the URL fragment) is never sent either.
+//!
+//! A post's cover picture ([`PageFetcher::fetch_cover`]) follows the same
+//! page rules for the post itself. The picture is fetched with its own rule:
+//! `https` and a domain name on every hop (see
+//! [`crate::trust::check_image_trusted`]), at most 5 MiB, and only a PNG,
+//! JPEG, WebP or GIF, judged by the file's first bytes, not by what the host
+//! claims.
 
 use std::time::Duration;
 
@@ -21,7 +28,7 @@ use url::Url;
 
 use super::ImportError;
 use super::paste::{decrypt_paste, paste_links};
-use super::post::{PASTE_HOST, post_links, post_paste_link};
+use super::post::{PASTE_HOST, post_image_url, post_links, post_paste_link};
 use crate::trust::{self, Untrusted};
 
 /// How long one request may take, redirects and body included.
@@ -32,6 +39,18 @@ const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The most redirect hops a page fetch follows.
 const MAX_REDIRECTS: usize = 5;
+
+/// The largest cover picture we read, in bytes.
+const MAX_IMAGE_BYTES: u64 = 5 * 1024 * 1024;
+
+/// A cover picture fetched from a post: its bytes and a file extension.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CoverImage {
+    /// The picture, at most 5 MiB.
+    pub bytes: Vec<u8>,
+    /// `png`, `jpg`, `webp` or `gif`, from the bytes themselves.
+    pub ext: &'static str,
+}
 
 /// The header that makes the paste site answer with JSON instead of HTML.
 const PASTE_HEADER: HeaderName = HeaderName::from_static("x-requested-with");
@@ -75,6 +94,9 @@ fn is_paste_id(text: &str) -> bool {
 pub struct PageFetcher {
     client: reqwest::Client,
     check: fn(&Url) -> Result<(), Untrusted>,
+    /// Fetches cover pictures; its redirects go through `image_check`.
+    image_client: reqwest::Client,
+    image_check: fn(&Url) -> Result<(), Untrusted>,
     /// Where paste requests really go. `None` in production (the paste URL
     /// itself); tests point it at a mock server.
     paste_origin: Option<Url>,
@@ -92,26 +114,21 @@ impl PageFetcher {
     pub fn with_check(
         check: fn(&Url) -> Result<(), Untrusted>,
     ) -> Result<PageFetcher, ImportError> {
-        let policy = reqwest::redirect::Policy::custom(move |attempt| {
-            if let Err(untrusted) = check(attempt.url()) {
-                return attempt.error(untrusted);
-            }
-            if attempt.previous().len() > MAX_REDIRECTS {
-                return attempt.error("too many redirects");
-            }
-            attempt.follow()
-        });
-        let client: reqwest::Client = reqwest::Client::builder()
-            .timeout(REQUEST_TIMEOUT)
-            .user_agent(concat!("FitGal-DL/", env!("CARGO_PKG_VERSION")))
-            // The paste key is in the URL, so no Referer may carry it.
-            .referer(false)
-            .redirect(policy)
-            .build()
-            .map_err(|_| ImportError::Network)?;
+        PageFetcher::with_checks(check, trust::check_image_trusted)
+    }
+
+    /// Like [`PageFetcher::with_check`], with a separate check for cover
+    /// pictures. For tests only: they trust a local `http` server for both.
+    #[doc(hidden)]
+    pub fn with_checks(
+        check: fn(&Url) -> Result<(), Untrusted>,
+        image_check: fn(&Url) -> Result<(), Untrusted>,
+    ) -> Result<PageFetcher, ImportError> {
         Ok(PageFetcher {
-            client,
+            client: build_client(check)?,
             check,
+            image_client: build_client(image_check)?,
+            image_check,
             paste_origin: None,
         })
     }
@@ -202,7 +219,7 @@ impl PageFetcher {
         url
     }
 
-    /// GETs `url` (after the check) and returns its body, at most 4 MiB.
+    /// GETs `url` (after the page check) and returns its body, at most 4 MiB.
     async fn get_body(&self, url: &Url, as_paste: bool) -> Result<Vec<u8>, ImportError> {
         (self.check)(url).map_err(|untrusted: Untrusted| ImportError::Untrusted {
             host: untrusted.host,
@@ -211,29 +228,107 @@ impl PageFetcher {
         if as_paste {
             request = request.header(PASTE_HEADER, PASTE_HEADER_VALUE);
         }
-        let response: reqwest::Response = request.send().await.map_err(request_error)?;
-        if response.status().as_u16() != 200 {
-            return Err(ImportError::Http(response.status().as_u16()));
+        read_limited(request, MAX_BODY_BYTES).await
+    }
+
+    /// The main picture of a FitGirl post, fetched once.
+    ///
+    /// The post is read like any page import (page host check on every hop, 4
+    /// MiB cap); its `og:image`, or else its first entry image, is then
+    /// fetched under the image rule (see the module docs). A paste address
+    /// has no picture. Errors never carry the picture's address; a failure is
+    /// logged with the host and the kind only.
+    pub async fn fetch_cover(&self, page: &Url) -> Result<CoverImage, ImportError> {
+        let result: Result<CoverImage, ImportError> = self.fetch_cover_inner(page).await;
+        if let Err(error) = &result {
+            tracing::warn!(
+                host = page.host_str().unwrap_or("(none)"),
+                error = error_kind(error),
+                "page cover failed"
+            );
         }
-        let announced: Option<u64> = response
-            .headers()
-            .get(CONTENT_LENGTH)
-            .and_then(|value: &HeaderValue| value.to_str().ok())
-            .and_then(|text: &str| text.trim().parse::<u64>().ok());
-        if announced.is_some_and(|length: u64| length > MAX_BODY_BYTES) {
+        result
+    }
+
+    async fn fetch_cover_inner(&self, page: &Url) -> Result<CoverImage, ImportError> {
+        if page.host_str() == Some(PASTE_HOST) {
+            return Err(ImportError::NoImage);
+        }
+        let body: Vec<u8> = self.get_body(page, false).await?;
+        let html: String = String::from_utf8_lossy(&body).into_owned();
+        let image_url: Url = post_image_url(&html, page).ok_or(ImportError::NoImage)?;
+        (self.image_check)(&image_url).map_err(|untrusted: Untrusted| ImportError::Untrusted {
+            host: untrusted.host,
+        })?;
+        let bytes: Vec<u8> =
+            read_limited(self.image_client.get(image_url), MAX_IMAGE_BYTES).await?;
+        let ext: &'static str = sniff_image(&bytes).ok_or(ImportError::NotAnImage)?;
+        Ok(CoverImage { bytes, ext })
+    }
+}
+
+/// Builds a client whose first request and redirects follow the page rules:
+/// every hop goes through `check`, at most [`MAX_REDIRECTS`] hops.
+fn build_client(check: fn(&Url) -> Result<(), Untrusted>) -> Result<reqwest::Client, ImportError> {
+    let policy = reqwest::redirect::Policy::custom(move |attempt| {
+        if let Err(untrusted) = check(attempt.url()) {
+            return attempt.error(untrusted);
+        }
+        if attempt.previous().len() > MAX_REDIRECTS {
+            return attempt.error("too many redirects");
+        }
+        attempt.follow()
+    });
+    reqwest::Client::builder()
+        .timeout(REQUEST_TIMEOUT)
+        .user_agent(concat!("FitGal-DL/", env!("CARGO_PKG_VERSION")))
+        // The paste key is in the URL, so no Referer may carry it.
+        .referer(false)
+        .redirect(policy)
+        .build()
+        .map_err(|_| ImportError::Network)
+}
+
+/// Sends `request` and reads a 200 body of at most `max` bytes, checked early
+/// from `Content-Length` and again while streaming.
+async fn read_limited(request: reqwest::RequestBuilder, max: u64) -> Result<Vec<u8>, ImportError> {
+    let response: reqwest::Response = request.send().await.map_err(request_error)?;
+    if response.status().as_u16() != 200 {
+        return Err(ImportError::Http(response.status().as_u16()));
+    }
+    let announced: Option<u64> = response
+        .headers()
+        .get(CONTENT_LENGTH)
+        .and_then(|value: &HeaderValue| value.to_str().ok())
+        .and_then(|text: &str| text.trim().parse::<u64>().ok());
+    if announced.is_some_and(|length: u64| length > max) {
+        return Err(ImportError::TooLarge);
+    }
+
+    let mut body: Vec<u8> = Vec::new();
+    let mut stream = response.bytes_stream();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(request_error)?;
+        if (body.len() + chunk.len()) as u64 > max {
             return Err(ImportError::TooLarge);
         }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
 
-        let mut body: Vec<u8> = Vec::new();
-        let mut stream = response.bytes_stream();
-        while let Some(chunk) = stream.next().await {
-            let chunk = chunk.map_err(request_error)?;
-            if (body.len() + chunk.len()) as u64 > MAX_BODY_BYTES {
-                return Err(ImportError::TooLarge);
-            }
-            body.extend_from_slice(&chunk);
-        }
-        Ok(body)
+/// The extension of a PNG, JPEG, WebP or GIF, judged by its first bytes.
+fn sniff_image(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("jpg")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("gif")
+    } else if bytes.len() >= 12 && &bytes[..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("webp")
+    } else {
+        None
     }
 }
 
@@ -260,6 +355,8 @@ fn error_kind(error: &ImportError) -> &'static str {
         ImportError::Http(_) => "http",
         ImportError::TooLarge => "too_large",
         ImportError::NoLinks => "no_links",
+        ImportError::NoImage => "no_image",
+        ImportError::NotAnImage => "not_an_image",
         ImportError::PasteGone => "paste_gone",
         ImportError::UnsupportedPaste(_) => "unsupported_paste",
         ImportError::DecryptFailed => "decrypt_failed",

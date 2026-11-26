@@ -63,6 +63,7 @@
   }
 
   button {
+    min-height: 32px;
     padding: var(--sp-1) var(--sp-3);
     border: 1px solid var(--game-edge);
     border-radius: var(--radius);
