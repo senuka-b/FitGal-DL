@@ -14,6 +14,18 @@ export type FileId = string;
 /** What a command applies to (`Target`, snake_case, externally tagged). */
 export type Target = { file: FileId } | { game: GameId } | "all";
 
+/** `BulkAction` (snake_case, externally tagged): `remove` carries the delete switch. */
+export type BulkAction = "start" | "pause" | "retry" | { remove: { delete_files: boolean } };
+
+/** `Selection`: files or games, never a mix. */
+export type Selection = { files: FileId[] } | { games: GameId[] };
+
+/** What `add_links` did: the new files and how many links the game already had. */
+export interface AddedLinks {
+  added: FileId[];
+  skipped: number;
+}
+
 /** `FailReason`: snake_case text, except `http_status` which carries the code. */
 export type FailReason =
   | "file_removed"
@@ -358,6 +370,12 @@ export const retry = (target: Target): Promise<void> => invoke("retry", { target
 export const redownload = (target: Target): Promise<void> => invoke("redownload", { target });
 export const remove = (target: Target, deleteFiles: boolean): Promise<void> =>
   invoke("remove", { target, deleteFiles });
+export const bulkAction = (action: BulkAction, selection: Selection): Promise<void> =>
+  invoke("bulk_action", { action, selection });
+export const replaceLink = (fileId: FileId, link: string): Promise<void> =>
+  invoke("replace_link", { fileId, link });
+export const addLinks = (gameId: GameId, links: string[]): Promise<AddedLinks> =>
+  invoke("add_links", { gameId, links });
 export const getSettings = (): Promise<Settings> => invoke("get_settings");
 export const setSettings = (settings: Settings): Promise<Settings> =>
   invoke("set_settings", { settings });

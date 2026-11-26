@@ -1,8 +1,9 @@
 <!-- The selected game: folder, title over the faded cover, stats, the big
      progress bar, game buttons, and the list of its files. -->
 <script lang="ts">
+  import { onDestroy } from "svelte";
   import * as api from "../api";
-  import type { DeleteMode, GameView, Schedule } from "../api";
+  import type { DeleteMode, GameId, GameView, Schedule } from "../api";
   import { gameAccent } from "../color";
   import { DASH, formatBytes, formatDuration, formatPercent, formatSpeed } from "../format";
   import {
@@ -18,8 +19,10 @@
   } from "../status";
   import type { BarSegment, ExtractAction, PrimaryAction, Speeds } from "../status";
   import { completionStage, gameCompleted, prefersReducedMotion } from "../motion";
+  import { linksText } from "../checks";
   import { originLine, originTooltip } from "../origin";
   import { windowLabel } from "../window";
+  import { filesOf } from "../ui";
   import type { RemoveRequest, Run } from "../ui";
   import InstallPanel from "./InstallPanel.svelte";
   import Cover from "./Cover.svelte";
@@ -33,13 +36,16 @@
     speeds: Speeds;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
+    /** Opens the add dialog for this game. */
+    onAddLinks: (game: { id: GameId; name: string }) => void;
     /** The download window setting. */
     schedule: Schedule;
     /** Next opening of the window (`HH:MM` or `Fri 22:00`), or null when it is off. */
     opensAt: string | null;
   }
 
-  let { game, speeds, run, onRemove, schedule, opensAt }: Props = $props();
+  let { game, speeds, run, onRemove, onAddLinks, schedule, opensAt }: Props = $props();
+  const COPIED_MS = 1500;
   /** The switch cannot be turned on while the window is off; a scheduled game can always be turned off. */
   const scheduleLocked = $derived(!schedule.enabled && !game.scheduled);
 
@@ -82,6 +88,19 @@
     if (action === "pause") void run(() => api.pause(target));
     else if (action === "resume") void run(() => api.start(target));
     else void run(() => api.retry(target));
+  }
+
+  /** True for 1.5 s after the links were copied. */
+  let copied = $state(false);
+  let copiedTimer: ReturnType<typeof setTimeout> | undefined;
+  onDestroy(() => clearTimeout(copiedTimer));
+
+  /** Copies every file's link, one per line, and shows COPIED briefly. */
+  async function copyAll(): Promise<void> {
+    if (!(await run(() => api.copyText(linksText(files))))) return;
+    copied = true;
+    clearTimeout(copiedTimer);
+    copiedTimer = setTimeout(() => (copied = false), COPIED_MS);
   }
 
   const EXTRACT_LABEL: Record<ExtractAction, string> = {
@@ -234,6 +253,12 @@
         <button type="button" onclick={() => void run(() => api.openFolder(game.id))}>
           OPEN FOLDER
         </button>
+        <button type="button" onclick={() => onAddLinks({ id: game.id, name: game.name })}>
+          ADD LINKS
+        </button>
+        <button type="button" onclick={() => void copyAll()}>
+          {copied ? "COPIED" : "COPY ALL LINKS"}
+        </button>
         <button
           type="button"
           class:scheduled={game.scheduled}
@@ -295,7 +320,18 @@
       {/if}
     </div>
 
-    <FileList {files} {speeds} {opensAt} {run} {onRemove} />
+    <FileList
+      {files}
+      {speeds}
+      {opensAt}
+      {run}
+      onRemove={(request) =>
+        onRemove(
+          filesOf(request.target) !== null
+            ? { ...request, game: { id: game.id, name: game.name, fileCount: () => files.length } }
+            : request,
+        )}
+    />
     <PasswordDialog open={passwordOpen} {game} {run} onClose={() => (passwordOpen = false)} />
   {/if}
 </section>

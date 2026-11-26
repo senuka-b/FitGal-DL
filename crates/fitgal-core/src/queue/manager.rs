@@ -40,8 +40,9 @@ use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor};
 use extraction::{ExtractFinished, RunningExtraction};
 
 use super::api::{
-    AddError, Command, FileProgress, FileView, GameView, QueueConfig, QueueError, QueueEvent,
-    QueueHandle, QueueSnapshot, Target,
+    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileProgress, FileView, GameView,
+    LinkEditError, QueueConfig, QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection,
+    Target,
 };
 use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
 use super::state::{FileEvent, apply, game_status};
@@ -335,6 +336,15 @@ where
                 target,
                 delete_files,
             } => self.remove(target, delete_files),
+            Command::Bulk { action, selection } => self.bulk(action, selection),
+            Command::ReplaceLink { file, link, reply } => {
+                let result: Result<(), LinkEditError> = self.replace_link(file, link);
+                let _ = reply.send(result);
+            }
+            Command::AddLinks { game, links, reply } => {
+                let result: Result<AddedLinks, AddLinksError> = self.add_links(game, links);
+                let _ = reply.send(result);
+            }
             Command::Extract { game, password } => self.extract(game, password),
             Command::CancelExtract(game) => self.cancel_extract(game),
             Command::SetExtractOptions {
@@ -406,6 +416,7 @@ where
                 bytes_total: None,
                 attempts: 0,
                 last_error: None,
+                link_replaced: false,
             })
             .collect();
         let game = Game {
@@ -427,13 +438,95 @@ where
         Ok(id)
     }
 
+    /// One bulk command: resolves the selection to ids and runs the same
+    /// per-file code as the single commands. Unknown ids are skipped.
+    ///
+    /// `Start` on games has [`Target::Game`] semantics (failed files are
+    /// retried too); on files it has [`Target::File`] semantics. `Remove` on
+    /// games behaves like [`Target::Game`].
+    fn bulk(&mut self, action: BulkAction, selection: Selection) {
+        match (action, selection) {
+            (BulkAction::Start, Selection::Files(files)) => {
+                let ids: Vec<FileId> = self.existing_files(&files);
+                self.start_files(&ids, false);
+            }
+            (BulkAction::Start, Selection::Games(games)) => {
+                let ids: Vec<FileId> = self.files_of_games(&games);
+                self.start_files(&ids, true);
+            }
+            (BulkAction::Pause, selection) => {
+                let ids: Vec<FileId> = self.selection_ids(&selection);
+                self.pause_files(&ids);
+            }
+            (BulkAction::Retry, selection) => {
+                let ids: Vec<FileId> = self.selection_ids(&selection);
+                self.retry_files(&ids);
+            }
+            (BulkAction::Remove { delete_files }, Selection::Files(files)) => {
+                let ids: Vec<FileId> = self.existing_files(&files);
+                self.remove_files(&ids, delete_files);
+            }
+            (BulkAction::Remove { delete_files }, Selection::Games(games)) => {
+                let games: Vec<GameId> = self.existing_games(&games);
+                self.remove_games(&games, delete_files);
+            }
+        }
+    }
+
+    /// The ids a selection stands for, in queue order, without duplicates.
+    fn selection_ids(&self, selection: &Selection) -> Vec<FileId> {
+        match selection {
+            Selection::Files(files) => self.existing_files(files),
+            Selection::Games(games) => self.files_of_games(games),
+        }
+    }
+
+    /// Those of `files` that exist, in queue order, each once.
+    fn existing_files(&self, files: &[FileId]) -> Vec<FileId> {
+        let wanted: HashSet<FileId> = files.iter().copied().collect();
+        self.games
+            .iter()
+            .flat_map(|game| game.files.iter())
+            .map(|file| file.id)
+            .filter(|id| wanted.contains(id))
+            .collect()
+    }
+
+    /// Those of `games` that exist, in queue order, each once.
+    fn existing_games(&self, games: &[GameId]) -> Vec<GameId> {
+        let wanted: HashSet<GameId> = games.iter().copied().collect();
+        self.games
+            .iter()
+            .map(|game| game.id)
+            .filter(|id| wanted.contains(id))
+            .collect()
+    }
+
+    /// The files of those of `games` that exist, in queue order.
+    fn files_of_games(&self, games: &[GameId]) -> Vec<FileId> {
+        let wanted: HashSet<GameId> = games.iter().copied().collect();
+        self.games
+            .iter()
+            .filter(|game| wanted.contains(&game.id))
+            .flat_map(|game| game.files.iter())
+            .map(|file| file.id)
+            .collect()
+    }
+
     /// `Paused` to `Queued`. For a game or everything, `Failed` files are retried too.
+    fn start(&mut self, target: Target) {
+        let retry_failed: bool = !matches!(target, Target::File(_));
+        let ids: Vec<FileId> = self.file_ids(target);
+        self.start_files(&ids, retry_failed);
+    }
+
+    /// `Paused` to `Queued` for each file; with `retry_failed`, `Failed` files
+    /// are retried too.
     ///
     /// A running file that is only being paused is started again: its pause
     /// becomes a requeue, so the user's last word wins.
-    fn start(&mut self, target: Target) {
-        let retry_failed: bool = !matches!(target, Target::File(_));
-        for id in self.file_ids(target) {
+    fn start_files(&mut self, ids: &[FileId], retry_failed: bool) {
+        for &id in ids {
             if self.refuse_unreadable(id, "start") {
                 continue;
             }
@@ -460,7 +553,14 @@ where
     }
 
     fn pause(&mut self, target: Target) {
-        for id in self.file_ids(target) {
+        let ids: Vec<FileId> = self.file_ids(target);
+        self.pause_files(&ids);
+    }
+
+    /// Idle files become `Paused` at once; a running file is told to stop and
+    /// settles when its task reports.
+    fn pause_files(&mut self, ids: &[FileId]) {
+        for &id in ids {
             let was_running: bool = self.stop_running(id, StopIntent::Pause);
             if !was_running {
                 self.change_status(id, &FileEvent::Paused);
@@ -469,7 +569,12 @@ where
     }
 
     fn retry(&mut self, target: Target) {
-        for id in self.file_ids(target) {
+        let ids: Vec<FileId> = self.file_ids(target);
+        self.retry_files(&ids);
+    }
+
+    fn retry_files(&mut self, ids: &[FileId]) {
+        for &id in ids {
             self.retry_file(id);
         }
     }
@@ -508,7 +613,7 @@ where
     /// file until the delete is done, so the restart cannot race it.
     fn redownload_idle(&mut self, id: FileId) {
         if let Some(destination) = self.destination_of(id) {
-            self.delete_in_background(destination);
+            self.delete_in_background(destination, false);
         }
         let Some((_, file)) = self.find_file_mut(id) else {
             return;
@@ -518,22 +623,238 @@ where
         file.bytes_total = None;
         file.attempts = 0;
         file.last_error = None;
+        file.link_replaced = false;
         self.file_updated(id);
     }
 
-    fn remove(&mut self, target: Target, delete_files: bool) {
-        self.extractions_before_remove(target, delete_files);
-        match target {
-            Target::File(_) => {}
-            Target::Game(game_id) => {
-                self.pending_game_removal.insert(game_id);
-            }
-            Target::All => {
-                let all: Vec<GameId> = self.games.iter().map(|game| game.id).collect();
-                self.pending_game_removal.extend(all);
+    /// Gives a file a new link (spec 6.2). Refusals leave everything as it was.
+    ///
+    /// The status stays, except that `Failed` becomes `Paused`. The bytes are
+    /// kept only for the same file name and a known total (the engine then
+    /// compares sizes on the next download, see `link_replaced`); otherwise
+    /// they are cleared and the old `.part` is deleted in the background, so
+    /// the scheduler cannot race the delete. A link that could not be read
+    /// has nothing on disk under its placeholder name, so no delete is queued
+    /// for it.
+    fn replace_link(
+        &mut self,
+        id: FileId,
+        link: crate::links::ParsedLink,
+    ) -> Result<(), LinkEditError> {
+        let (game, file) = self.find_file(id).ok_or(LinkEditError::NotFound)?;
+        if self.pending_game_removal.contains(&game.id) {
+            return Err(LinkEditError::NotFound);
+        }
+        if file.status.is_active() || self.running.contains_key(&id) {
+            return Err(LinkEditError::Busy);
+        }
+        if file.status == FileStatus::Done {
+            return Err(LinkEditError::NotReplaceable);
+        }
+        let taken: bool = self
+            .games
+            .iter()
+            .flat_map(|game| game.files.iter())
+            .any(|other| other.id != id && other.link.file_id() == link.file_id());
+        if taken {
+            return Err(LinkEditError::DuplicateLink);
+        }
+        let new_name: String = link.filename().to_lowercase();
+        let clash: bool = game
+            .files
+            .iter()
+            .any(|other| other.id != id && other.link.filename().to_lowercase() == new_name);
+        if clash {
+            return Err(LinkEditError::DuplicateFilename);
+        }
+
+        let game_id: GameId = game.id;
+        let unreadable: bool = is_unreadable_link(&file.link);
+        let same_name: bool = !unreadable && file.link.filename() == link.filename();
+        // The file's own link again: only the error and a failed status change.
+        let same_link: bool = same_name && file.link.file_id() == link.file_id();
+        let keep_bytes: bool = same_name && file.bytes_total.is_some();
+        // Taken before the link changes: this is the old `.part`'s place.
+        let old_destination: Option<Destination> = if same_link || keep_bytes || unreadable {
+            None
+        } else {
+            self.destination_of(id)
+        };
+
+        let Some((_, file)) = self.find_file_mut(id) else {
+            return Err(LinkEditError::NotFound);
+        };
+        if !same_link {
+            file.link = link;
+            if keep_bytes {
+                file.link_replaced = true;
+            } else {
+                file.bytes_done = 0;
+                file.bytes_total = None;
+                file.link_replaced = false;
             }
         }
-        for id in self.file_ids(target) {
+        if matches!(file.status, FileStatus::Failed(_)) {
+            file.status = FileStatus::Paused;
+        }
+        file.attempts = 0;
+        file.last_error = None;
+        if let Some(destination) = old_destination {
+            self.delete_in_background(destination, true);
+        }
+        self.file_updated(id);
+        if let Some(game) = self.games.iter().find(|game| game.id == game_id) {
+            self.emit(QueueEvent::GameChanged(game_view(game)));
+        }
+        Ok(())
+    }
+
+    /// Adds links to a game (spec 6.3). Refusals leave everything as it was.
+    ///
+    /// Links already in the game are skipped. A link in another game, or
+    /// listed twice, refuses the whole call. The new files start `Paused`
+    /// after the existing ones, and the game's extraction is reset as for a
+    /// file removal. Exactly one `GameChanged` goes out.
+    fn add_links(
+        &mut self,
+        game_id: GameId,
+        links: Vec<crate::links::ParsedLink>,
+    ) -> Result<AddedLinks, AddLinksError> {
+        let game = self
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .ok_or(AddLinksError::GameNotFound)?;
+        // A marked game never regains files.
+        if self.pending_game_removal.contains(&game_id) {
+            return Err(AddLinksError::GameNotFound);
+        }
+        if links.is_empty() {
+            return Err(AddLinksError::NoLinks);
+        }
+        let own: HashSet<&str> = game.files.iter().map(|file| file.link.file_id()).collect();
+        let elsewhere: HashSet<&str> = self
+            .games
+            .iter()
+            .filter(|other| other.id != game_id)
+            .flat_map(|other| other.files.iter())
+            .map(|file| file.link.file_id())
+            .collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for link in &links {
+            let file_id: &str = link.file_id();
+            if elsewhere.contains(file_id) || !seen.insert(file_id) {
+                return Err(AddLinksError::DuplicateLink);
+            }
+        }
+        let total: usize = links.len();
+        let fresh: Vec<crate::links::ParsedLink> = links
+            .into_iter()
+            .filter(|link| !own.contains(link.file_id()))
+            .collect();
+        let skipped: usize = total - fresh.len();
+        let mut names: HashSet<String> = game
+            .files
+            .iter()
+            .map(|file| file.link.filename().to_lowercase())
+            .collect();
+        for link in &fresh {
+            if !names.insert(link.filename().to_lowercase()) {
+                return Err(AddLinksError::DuplicateFilename);
+            }
+        }
+        if fresh.is_empty() {
+            return Ok(AddedLinks {
+                added: Vec::new(),
+                skipped,
+            });
+        }
+
+        let Some(game) = self.games.iter_mut().find(|game| game.id == game_id) else {
+            return Err(AddLinksError::GameNotFound);
+        };
+        // Resetting an extraction that is already `NotStarted` emits nothing.
+        let reset_emits: bool = game.extraction != Extraction::NotStarted;
+        let added: Vec<FileId> = fresh
+            .into_iter()
+            .map(|link| {
+                let id: FileId = FileId::new();
+                game.files.push(File {
+                    id,
+                    link,
+                    status: FileStatus::Paused,
+                    bytes_done: 0,
+                    bytes_total: None,
+                    attempts: 0,
+                    last_error: None,
+                    link_replaced: false,
+                });
+                id
+            })
+            .collect();
+        self.dirty = true;
+        // After the append, so the event the reset sends already carries the new files.
+        self.extraction_after_links_added(game_id);
+        if !reset_emits && let Some(game) = self.games.iter().find(|game| game.id == game_id) {
+            self.emit(QueueEvent::GameChanged(game_view(game)));
+        }
+        Ok(AddedLinks { added, skipped })
+    }
+
+    fn remove(&mut self, target: Target, delete_files: bool) {
+        match target {
+            Target::File(id) => self.remove_files(&[id], delete_files),
+            Target::Game(game_id) => self.remove_games(&[game_id], delete_files),
+            Target::All => {
+                let all: Vec<GameId> = self.games.iter().map(|game| game.id).collect();
+                self.remove_games(&all, delete_files);
+            }
+        }
+    }
+
+    /// Removes whole games, with their unpacked output if `delete_files`.
+    /// `games` must not repeat an id.
+    fn remove_games(&mut self, games: &[GameId], delete_files: bool) {
+        self.extractions_before_game_removal(games, delete_files);
+        self.pending_game_removal.extend(games.iter().copied());
+        for &game_id in games {
+            for id in self.file_ids(Target::Game(game_id)) {
+                if !self.stop_running(id, StopIntent::Remove { delete_files }) {
+                    self.remove_idle(id, delete_files);
+                }
+            }
+        }
+        self.finish_game_removals();
+    }
+
+    /// Removes files from their games. `ids` must exist and not repeat.
+    ///
+    /// A game that loses every file goes too: it is marked in the same step,
+    /// before any task is told to stop, so no later message can give it new
+    /// files, and [`Manager::finish_game_removals`] drops it once its tasks
+    /// and its extraction have stopped. A file whose task is already stopping
+    /// for a removal counts as removed. The unpacked output is never deleted.
+    fn remove_files(&mut self, ids: &[FileId], delete_files: bool) {
+        let wanted: HashSet<FileId> = ids.iter().copied().collect();
+        let mut touched: Vec<GameId> = Vec::new();
+        for game in &self.games {
+            if !game.files.iter().any(|file| wanted.contains(&file.id)) {
+                continue;
+            }
+            touched.push(game.id);
+            let covers_every_file: bool = game.files.iter().all(|file| {
+                wanted.contains(&file.id)
+                    || matches!(
+                        self.running.get(&file.id).and_then(|running| running.stop),
+                        Some(StopIntent::Remove { .. })
+                    )
+            });
+            if covers_every_file {
+                self.pending_game_removal.insert(game.id);
+            }
+        }
+        self.extractions_before_file_removal(&touched);
+        for &id in ids {
             if !self.stop_running(id, StopIntent::Remove { delete_files }) {
                 self.remove_idle(id, delete_files);
             }
@@ -545,7 +866,7 @@ where
     /// deleted in the background.
     fn remove_idle(&mut self, id: FileId, delete_files: bool) {
         if delete_files && let Some(destination) = self.destination_of(id) {
-            self.delete_in_background(destination);
+            self.delete_in_background(destination, false);
         }
         let mut changed: Option<GameId> = None;
         for game in &mut self.games {
@@ -794,6 +1115,7 @@ where
         if let Some((_, file)) = self.find_file_mut(id) {
             file.bytes_done = total;
             file.bytes_total = Some(total);
+            file.link_replaced = false;
         }
         self.change_status(id, &FileEvent::Finished);
     }
@@ -919,15 +1241,16 @@ where
             .is_some_and(|destination| self.deleting.contains_key(&destination.final_path()))
     }
 
-    /// Deletes a file's `.part` and finished files on a detached task, so a
-    /// slow disk never stalls the manager loop. The path is remembered until
-    /// the task reports back (see [`Manager::delete_finished`]).
-    fn delete_in_background(&mut self, destination: Destination) {
+    /// Deletes a file's `.part` (and, unless `parts_only`, its finished file)
+    /// on a detached task, so a slow disk never stalls the manager loop. The
+    /// path is remembered until the task reports back (see
+    /// [`Manager::delete_finished`]).
+    fn delete_in_background(&mut self, destination: Destination, parts_only: bool) {
         let key: PathBuf = destination.final_path();
         *self.deleting.entry(key.clone()).or_insert(0) += 1;
         let done: mpsc::UnboundedSender<PathBuf> = self.deleted_sender.clone();
         tokio::spawn(async move {
-            delete_downloaded_files(&destination).await;
+            delete_downloaded_files(&destination, parts_only).await;
             // The manager only stops after every delete has reported.
             let _ = done.send(key);
         });
@@ -1089,6 +1412,7 @@ where
             folder: game.folder.clone(),
             filename: file.link.filename().to_string(),
             known_total: file.bytes_total,
+            restart_on_size_change: file.link_replaced,
         })
     }
 
@@ -1192,9 +1516,15 @@ async fn adopt_final_file(destination: &Destination) -> Result<Option<u64>, Down
     Ok(None)
 }
 
-/// Deletes the `.part` and finished files. A missing file is not an error.
-async fn delete_downloaded_files(destination: &Destination) {
-    for path in [destination.part_path(), destination.final_path()] {
+/// Deletes the `.part` and, unless `parts_only`, the finished file. A missing
+/// file is not an error.
+async fn delete_downloaded_files(destination: &Destination, parts_only: bool) {
+    let paths: Vec<PathBuf> = if parts_only {
+        vec![destination.part_path()]
+    } else {
+        vec![destination.part_path(), destination.final_path()]
+    };
+    for path in paths {
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}
@@ -1353,6 +1683,7 @@ mod tests {
             bytes_total: Some(10),
             attempts: 0,
             last_error: None,
+            link_replaced: false,
         };
         let id: FileId = file.id;
         let game = Game {
@@ -1436,6 +1767,39 @@ mod tests {
 
         assert_eq!(f.status(), FileStatus::Done);
         assert_eq!(f.file().bytes_done, 10);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_file_takes_bytes_done_going_down_from_the_engine() {
+        let mut f = downloading(None);
+        f.manager.games[0].files[0].link_replaced = true;
+        f.manager.games[0].files[0].bytes_done = 40;
+
+        f.progress.send_replace(Progress {
+            bytes_done: 0,
+            bytes_total: Some(20),
+            phase: Phase::Downloading,
+            ..Progress::default()
+        });
+        f.manager.poll_progress();
+
+        assert_eq!(f.file().bytes_done, 0);
+        assert_eq!(f.file().bytes_total, Some(20));
+        assert!(
+            f.file().link_replaced,
+            "the flag stays until the file is done"
+        );
+    }
+
+    #[tokio::test]
+    async fn done_clears_the_replaced_flag() {
+        let mut f = downloading(None);
+        f.manager.games[0].files[0].link_replaced = true;
+
+        f.finish(done_outcome());
+
+        assert_eq!(f.status(), FileStatus::Done);
+        assert!(!f.file().link_replaced);
     }
 
     #[tokio::test]

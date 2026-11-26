@@ -48,7 +48,8 @@ impl Default for RetryPolicy {
 /// the result is [`DownloadError::RetriesExhausted`] holding the last error.
 /// Cancelling `cancel` returns [`DownloadOutcome::Cancelled`] and keeps the
 /// `.part` file. The total size learned in one attempt is remembered for the
-/// next, so a server that changes its mind is caught.
+/// next, so a server that changes its mind is caught (a replaced file, which
+/// may legitimately change size, takes the new total instead).
 pub async fn download_file<R: LinkResolver, F: HttpFetcher>(
     resolver: &mut R,
     fetcher: &F,
@@ -107,8 +108,12 @@ async fn wait_to_retry(
         });
     }
 
-    if dest.known_total.is_none() {
-        dest.known_total = progress.borrow().bytes_total;
+    // A replaced file may have a new total (the engine restarted for it), and
+    // the next attempt must compare against that one, not the old one.
+    if (dest.known_total.is_none() || dest.restart_on_size_change)
+        && let Some(total) = progress.borrow().bytes_total
+    {
+        dest.known_total = Some(total);
     }
     progress.send_modify(|state| {
         state.phase = Phase::Retrying {

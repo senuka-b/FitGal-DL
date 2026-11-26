@@ -274,9 +274,17 @@ export function totalSpeed(speeds: Speeds): number {
 }
 
 /** Something the user can do to a single file. */
-export type FileAction = "start" | "pause" | "retry" | "redownload" | "remove" | "copyError";
+export type FileAction =
+  | "start"
+  | "pause"
+  | "retry"
+  | "redownload"
+  | "remove"
+  | "copyLink"
+  | "replaceLink"
+  | "copyError";
 
-/** Actions offered for a file, in display order; `copyError` comes last when there is an error. */
+/** Actions offered for a file, in display order: the state's actions, `copyLink`, `replaceLink` for failed and paused files, then `copyError` when there is an error. */
 export function fileActions(file: FileView): FileAction[] {
   const actions: FileAction[] = [];
   if (isActive(file.status) || file.status === "Queued") {
@@ -290,6 +298,8 @@ export function fileActions(file: FileView): FileAction[] {
   } else {
     actions.push("retry", "redownload", "remove");
   }
+  actions.push("copyLink");
+  if (file.status === "Paused" || fileStatusKey(file.status) === "failed") actions.push("replaceLink");
   if (file.last_error !== null) actions.push("copyError");
   return actions;
 }

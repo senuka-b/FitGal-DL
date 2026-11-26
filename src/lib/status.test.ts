@@ -247,26 +247,50 @@ describe("speed and time left", () => {
 });
 
 describe("fileActions", () => {
-  it("offers pause and remove while downloading", () => {
-    expect(fileActions(file("Downloading"))).toEqual(["pause", "remove"]);
+  it("offers pause, remove and copyLink while downloading", () => {
+    expect(fileActions(file("Downloading"))).toEqual(["pause", "remove", "copyLink"]);
   });
-  it("offers start for a paused file", () => {
-    expect(fileActions(file("Paused"))).toEqual(["start", "redownload", "remove"]);
+  it("offers start and replaceLink for a paused file", () => {
+    expect(fileActions(file("Paused"))).toEqual([
+      "start",
+      "redownload",
+      "remove",
+      "copyLink",
+      "replaceLink",
+    ]);
   });
-  it("offers retry and copyError for a failed file", () => {
+  it("offers retry, replaceLink and copyError for a failed file", () => {
     expect(fileActions(file(failed, 0, 100, "boom"))).toEqual([
       "retry",
       "redownload",
       "remove",
+      "copyLink",
+      "replaceLink",
       "copyError",
     ]);
   });
   it("offers redownload for a done file", () => {
-    expect(fileActions(file("Done"))).toEqual(["redownload", "remove"]);
+    expect(fileActions(file("Done"))).toEqual(["redownload", "remove", "copyLink"]);
   });
   it("puts copyError last whenever there is an error", () => {
     const actions = fileActions(file("Paused", 0, 100, "boom"));
     expect(actions[actions.length - 1]).toBe("copyError");
+  });
+  it("file_actions_offer_replace_link_only_for_failed_and_paused_files", () => {
+    const offered: FileStatus[] = [failed, { Failed: { http_status: 404 } }, "Paused"];
+    const hidden: FileStatus[] = [
+      "Queued",
+      "Resolving",
+      "WaitingForUser",
+      "Downloading",
+      "Verifying",
+      retrying,
+      "WaitingForSchedule",
+      "Done",
+    ];
+    for (const status of offered) expect(fileActions(file(status))).toContain("replaceLink");
+    for (const status of hidden) expect(fileActions(file(status))).not.toContain("replaceLink");
+    for (const status of [...offered, ...hidden]) expect(fileActions(file(status))).toContain("copyLink");
   });
 });
 
@@ -333,11 +357,11 @@ describe("scheduled statuses", () => {
       "paused",
     ]);
   });
-  it("offers pause only for a waiting file", () => {
-    expect(fileActions(file("WaitingForSchedule"))).toEqual(["pause"]);
+  it("offers pause and copyLink for a waiting file", () => {
+    expect(fileActions(file("WaitingForSchedule"))).toEqual(["pause", "copyLink"]);
   });
-  it("keeps copyError after pause for a waiting file with an error", () => {
-    expect(fileActions(file("WaitingForSchedule", 0, 100, "boom"))).toEqual(["pause", "copyError"]);
+  it("keeps copyError last after pause and copyLink for a waiting file with an error", () => {
+    expect(fileActions(file("WaitingForSchedule", 0, 100, "boom"))).toEqual(["pause", "copyLink", "copyError"]);
   });
   it("makes pause the primary action of a waiting game", () => {
     expect(primaryAction([file("WaitingForSchedule"), file("Done")])).toBe("pause");
