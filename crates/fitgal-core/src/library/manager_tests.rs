@@ -12,7 +12,9 @@ use futures::future::BoxFuture;
 use tempfile::TempDir;
 use tokio::sync::broadcast::error::RecvError;
 
+use super::super::runner::RunnerError;
 use super::super::store::LIBRARY_FILE;
+use super::super::{EnvVar, RunnerPick};
 use super::*;
 
 // ----- fakes and fixtures -----
@@ -736,6 +738,200 @@ async fn play_needs_an_executable() {
         Some(LibraryError::NoExecutable.to_string())
     );
     assert!(fx.runner.specs().is_empty());
+}
+
+// ----- launch settings -----
+
+fn env_var(name: &str, value: &str) -> EnvVar {
+    EnvVar {
+        name: name.to_owned(),
+        value: value.to_owned(),
+    }
+}
+
+fn env_of(spec: &RunSpec, name: &str) -> Option<OsString> {
+    spec.env
+        .iter()
+        .find(|(key, _)| key == name)
+        .map(|(_, value)| value.clone())
+}
+
+#[tokio::test]
+async fn play_passes_the_games_arguments_and_environment() {
+    let mut fx = fixture().await;
+    let folder = fx.install_by_hand().await;
+    let launch = LaunchSettings {
+        args: "-windowed \"a b\"".to_owned(),
+        env: vec![env_var("DXVK_HUD", "1")],
+        ..LaunchSettings::default()
+    };
+    fx.handle.set_launch(fx.game, launch).await.unwrap();
+    fx.handle.play(fx.game).await.unwrap();
+    fx.view_where(|v| v.playing).await;
+    let specs = fx.runner.specs();
+    assert_eq!(specs.len(), 1);
+    assert_eq!(
+        specs[0].args,
+        vec![
+            OsString::from(folder.join("game.exe")),
+            OsString::from("-windowed"),
+            OsString::from("a b"),
+        ]
+    );
+    assert_eq!(env_of(&specs[0], "DXVK_HUD"), Some(OsString::from("1")));
+}
+
+#[tokio::test]
+async fn an_own_prefix_is_used_by_setup_and_play() {
+    let mut fx = fixture().await;
+    write_repack(fx.game_dir.path(), &[], None);
+    fx.probe().await;
+    let launch = LaunchSettings {
+        own_prefix: true,
+        ..LaunchSettings::default()
+    };
+    fx.handle.set_launch(fx.game, launch).await.unwrap();
+    let expected: PathBuf = fx
+        .data
+        .path()
+        .join("prefixes")
+        .join(game_key(fx.game).unwrap());
+
+    fx.launch_setup().await;
+    fx.view_where(|v| matches!(v.install, Install::SettingUp { .. }))
+        .await;
+    fx.install_by_hand().await;
+    fx.handle.play(fx.game).await.unwrap();
+    fx.view_where(|v| v.playing).await;
+
+    let specs = fx.runner.specs();
+    assert_eq!(specs.len(), 2);
+    for spec in &specs {
+        assert_eq!(
+            env_of(spec, "WINEPREFIX"),
+            Some(expected.clone().into_os_string())
+        );
+        assert_eq!(spec.prepare, Some(expected.clone()));
+    }
+}
+
+#[tokio::test]
+async fn setup_ignores_the_games_arguments() {
+    let mut fx = fixture().await;
+    write_repack(fx.game_dir.path(), &[], None);
+    fx.probe().await;
+    let launch = LaunchSettings {
+        args: "-windowed".to_owned(),
+        env: vec![env_var("DXVK_HUD", "1")],
+        ..LaunchSettings::default()
+    };
+    fx.handle.set_launch(fx.game, launch).await.unwrap();
+    fx.launch_setup().await;
+    fx.view_where(|v| matches!(v.install, Install::SettingUp { .. }))
+        .await;
+    let specs = fx.runner.specs();
+    assert_eq!(specs.len(), 1);
+    assert_eq!(specs[0].args.len(), 1);
+    assert_eq!(env_of(&specs[0], "DXVK_HUD"), None);
+}
+
+#[tokio::test]
+async fn a_wine_pick_overrides_a_configured_proton_folder() {
+    let mut fx = fixture().await;
+    let proton = fx.data.path().join("proton-dir");
+    std::fs::create_dir_all(&proton).unwrap();
+    std::fs::write(proton.join("proton"), b"").unwrap();
+    fx.handle
+        .set_options(LibraryOptions {
+            proton_path: Some(proton),
+            ..LibraryOptions::default()
+        })
+        .await
+        .unwrap();
+    fx.install_by_hand().await;
+    let launch = LaunchSettings {
+        runner: RunnerPick::Wine,
+        ..LaunchSettings::default()
+    };
+    fx.handle.set_launch(fx.game, launch).await.unwrap();
+    fx.handle.play(fx.game).await.unwrap();
+    fx.view_where(|v| v.playing).await;
+    let specs = fx.runner.specs();
+    assert_eq!(specs[0].program, PathBuf::from("/fake/wine"));
+}
+
+#[tokio::test]
+async fn a_proton_pick_without_a_proton_file_does_not_start() {
+    let mut fx = fixture().await;
+    fx.install_by_hand().await;
+    // Saved by an older state of the disk: the folder had `proton` once.
+    let proton = fx.data.path().join("proton-dir");
+    std::fs::create_dir_all(&proton).unwrap();
+    std::fs::write(proton.join("proton"), b"").unwrap();
+    let launch = LaunchSettings {
+        runner: RunnerPick::Proton {
+            folder: proton.clone(),
+        },
+        ..LaunchSettings::default()
+    };
+    fx.handle.set_launch(fx.game, launch).await.unwrap();
+    std::fs::remove_file(proton.join("proton")).unwrap();
+    fx.handle.play(fx.game).await.unwrap();
+    let view = fx.view_where(|v| v.last_error.is_some()).await;
+    assert_eq!(
+        view.last_error,
+        Some(RunnerError::ProtonMissing.to_string())
+    );
+    assert!(!view.playing);
+    assert!(fx.runner.specs().is_empty());
+}
+
+#[tokio::test]
+async fn an_invalid_launch_is_refused_and_changes_nothing() {
+    let fx = fixture().await;
+    fx.install_by_hand().await;
+    let bad = LaunchSettings {
+        args: "\"never closed".to_owned(),
+        ..LaunchSettings::default()
+    };
+    let result = fx.handle.set_launch(fx.game, bad).await;
+    assert!(matches!(result, Err(LibraryError::InvalidPath(_))));
+    let saved = load_library(fx.data.path()).unwrap();
+    assert!(saved[&fx.game].launch.is_default());
+}
+
+#[tokio::test]
+async fn set_launch_on_an_unknown_game_is_refused() {
+    let fx = fixture().await;
+    let result = fx
+        .handle
+        .set_launch(fx.game, LaunchSettings::default())
+        .await;
+    assert_eq!(result, Err(LibraryError::UnknownGame));
+}
+
+#[tokio::test]
+async fn a_saved_launch_survives_a_restart() {
+    let fx = fixture().await;
+    fx.install_by_hand().await;
+    let launch = LaunchSettings {
+        runner: RunnerPick::Wine,
+        own_prefix: true,
+        args: "-fullscreen".to_owned(),
+        env: vec![env_var("A", "b")],
+    };
+    fx.handle.set_launch(fx.game, launch.clone()).await.unwrap();
+    fx.handle.shutdown().await.unwrap();
+
+    let again = spawn_in(fx.data.path(), fx.runner.clone(), true).await;
+    let view = again
+        .snapshot()
+        .await
+        .unwrap()
+        .into_iter()
+        .find(|view| view.game == fx.game)
+        .unwrap();
+    assert_eq!(view.launch, launch);
 }
 
 // ----- cover -----

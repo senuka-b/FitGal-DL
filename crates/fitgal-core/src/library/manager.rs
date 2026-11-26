@@ -43,12 +43,12 @@ use super::installdirs::{new_install_dirs, pick_install_folder};
 use super::layout::{Repack, find_repack};
 use super::md5::{CheckReason, VerifyOutcome, failure_message, plan_checks, verify};
 use super::runner::{
-    ExitInfo, ProcessRunner, RunArgs, RunSpec, Runner, RunnerError, RunnerOptions, choose_runner,
-    install_roots, prefix_for,
+    ExitInfo, ProcessRunner, RunArgs, RunSpec, Runner, RunnerOptions, choose_runner, install_roots,
+    prefix_for, run_args_of, validate_launch,
 };
 use super::store::{load_library, save_library};
 use super::{
-    Install, LibraryEntry, LibraryError, LibraryEvent, LibraryView, RepackView, RunnerPick,
+    Install, LaunchSettings, LibraryEntry, LibraryError, LibraryEvent, LibraryView, RepackView,
 };
 use crate::error::StoreError;
 use crate::queue::GameId;
@@ -194,6 +194,11 @@ enum Command {
         name: String,
     },
     Play(GameId),
+    SetLaunch {
+        game: GameId,
+        launch: LaunchSettings,
+        reply: oneshot::Sender<Result<(), LibraryError>>,
+    },
     SetCover {
         game: GameId,
         path: PathBuf,
@@ -313,6 +318,21 @@ impl LibraryHandle {
     /// A failure to start shows up as `last_error` in the view.
     pub async fn play(&self, game: GameId) -> Result<(), LibraryError> {
         self.send(Command::Play(game)).await
+    }
+
+    /// Sets how the game is started: runner, own prefix, arguments and
+    /// environment. Refused with a plain sentence when a value is not valid.
+    pub async fn set_launch(
+        &self,
+        game: GameId,
+        launch: LaunchSettings,
+    ) -> Result<(), LibraryError> {
+        self.ask(|reply| Command::SetLaunch {
+            game,
+            launch,
+            reply,
+        })
+        .await?
     }
 
     /// Copies an image in as the game's cover.
@@ -528,6 +548,13 @@ impl Manager {
             }
             Command::ClearExecutable { game, name } => self.clear_executable(game, name),
             Command::Play(game) => self.play(game),
+            Command::SetLaunch {
+                game,
+                launch,
+                reply,
+            } => {
+                let _ = reply.send(self.set_launch(game, launch));
+            }
             Command::SetCover { game, path, reply } => {
                 let _ = reply.send(self.set_cover(game, &path));
             }
@@ -701,7 +728,12 @@ impl Manager {
     // ----- setup -----
 
     fn launch_setup(&mut self, game: GameId, folder: PathBuf, name: String) {
-        let runner: Result<Runner, RunnerError> = choose(&self.env);
+        let launch: LaunchSettings = self
+            .slots
+            .get(&game)
+            .map(|slot| slot.entry.launch.clone())
+            .unwrap_or_default();
+        let runner: Result<Runner, String> = choose(&self.env, &launch, game);
         let run: u64 = self.next_run();
         let slot: &mut Slot = self.slots.entry(game).or_default();
         slot.folder = Some(folder);
@@ -727,7 +759,7 @@ impl Manager {
 
         let outcome: Result<(Runner, Repack), String> = match (runner, slot.repack.clone()) {
             (_, None) => Err("No setup.exe was found in this game's folder.".to_owned()),
-            (Err(error), _) => Err(error.to_string()),
+            (Err(message), _) => Err(message),
             (Ok(runner), Some(repack)) => Ok((runner, repack)),
         };
         let (runner, repack) = match outcome {
@@ -836,7 +868,10 @@ impl Manager {
     // ----- play -----
 
     fn play(&mut self, game: GameId) {
-        let runner: Result<Runner, RunnerError> = choose(&self.env);
+        let Some(launch) = self.slots.get(&game).map(|slot| slot.entry.launch.clone()) else {
+            return;
+        };
+        let runner: Result<Runner, String> = choose(&self.env, &launch, game);
         let run: u64 = self.next_run();
         let Some(slot) = self.slots.get_mut(&game) else {
             return;
@@ -862,8 +897,8 @@ impl Manager {
         };
         let runner: Runner = match runner {
             Ok(runner) => runner,
-            Err(error) => {
-                slot.last_error = Some(error.to_string());
+            Err(message) => {
+                slot.last_error = Some(message);
                 self.publish(game);
                 return;
             }
@@ -873,8 +908,12 @@ impl Manager {
             run,
             started: Instant::now(),
         });
-        let spec =
-            RunSpec::for_program(&runner, &exe, self.env.home.as_deref(), &RunArgs::default());
+        let spec = RunSpec::for_program(
+            &runner,
+            &exe,
+            self.env.home.as_deref(),
+            &run_args_of(&slot.entry.launch),
+        );
         let process = self.env.process.clone();
         let sender = self.finished_sender.clone();
         tokio::spawn(async move {
@@ -883,6 +922,17 @@ impl Manager {
         });
         // Not saved: `playing` is never written.
         self.publish(game);
+    }
+
+    fn set_launch(&mut self, game: GameId, launch: LaunchSettings) -> Result<(), LibraryError> {
+        let Some(slot) = self.slots.get_mut(&game) else {
+            return Err(LibraryError::UnknownGame);
+        };
+        validate_launch(&launch).map_err(LibraryError::InvalidPath)?;
+        slot.entry.launch = launch;
+        slot.last_error = None;
+        self.commit(game);
+        Ok(())
     }
 
     // ----- cover -----
@@ -1083,20 +1133,27 @@ impl Manager {
 
 // ----- free helpers (no access to the actor) -----
 
-/// The runner for the current options.
-fn choose(env: &Env) -> Result<Runner, RunnerError> {
+/// The runner for the game's launch settings and the current options. The
+/// error is the plain sentence to show.
+fn choose(env: &Env, launch: &LaunchSettings, game: GameId) -> Result<Runner, String> {
     let options = RunnerOptions {
         wine_prefix: env.options.wine_prefix.clone(),
         proton_path: env.options.proton_path.clone(),
     };
-    let prefix = prefix_for(&options, false, &env.data_dir, "");
+    let key: String = if launch.own_prefix {
+        game_key(game).map_err(|error| error.to_string())?
+    } else {
+        String::new()
+    };
+    let prefix = prefix_for(&options, launch.own_prefix, &env.data_dir, &key);
     choose_runner(
         &options,
-        &RunnerPick::Auto,
+        &launch.runner,
         env.is_windows,
         &*env.lookup,
         &prefix,
     )
+    .map_err(|error| error.to_string())
 }
 
 /// The folders to look for a repack in: `<game>/extracted`, then the game folder.
