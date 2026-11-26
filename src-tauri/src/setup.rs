@@ -49,6 +49,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         _writer: init_logging(&data_dir),
     });
     tracing::info!(data_dir = %data_dir.display(), "starting");
+    crate::hypr::place_main_window();
 
     let settings: Settings = match load_settings(&data_dir) {
         Ok(settings) => settings,

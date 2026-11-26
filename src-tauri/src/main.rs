@@ -9,6 +9,7 @@
 mod bridge;
 mod commands;
 mod error;
+mod hypr;
 mod logging;
 mod notify;
 mod settings;
