@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { PostCard, PostDetail } from "./api";
-import { canDownload, cardMeta, factRows, ImageQueue, statusLine } from "./browse";
+import { canDownload, cardMeta, factRows, hasMore, ImageQueue, mergeHits, statusLine } from "./browse";
 
 function card(over: Partial<PostCard> = {}): PostCard {
   return {
@@ -83,6 +83,30 @@ describe("statusLine", () => {
   });
   it("counts many results", () => {
     expect(statusLine({ query: "doom", total: 12, loading: false })).toBe('12 results for "doom"');
+  });
+});
+
+describe("mergeHits", () => {
+  it("appends new cards in order", () => {
+    const a = card({ url: "a" });
+    const b = card({ url: "b" });
+    const c = card({ url: "c" });
+    expect(mergeHits([a], [b, c]).map((x) => x.url)).toEqual(["a", "b", "c"]);
+  });
+  it("drops URLs already shown, also repeated inside the new page", () => {
+    const a = card({ url: "a" });
+    const b = card({ url: "b" });
+    const merged = mergeHits([a, b], [b, card({ url: "c" }), card({ url: "c" })]);
+    expect(merged.map((x) => x.url)).toEqual(["a", "b", "c"]);
+    expect(merged[1]).toBe(b);
+  });
+});
+
+describe("hasMore", () => {
+  it("is true while the page is below the total", () => {
+    expect(hasMore(1, 3)).toBe(true);
+    expect(hasMore(3, 3)).toBe(false);
+    expect(hasMore(1, 0)).toBe(false);
   });
 });
 

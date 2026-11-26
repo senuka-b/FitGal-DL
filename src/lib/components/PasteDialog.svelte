@@ -194,6 +194,16 @@
     }
   }
 
+  /**
+   * Adds a post address to the text box (on a new line when there is text) and
+   * parses at once. Used by Browse's Download button.
+   */
+  export async function openWith(url: string): Promise<void> {
+    text = text === "" ? url : `${text}\n${url}`;
+    source = nextSource(source, { kind: "paste" });
+    await parse();
+  }
+
   /** Reads the chosen .txt file into the text box and parses it. */
   function onFileChosen(event: Event): void {
     const input = event.currentTarget as HTMLInputElement;

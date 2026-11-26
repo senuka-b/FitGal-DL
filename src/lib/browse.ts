@@ -34,6 +34,23 @@ export function statusLine(state: { query: string; total: number; loading: boole
   return `${state.total} ${noun} for "${state.query}"`;
 }
 
+/** The cards of `more` that are not already in `shown`, appended in order. */
+export function mergeHits(shown: PostCard[], more: PostCard[]): PostCard[] {
+  const seen = new Set(shown.map((card) => card.url));
+  const merged = [...shown];
+  for (const card of more) {
+    if (seen.has(card.url)) continue;
+    seen.add(card.url);
+    merged.push(card);
+  }
+  return merged;
+}
+
+/** Whether another page of results can be loaded. */
+export function hasMore(page: number, totalPages: number): boolean {
+  return page < totalPages;
+}
+
 /**
  * Loads images with a cap on how many load at once. Asking for the same URL
  * again returns the first request; a failed load resolves `null`.

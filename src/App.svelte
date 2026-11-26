@@ -8,6 +8,7 @@
   import { gameAccent } from "./lib/color";
   import { focusPlace, shortcutFor } from "./lib/keys";
   import { Queue } from "./lib/queue.svelte";
+  import { browseStore } from "./lib/browse.svelte";
   import { libraryStore, startLibrary, syncCovers } from "./lib/library.svelte";
   import { pickSelection } from "./lib/selection";
   import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
@@ -16,6 +17,7 @@
   import { opensAtText } from "./lib/window";
   import FocusPanel from "./lib/components/FocusPanel.svelte";
   import ErrorStrip from "./lib/components/ErrorStrip.svelte";
+  import BrowseView from "./lib/components/BrowseView.svelte";
   import Dashboard from "./lib/components/Dashboard.svelte";
   import Header from "./lib/components/Header.svelte";
   import PasteDialog from "./lib/components/PasteDialog.svelte";
@@ -28,7 +30,7 @@
   let pasteDialog: PasteDialog | undefined = $state();
   /** The game the add dialog adds to; `null` starts a new game. */
   let addTo: { id: GameId; name: string } | null = $state(null);
-  let view = $state<"library" | "dashboard" | "settings">("library");
+  let view = $state<"library" | "dashboard" | "settings" | "browse">("library");
   /** The sidebar's collapsed choice; the Dashboard view collapses it until the user leaves. */
   let sidebar = $state(INITIAL_SIDEBAR);
   const sidebarCollapsed = $derived(isCollapsed(sidebar, view === "dashboard"));
@@ -150,6 +152,12 @@
     pasteOpen = true;
   }
 
+  /** Browse's Download button: opens the add dialog with the post's address. */
+  function downloadPost(url: string): void {
+    flushSync(() => openPaste(null));
+    void pasteDialog?.openWith(url);
+  }
+
   /** The one keyboard listener: maps the key to a shortcut and performs it. */
   function onKeydown(event: KeyboardEvent): void {
     const shortcut = shortcutFor({
@@ -170,8 +178,9 @@
       flushSync(() => openPaste(null));
       void pasteDialog?.pasteClipboard();
     } else if (shortcut === "escape") {
-      if (view === "library") return;
-      view = "library";
+      if (view === "browse" && browseStore.detail !== null) browseStore.closePost();
+      else if (view === "library") return;
+      else view = "library";
     } else if (shortcut === "up" || shortcut === "down") {
       move(shortcut === "up" ? -1 : 1);
     } else if (game === null) {
@@ -201,6 +210,8 @@
       onPaste={() => openPaste(null)}
       dashboardOpen={view === "dashboard"}
       onDashboard={() => (view = view === "dashboard" ? "library" : "dashboard")}
+      browseOpen={view === "browse"}
+      onBrowse={() => (view = view === "browse" ? "library" : "browse")}
       collapsed={sidebarCollapsed}
       onToggleCollapsed={() => (sidebar = toggled(sidebar, view === "dashboard"))}
     />
@@ -219,6 +230,8 @@
 
       {#if view === "settings"}
         <SettingsView onClose={() => (view = "library")} onSaved={(saved) => (schedule = saved)} />
+      {:else if view === "browse"}
+        <BrowseView onDownload={downloadPost} />
       {:else if view === "dashboard"}
         <Dashboard games={queue.games} speeds={queue.speeds} {run} onOpen={select} {selectedId} />
       {:else if selectedGame}
