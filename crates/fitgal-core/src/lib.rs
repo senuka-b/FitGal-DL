@@ -5,11 +5,13 @@
 //! so everything here can be tested and run from the command line.
 //!
 //! The [`extract`] module unpacks finished downloads with the system 7-Zip or unrar.
+//! The [`library`] module checks, installs and plays extracted games.
 
 pub mod download;
 pub mod error;
 pub mod extract;
 pub mod import;
+pub mod library;
 pub mod links;
 pub mod queue;
 pub mod resolve;
