@@ -222,6 +222,12 @@ export interface Settings {
   schedule: Schedule;
   auto_extract: boolean;
   extract_target: ExtractTarget;
+  /** Check the repack's checksums by itself after an extraction finishes. */
+  verify_after_extract: boolean;
+  /** Wine prefix folder (Linux); null: an app-owned prefix. */
+  wine_prefix: string | null;
+  /** Proton folder (Linux); null: Wine from the system. */
+  proton_path: string | null;
 }
 
 /** What every failing command rejects with. */
@@ -304,3 +310,85 @@ export const setSettings = (settings: Settings): Promise<Settings> =>
   invoke("set_settings", { settings });
 export const openFolder = (gameId: GameId): Promise<void> => invoke("open_folder", { gameId });
 export const showBrowser = (): Promise<void> => invoke("show_browser");
+
+/** `Install`: internally tagged by `state`, snake_case. */
+export type Install =
+  | { state: "not_checked" }
+  | { state: "verifying"; percent: number }
+  | { state: "verify_failed"; bad: number; message: string }
+  | { state: "ready"; checked: boolean }
+  | { state: "setting_up"; checked: boolean }
+  | { state: "setup_failed"; message: string }
+  | { state: "installed" };
+
+/** `RepackView`: the setup program and checksum lists found in a game's files. */
+export interface RepackView {
+  setup_name: string;
+  checksum_files: number;
+}
+
+/** `LibraryView`: one game's install state as the UI sees it. Paths are plain strings. */
+export interface LibraryView {
+  game: GameId;
+  install: Install;
+  install_folder: string | null;
+  executable: string | null;
+  /** false: detected by the app; true: picked by the user. */
+  executable_chosen: boolean;
+  has_cover: boolean;
+  play_seconds: number;
+  /** Unix seconds. */
+  last_played: number | null;
+  playing: boolean;
+  repack: RepackView | null;
+  /** Ranked executables found in the install folder. */
+  candidates: string[];
+}
+
+/** `LibraryEvent`: externally tagged (one key per event). */
+export type LibraryEvent =
+  | { Changed: LibraryView }
+  | { Removed: GameId }
+  | { VerifyProgress: { game: GameId; percent: number } };
+
+/** Listens to `library-event`; resolves to a function that stops listening. */
+export function onLibraryEvent(handler: (event: LibraryEvent) => void): Promise<() => void> {
+  return listen<LibraryEvent>("library-event", (message) => handler(message.payload));
+}
+
+/** Listens to `library-resync` (the backend lost events; fetch a fresh snapshot). */
+export function onLibraryResync(handler: () => void): Promise<() => void> {
+  return listen("library-resync", () => handler());
+}
+
+/** Asks the user for one file; `null` when they cancel. */
+export async function pickFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null> {
+  const chosen = await open({ directory: false, multiple: false, filters });
+  return typeof chosen === "string" ? chosen : null;
+}
+
+export const librarySnapshot = (): Promise<LibraryView[]> => invoke("library_snapshot");
+export const libraryProbe = (gameId: GameId): Promise<void> => invoke("library_probe", { gameId });
+export const libraryVerify = (gameId: GameId): Promise<void> => invoke("library_verify", { gameId });
+export const libraryCancelVerify = (gameId: GameId): Promise<void> =>
+  invoke("library_cancel_verify", { gameId });
+export const libraryInstallAnyway = (gameId: GameId): Promise<void> =>
+  invoke("library_install_anyway", { gameId });
+export const libraryLaunchSetup = (gameId: GameId): Promise<void> =>
+  invoke("library_launch_setup", { gameId });
+export const libraryMarkInstalled = (gameId: GameId): Promise<void> =>
+  invoke("library_mark_installed", { gameId });
+export const librarySetInstallFolder = (gameId: GameId, folder: string): Promise<void> =>
+  invoke("library_set_install_folder", { gameId, folder });
+export const librarySetExecutable = (gameId: GameId, path: string): Promise<void> =>
+  invoke("library_set_executable", { gameId, path });
+export const libraryClearExecutable = (gameId: GameId): Promise<void> =>
+  invoke("library_clear_executable", { gameId });
+export const libraryPlay = (gameId: GameId): Promise<void> => invoke("library_play", { gameId });
+export const librarySetCover = (gameId: GameId, path: string): Promise<void> =>
+  invoke("library_set_cover", { gameId, path });
+export const libraryClearCover = (gameId: GameId): Promise<void> =>
+  invoke("library_clear_cover", { gameId });
+/** The cover as a data URL, or `null` when the game has none. */
+export const libraryCover = (gameId: GameId): Promise<string | null> =>
+  invoke("library_cover", { gameId });

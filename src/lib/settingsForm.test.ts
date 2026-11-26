@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { Settings } from "./api";
-import { APPLIES_NOTES, saveState, settingsDirty } from "./settingsForm";
+import { APPLIES_NOTES, blankToNull, saveState, settingsDirty } from "./settingsForm";
 
 function base(): Settings {
   return {
@@ -18,6 +18,9 @@ function base(): Settings {
     },
     auto_extract: false,
     extract_target: "subfolder",
+    verify_after_extract: true,
+    wine_prefix: null,
+    proton_path: null,
   };
 }
 
@@ -45,6 +48,35 @@ describe("settingsDirty", () => {
     const current = base();
     current.download_root = "/games";
     expect(settingsDirty(current, base())).toBe(true);
+  });
+});
+
+describe("the Windows games settings", () => {
+  it("treats blank path text as null, otherwise keeps the text", () => {
+    expect(blankToNull("")).toBeNull();
+    expect(blankToNull("   ")).toBeNull();
+    expect(blankToNull("/opt/proton")).toBe("/opt/proton");
+  });
+  it("round trips the three fields through JSON", () => {
+    const form = base();
+    form.verify_after_extract = false;
+    form.wine_prefix = blankToNull("/home/u/prefix");
+    form.proton_path = blankToNull("");
+    const back = JSON.parse(JSON.stringify(form)) as Settings;
+    expect(back).toEqual(form);
+    expect(back.proton_path).toBeNull();
+    expect(settingsDirty(back, base())).toBe(true);
+  });
+  it("sees each new field as a change", () => {
+    for (const edit of [
+      (s: Settings) => (s.verify_after_extract = false),
+      (s: Settings) => (s.wine_prefix = "/w"),
+      (s: Settings) => (s.proton_path = "/p"),
+    ]) {
+      const current = base();
+      edit(current);
+      expect(settingsDirty(current, base())).toBe(true);
+    }
   });
 });
 
@@ -93,6 +125,9 @@ describe("APPLIES_NOTES", () => {
     "notifications",
     "auto_extract",
     "extract_target",
+    "verify_after_extract",
+    "wine_prefix",
+    "proton_path",
     "schedule",
   ] as const satisfies readonly (keyof Settings)[];
   it("has a non-empty note for every setting the form shows", () => {
