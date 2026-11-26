@@ -110,6 +110,18 @@ pub enum Command {
         /// Receives `Ok` or why the link was not replaced.
         reply: oneshot::Sender<Result<(), LinkEditError>>,
     },
+    /// Add links to an existing game (see [`AddLinksError`] for the refusals).
+    /// Links already in the game are skipped. New files start `Paused`, after
+    /// the existing files in paste order. The game's extraction is reset the
+    /// way removing a file does it.
+    AddLinks {
+        /// The game.
+        game: GameId,
+        /// The links, in paste order.
+        links: Vec<ParsedLink>,
+        /// Receives the new file ids, or why nothing was added.
+        reply: oneshot::Sender<Result<AddedLinks, AddLinksError>>,
+    },
     /// Take files (or whole games) out of the queue.
     Remove {
         /// What to remove.
@@ -211,6 +223,33 @@ pub enum LinkEditError {
     DuplicateFilename,
 }
 
+/// What [`QueueHandle::add_links`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddedLinks {
+    /// The new files, in paste order. Empty when every link was already in the game.
+    pub added: Vec<FileId>,
+    /// How many links were left out because the game already had them.
+    pub skipped: usize,
+}
+
+/// Why links were not added to a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum AddLinksError {
+    /// No such game, or it is about to be removed.
+    #[error("the game is not in the queue")]
+    GameNotFound,
+    /// The list of links was empty.
+    #[error("there are no links to add")]
+    NoLinks,
+    /// A link belongs to another game, or is listed twice.
+    #[error("a link is already in the queue")]
+    DuplicateLink,
+    /// Two files of the game would have the same file name (compared
+    /// without regard to case).
+    #[error("two links have the same file name")]
+    DuplicateFilename,
+}
+
 /// Why a [`QueueHandle`] call failed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum QueueError {
@@ -220,6 +259,9 @@ pub enum QueueError {
     /// The link of a file was not replaced.
     #[error("could not replace the link: {0}")]
     LinkEdit(#[from] LinkEditError),
+    /// Links were not added to a game.
+    #[error("could not add the links: {0}")]
+    AddLinks(#[from] AddLinksError),
     /// The manager has stopped.
     #[error("the queue has stopped")]
     Stopped,
@@ -414,6 +456,19 @@ impl QueueHandle {
         self.send(Command::ReplaceLink { file, link, reply })
             .await?;
         let result: Result<(), LinkEditError> = answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
+    /// Adds links to an existing game (see [`Command::AddLinks`]).
+    pub async fn add_links(
+        &self,
+        game: GameId,
+        links: Vec<ParsedLink>,
+    ) -> Result<AddedLinks, QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::AddLinks { game, links, reply }).await?;
+        let result: Result<AddedLinks, AddLinksError> =
+            answer.await.map_err(|_| QueueError::Stopped)?;
         Ok(result?)
     }
 

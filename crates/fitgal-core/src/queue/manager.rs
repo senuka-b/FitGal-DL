@@ -40,8 +40,9 @@ use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor};
 use extraction::{ExtractFinished, RunningExtraction};
 
 use super::api::{
-    AddError, BulkAction, Command, FileProgress, FileView, GameView, LinkEditError, QueueConfig,
-    QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection, Target,
+    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileProgress, FileView, GameView,
+    LinkEditError, QueueConfig, QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection,
+    Target,
 };
 use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
 use super::state::{FileEvent, apply, game_status};
@@ -338,6 +339,10 @@ where
             Command::Bulk { action, selection } => self.bulk(action, selection),
             Command::ReplaceLink { file, link, reply } => {
                 let result: Result<(), LinkEditError> = self.replace_link(file, link);
+                let _ = reply.send(result);
+            }
+            Command::AddLinks { game, links, reply } => {
+                let result: Result<AddedLinks, AddLinksError> = self.add_links(game, links);
                 let _ = reply.send(result);
             }
             Command::Extract { game, password } => self.extract(game, password),
@@ -702,6 +707,98 @@ where
             self.emit(QueueEvent::GameChanged(game_view(game)));
         }
         Ok(())
+    }
+
+    /// Adds links to a game (spec 6.3). Refusals leave everything as it was.
+    ///
+    /// Links already in the game are skipped. A link in another game, or
+    /// listed twice, refuses the whole call. The new files start `Paused`
+    /// after the existing ones, and the game's extraction is reset as for a
+    /// file removal. Exactly one `GameChanged` goes out.
+    fn add_links(
+        &mut self,
+        game_id: GameId,
+        links: Vec<crate::links::ParsedLink>,
+    ) -> Result<AddedLinks, AddLinksError> {
+        let game = self
+            .games
+            .iter()
+            .find(|game| game.id == game_id)
+            .ok_or(AddLinksError::GameNotFound)?;
+        // A marked game never regains files.
+        if self.pending_game_removal.contains(&game_id) {
+            return Err(AddLinksError::GameNotFound);
+        }
+        if links.is_empty() {
+            return Err(AddLinksError::NoLinks);
+        }
+        let own: HashSet<&str> = game.files.iter().map(|file| file.link.file_id()).collect();
+        let elsewhere: HashSet<&str> = self
+            .games
+            .iter()
+            .filter(|other| other.id != game_id)
+            .flat_map(|other| other.files.iter())
+            .map(|file| file.link.file_id())
+            .collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for link in &links {
+            let file_id: &str = link.file_id();
+            if elsewhere.contains(file_id) || !seen.insert(file_id) {
+                return Err(AddLinksError::DuplicateLink);
+            }
+        }
+        let total: usize = links.len();
+        let fresh: Vec<crate::links::ParsedLink> = links
+            .into_iter()
+            .filter(|link| !own.contains(link.file_id()))
+            .collect();
+        let skipped: usize = total - fresh.len();
+        let mut names: HashSet<String> = game
+            .files
+            .iter()
+            .map(|file| file.link.filename().to_lowercase())
+            .collect();
+        for link in &fresh {
+            if !names.insert(link.filename().to_lowercase()) {
+                return Err(AddLinksError::DuplicateFilename);
+            }
+        }
+        if fresh.is_empty() {
+            return Ok(AddedLinks {
+                added: Vec::new(),
+                skipped,
+            });
+        }
+
+        let Some(game) = self.games.iter_mut().find(|game| game.id == game_id) else {
+            return Err(AddLinksError::GameNotFound);
+        };
+        // Resetting an extraction that is already `NotStarted` emits nothing.
+        let reset_emits: bool = game.extraction != Extraction::NotStarted;
+        let added: Vec<FileId> = fresh
+            .into_iter()
+            .map(|link| {
+                let id: FileId = FileId::new();
+                game.files.push(File {
+                    id,
+                    link,
+                    status: FileStatus::Paused,
+                    bytes_done: 0,
+                    bytes_total: None,
+                    attempts: 0,
+                    last_error: None,
+                    link_replaced: false,
+                });
+                id
+            })
+            .collect();
+        self.dirty = true;
+        // After the append, so the event the reset sends already carries the new files.
+        self.extractions_before_file_removal(&[game_id]);
+        if !reset_emits && let Some(game) = self.games.iter().find(|game| game.id == game_id) {
+            self.emit(QueueEvent::GameChanged(game_view(game)));
+        }
+        Ok(AddedLinks { added, skipped })
     }
 
     fn remove(&mut self, target: Target, delete_files: bool) {

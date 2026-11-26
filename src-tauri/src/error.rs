@@ -6,7 +6,7 @@
 //! from core errors happens here, so no command words an error by itself.
 
 use fitgal_core::error::{LinkError, StoreError};
-use fitgal_core::queue::{AddError, LinkEditError, QueueError};
+use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
 use serde::Serialize;
 
 /// A failure reported to the webview.
@@ -63,6 +63,20 @@ impl From<QueueError> for AppError {
                 "duplicate_filename",
                 "Two of these links would be saved under the same file name.",
             ),
+            QueueError::AddLinks(AddLinksError::GameNotFound) => {
+                AppError::new("game_not_found", "That game is no longer in the queue.")
+            }
+            QueueError::AddLinks(AddLinksError::NoLinks) => {
+                AppError::new("no_links", "No links to add.")
+            }
+            QueueError::AddLinks(AddLinksError::DuplicateLink) => AppError::new(
+                "duplicate_link",
+                "One of these links is already in the queue.",
+            ),
+            QueueError::AddLinks(AddLinksError::DuplicateFilename) => AppError::new(
+                "duplicate_filename",
+                "Two of these links would be saved under the same file name.",
+            ),
             QueueError::Stopped => {
                 AppError::new("queue_stopped", "The download queue has stopped.")
             }
@@ -96,7 +110,7 @@ impl From<LinkError> for AppError {
 mod tests {
     use super::*;
     use fitgal_core::error::{LinkError, StoreError};
-    use fitgal_core::queue::{AddError, LinkEditError, QueueError};
+    use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
 
     #[test]
     fn queue_errors_map_to_their_kinds() {
@@ -123,6 +137,19 @@ mod tests {
             ),
             (
                 QueueError::LinkEdit(LinkEditError::DuplicateFilename),
+                "duplicate_filename",
+            ),
+            (
+                QueueError::AddLinks(AddLinksError::GameNotFound),
+                "game_not_found",
+            ),
+            (QueueError::AddLinks(AddLinksError::NoLinks), "no_links"),
+            (
+                QueueError::AddLinks(AddLinksError::DuplicateLink),
+                "duplicate_link",
+            ),
+            (
+                QueueError::AddLinks(AddLinksError::DuplicateFilename),
                 "duplicate_filename",
             ),
             (QueueError::Stopped, "queue_stopped"),

@@ -335,11 +335,11 @@ where
         }
     }
 
-    /// Files are about to leave `games` (each game loses at least one): the
-    /// unpacked state is out of date. A run is stopped with `Reset` and the
-    /// game goes back to `NotStarted`, so the UI offers UNPACK again once the
-    /// remaining files are done. The unpacked output stays on disk. A game
-    /// that is about to be dropped needs no state change.
+    /// Files are about to leave `games` (each game loses at least one), or a
+    /// game gained files: the unpacked state is out of date. A run is stopped
+    /// with `Reset` and the game goes back to `NotStarted`, so the UI offers
+    /// UNPACK again once the files are done. The unpacked output stays on
+    /// disk. A game that is about to be dropped needs no state change.
     pub(super) fn extractions_before_file_removal(&mut self, games: &[GameId]) {
         for &game in games {
             self.stop_extraction(game, ExtractStop::Reset);

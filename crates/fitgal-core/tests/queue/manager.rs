@@ -8,8 +8,8 @@ use fitgal_core::download::RetryPolicy;
 use fitgal_core::links::{ParsedLink, parse_link};
 use fitgal_core::queue::state::GameStatus;
 use fitgal_core::queue::{
-    AddError, BulkAction, FailReason, File, FileId, FileStatus, Game, GameId, LinkEditError,
-    Origin, QueueError, QueueEvent, Selection, Target,
+    AddError, AddLinksError, AddedLinks, BulkAction, FailReason, File, FileId, FileStatus, Game,
+    GameId, LinkEditError, Origin, QueueError, QueueEvent, Selection, Target,
 };
 use fitgal_core::store::{DEFAULT_CONCURRENT, SETTINGS_FILE, STATE_FILE, encode_state};
 use fitgal_core::window::Schedule;
@@ -2356,4 +2356,212 @@ async fn replace_link_tells_the_listeners_about_the_file_and_the_game() {
         matches!(event, QueueEvent::GameChanged(_))
     })
     .await;
+}
+
+/// The file names of the first game, in order.
+fn names_in_order(snapshot: &fitgal_core::queue::QueueSnapshot) -> Vec<String> {
+    snapshot.games[0]
+        .files
+        .iter()
+        .map(|file| file.filename.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn add_links_skips_links_already_in_the_game() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let game = add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+
+    let result = rig
+        .queue
+        .add_links(game, vec![link("a.rar"), link("b.rar")])
+        .await
+        .unwrap();
+
+    assert_eq!(result.skipped, 1);
+    assert_eq!(result.added.len(), 1);
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    assert_eq!(names_in_order(&snapshot), ["a.rar", "b.rar"]);
+    assert_eq!(result.added[0], id_of(&snapshot, "b.rar"));
+}
+
+#[tokio::test]
+async fn add_links_refuses_a_link_that_belongs_to_another_game() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let game = add_game(&rig.queue, &game_dir(dir.path(), "g1"), &["a.rar"]).await;
+    add_game(&rig.queue, &game_dir(dir.path(), "g2"), &["b.rar"]).await;
+    let before = rig.queue.snapshot().await.unwrap();
+
+    // `c.rar` is fine, `b.rar` is in the other game: the whole call is refused.
+    let result = rig
+        .queue
+        .add_links(game, vec![link("c.rar"), link("b.rar")])
+        .await;
+
+    assert_eq!(
+        result,
+        Err(QueueError::AddLinks(AddLinksError::DuplicateLink))
+    );
+    assert_eq!(rig.queue.snapshot().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn add_links_refuses_a_link_listed_twice_in_the_batch() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let game = add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+    let before = rig.queue.snapshot().await.unwrap();
+
+    let result = rig
+        .queue
+        .add_links(game, vec![link("b.rar"), link("b.rar")])
+        .await;
+
+    assert_eq!(
+        result,
+        Err(QueueError::AddLinks(AddLinksError::DuplicateLink))
+    );
+    assert_eq!(rig.queue.snapshot().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn add_links_refuses_a_name_clash_ignoring_case() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let game = add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+    let before = rig.queue.snapshot().await.unwrap();
+
+    // Against an existing file, then between two new links.
+    let existing = rig
+        .queue
+        .add_links(game, vec![link_to("fresh1", "A.RAR")])
+        .await;
+    let in_batch = rig
+        .queue
+        .add_links(
+            game,
+            vec![link_to("fresh2", "n.rar"), link_to("fresh3", "N.rar")],
+        )
+        .await;
+
+    let refused = Err(QueueError::AddLinks(AddLinksError::DuplicateFilename));
+    assert_eq!(existing, refused);
+    assert_eq!(in_batch, refused);
+    assert_eq!(rig.queue.snapshot().await.unwrap(), before);
+}
+
+#[tokio::test]
+async fn add_links_with_only_known_links_adds_nothing_and_is_not_an_error() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let game = add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar", "b.rar"]).await;
+    let before = rig.queue.snapshot().await.unwrap();
+    let mut events = rig.queue.subscribe();
+
+    let result = rig
+        .queue
+        .add_links(game, vec![link("a.rar"), link("b.rar")])
+        .await;
+
+    assert_eq!(
+        result,
+        Ok(AddedLinks {
+            added: Vec::new(),
+            skipped: 2
+        })
+    );
+    assert_eq!(rig.queue.snapshot().await.unwrap(), before);
+    assert!(events.try_recv().is_err(), "nothing happened");
+}
+
+#[tokio::test]
+async fn add_links_with_an_empty_list_is_no_links() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let game = add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+
+    let result = rig.queue.add_links(game, Vec::new()).await;
+
+    assert_eq!(result, Err(QueueError::AddLinks(AddLinksError::NoLinks)));
+}
+
+#[tokio::test]
+async fn add_links_to_a_missing_game_is_game_not_found() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+
+    let result = rig
+        .queue
+        .add_links(GameId::new(), vec![link("b.rar")])
+        .await;
+
+    assert_eq!(
+        result,
+        Err(QueueError::AddLinks(AddLinksError::GameNotFound))
+    );
+}
+
+#[tokio::test]
+async fn add_links_to_a_game_marked_for_removal_is_game_not_found() {
+    let dir = TempDir::new().unwrap();
+    let folder = game_dir(dir.path(), "g");
+    let fetcher = FakeFetcher::new().script("x.rar", vec![stall(100)]);
+    let rig = start_queue(&state_dir(&dir), fetcher).await;
+    let game = add_game(&rig.queue, &folder, &["x.rar"]).await;
+    rig.queue.start(Target::All).await.unwrap();
+    wait_for_part(&folder.join("x.rar.part"), 40).await;
+    let running = rig.queue.snapshot().await.unwrap();
+
+    // The only file is removed: the game is marked at once and waits for the
+    // task to stop. Both commands queue behind each other in one channel, so
+    // the add arrives after the mark whether or not the task has stopped yet.
+    rig.queue
+        .remove(Target::File(id_of(&running, "x.rar")), false)
+        .await
+        .unwrap();
+    let result = rig.queue.add_links(game, vec![link("y.rar")]).await;
+
+    assert_eq!(
+        result,
+        Err(QueueError::AddLinks(AddLinksError::GameNotFound))
+    );
+}
+
+#[tokio::test]
+async fn add_links_appends_paused_files_in_paste_order_and_emits_game_changed() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let game = add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+    let mut events = rig.queue.subscribe();
+
+    let result = rig
+        .queue
+        .add_links(game, vec![link("z.rar"), link("c.rar"), link("m.rar")])
+        .await
+        .unwrap();
+
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    assert_eq!(
+        names_in_order(&snapshot),
+        ["a.rar", "z.rar", "c.rar", "m.rar"]
+    );
+    let expected: Vec<FileId> = ["z.rar", "c.rar", "m.rar"]
+        .iter()
+        .map(|name| id_of(&snapshot, name))
+        .collect();
+    assert_eq!(result.added, expected);
+    assert_eq!(result.skipped, 0);
+    for name in ["z.rar", "c.rar", "m.rar"] {
+        assert_eq!(status_of(&snapshot, name), FileStatus::Paused);
+    }
+    let mut changed: Vec<usize> = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        if let QueueEvent::GameChanged(view) = event {
+            changed.push(view.files.len());
+        }
+    }
+    assert_eq!(changed, [4], "one GameChanged, carrying every file");
 }

@@ -1549,3 +1549,87 @@ async fn removing_the_idle_file_first_and_the_running_one_second_drops_the_game_
     assert!(h.manager.games.is_empty());
     assert_eq!(h.game_removed_events(), 1);
 }
+
+// ----- adding links to a game -----
+
+fn new_link(name: &str) -> ParsedLink {
+    let id: String = name.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
+    parse_link(&format!("https://fuckingfast.co/idnew{id}#{name}")).unwrap()
+}
+
+/// How many `GameChanged` events are waiting, with the file count of each.
+fn game_changed_file_counts(h: &mut Harness) -> Vec<usize> {
+    h.drain_events()
+        .into_iter()
+        .filter_map(|event| match event {
+            QueueEvent::GameChanged(view) => Some(view.files.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn add_links_resets_a_finished_extraction_to_not_started() {
+    let mut h = harness(&ARCHIVES, false);
+    h.manager.games[0].extraction = Extraction::Done {
+        archives_removed: false,
+    };
+    h.drain_events();
+
+    let result = h.manager.add_links(h.game, vec![new_link("extra.rar")]);
+
+    assert_eq!(result.unwrap().added.len(), 1);
+    assert_eq!(h.extraction(), Extraction::NotStarted);
+    assert_eq!(h.manager.games[0].files.len(), 3);
+    assert_eq!(
+        game_changed_file_counts(&mut h),
+        [3],
+        "one GameChanged, with the new file in it"
+    );
+    assert!(h.manager.dirty);
+}
+
+#[tokio::test]
+async fn add_links_stops_a_running_extraction() {
+    let mut h = harness(&ARCHIVES, false);
+    h.fake.hold_until_cancelled();
+    h.manager.extract(h.game, None);
+    assert!(h.manager.extracting.contains_key(&h.game));
+    h.drain_events();
+
+    let result = h.manager.add_links(h.game, vec![new_link("extra.rar")]);
+
+    assert_eq!(result.unwrap().added.len(), 1);
+    assert_eq!(
+        h.manager.extracting[&h.game].stop,
+        Some(extraction::ExtractStop::Reset)
+    );
+    assert!(h.manager.extracting[&h.game].cancel.is_cancelled());
+    assert_eq!(h.extraction(), Extraction::NotStarted);
+    assert_eq!(game_changed_file_counts(&mut h), [3]);
+
+    h.pump().await;
+
+    assert!(h.manager.extracting.is_empty());
+    assert_eq!(h.extraction(), Extraction::NotStarted);
+    assert_eq!(h.manager.games[0].files.len(), 3);
+}
+
+#[tokio::test]
+async fn add_links_while_the_last_file_is_being_removed_is_refused_and_the_game_still_goes() {
+    let mut h = harness(&ARCHIVES, false);
+    let running = h.make_running("g.part2.rar");
+    let (action, selection) = remove_all(false, h.file_ids());
+    h.manager.bulk(action, selection);
+    assert!(h.manager.pending_game_removal.contains(&h.game));
+
+    let result = h.manager.add_links(h.game, vec![new_link("extra.rar")]);
+
+    assert_eq!(result, Err(AddLinksError::GameNotFound));
+    assert_eq!(h.manager.games[0].files.len(), 1, "no file was added");
+
+    h.download_cancelled(running);
+
+    assert!(h.manager.games.is_empty());
+    assert_eq!(h.game_removed_events(), 1);
+}
