@@ -22,6 +22,11 @@ export function filesOf(target: RemoveRequest["target"]): FileId[] | null {
   return typeof target === "object" && "files" in target ? target.files : null;
 }
 
+/** Whether removing `count` files leaves the game with none, so it goes too. */
+export function coversWholeGame(count: number, fileCount: number): boolean {
+  return count >= fileCount;
+}
+
 /** The wording of the remove dialog for a set of files in one game. */
 export interface RemoveText {
   title: string;

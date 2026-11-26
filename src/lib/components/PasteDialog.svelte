@@ -108,6 +108,7 @@
     untrack(() => {
       if (lastTarget !== undefined && lastTarget !== target) reset();
       lastTarget = target;
+      notice = "";
     });
   });
 

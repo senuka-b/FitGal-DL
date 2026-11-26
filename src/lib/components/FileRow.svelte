@@ -94,10 +94,10 @@
         void run(() => api.redownload(target));
         break;
       case "remove":
-        onRemove({ target, name: file.filename });
+        onRemove({ target: { files: [file.id] }, name: file.filename });
         break;
       case "copyLink":
-        void run(() => navigator.clipboard.writeText(linkCopyText(file)));
+        void run(() => api.copyText(linkCopyText(file)));
         break;
       case "replaceLink":
         onReplaceOpen(file.id);

@@ -2,7 +2,7 @@
      starts unchecked every time the dialog opens, and Cancel has focus first. -->
 <script lang="ts">
   import * as api from "../api";
-  import { filesOf, removeText } from "../ui";
+  import { coversWholeGame, filesOf, removeText } from "../ui";
   import type { RemoveRequest, Run } from "../ui";
   import Modal from "./Modal.svelte";
 
@@ -41,15 +41,25 @@
     } finally {
       busy = false;
     }
+    close();
+  }
+
+  /** Closes the dialog with the switch put back off, so it cannot stay on between opens. */
+  function close(): void {
+    deleteFiles = false;
     onClose();
   }
 </script>
 
-<Modal open={request !== null} label="Remove" {onClose}>
+<Modal open={request !== null} label="Remove" onClose={close}>
   {#if request}
     <div class="form">
       {#if fileSet && request.game}
-        {@const text = removeText(fileSet.length, fileSet.length >= request.game.fileCount, request.game.name)}
+        {@const text = removeText(
+          fileSet.length,
+          coversWholeGame(fileSet.length, request.game.fileCount),
+          request.game.name,
+        )}
         <h2>{text.title}</h2>
         {#if text.warning}
           <p class="note">{text.warning}</p>
@@ -69,7 +79,7 @@
 
       <div class="buttons">
         <!-- svelte-ignore a11y_autofocus -->
-        <button type="button" class="secondary" autofocus onclick={onClose}>Cancel</button>
+        <button type="button" class="secondary" autofocus onclick={close}>Cancel</button>
         <button type="button" class="danger" disabled={busy} onclick={() => void confirm()}>
           Remove
         </button>

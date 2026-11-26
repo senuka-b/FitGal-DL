@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { removeText } from "./ui";
+import { coversWholeGame, removeText } from "./ui";
+
+describe("coversWholeGame", () => {
+  it("covers_the_game_only_when_every_file_is_removed", () => {
+    expect(coversWholeGame(3, 3)).toBe(true);
+    expect(coversWholeGame(2, 3)).toBe(false);
+    expect(coversWholeGame(1, 1)).toBe(true);
+  });
+});
 
 describe("removeText", () => {
   it("remove_text_names_the_file_count_and_warns_when_the_game_goes_too", () => {
