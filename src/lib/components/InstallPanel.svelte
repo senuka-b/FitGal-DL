@@ -362,7 +362,6 @@
   }
 
   .hint {
-    align-self: center;
     color: var(--text-muted);
     font-size: var(--fs-small);
   }
