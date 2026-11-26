@@ -1502,3 +1502,49 @@ async fn removing_the_last_file_never_deletes_the_unpacked_output() {
     sleep(Duration::from_millis(100)).await;
     assert!(output.join("game.exe").exists());
 }
+
+#[tokio::test]
+async fn removing_the_rest_while_an_earlier_removal_is_still_stopping_drops_the_game_once() {
+    let mut h = harness(&ARCHIVES, false);
+    let running = h.make_running("g.part2.rar");
+    let idle = h.file_ids()[0];
+
+    let (action, selection) = remove_all(false, vec![running]);
+    h.manager.bulk(action, selection);
+    assert!(
+        !h.manager.pending_game_removal.contains(&h.game),
+        "one file is still here"
+    );
+    let (action, selection) = remove_all(false, vec![idle]);
+    h.manager.bulk(action, selection);
+
+    assert!(h.manager.pending_game_removal.contains(&h.game));
+    assert_eq!(h.manager.games.len(), 1, "the stopping task is not done");
+    assert_eq!(h.game_removed_events(), 0);
+
+    h.download_cancelled(running);
+
+    assert!(h.manager.games.is_empty());
+    assert!(h.manager.pending_game_removal.is_empty());
+    assert_eq!(h.game_removed_events(), 1);
+}
+
+#[tokio::test]
+async fn removing_the_idle_file_first_and_the_running_one_second_drops_the_game_once() {
+    let mut h = harness(&ARCHIVES, false);
+    let running = h.make_running("g.part2.rar");
+    let idle = h.file_ids()[0];
+
+    let (action, selection) = remove_all(false, vec![idle]);
+    h.manager.bulk(action, selection);
+    let (action, selection) = remove_all(false, vec![running]);
+    h.manager.bulk(action, selection);
+
+    assert!(h.manager.pending_game_removal.contains(&h.game));
+    assert_eq!(h.game_removed_events(), 0);
+
+    h.download_cancelled(running);
+
+    assert!(h.manager.games.is_empty());
+    assert_eq!(h.game_removed_events(), 1);
+}

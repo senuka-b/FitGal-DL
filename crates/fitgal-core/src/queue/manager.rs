@@ -647,21 +647,24 @@ where
     /// A game that loses every file goes too: it is marked in the same step,
     /// before any task is told to stop, so no later message can give it new
     /// files, and [`Manager::finish_game_removals`] drops it once its tasks
-    /// and its extraction have stopped. The unpacked output is never deleted.
+    /// and its extraction have stopped. A file whose task is already stopping
+    /// for a removal counts as removed. The unpacked output is never deleted.
     fn remove_files(&mut self, ids: &[FileId], delete_files: bool) {
         let wanted: HashSet<FileId> = ids.iter().copied().collect();
         let mut touched: Vec<GameId> = Vec::new();
         for game in &self.games {
-            let removed: usize = game
-                .files
-                .iter()
-                .filter(|file| wanted.contains(&file.id))
-                .count();
-            if removed == 0 {
+            if !game.files.iter().any(|file| wanted.contains(&file.id)) {
                 continue;
             }
             touched.push(game.id);
-            if removed == game.files.len() {
+            let covers_every_file: bool = game.files.iter().all(|file| {
+                wanted.contains(&file.id)
+                    || matches!(
+                        self.running.get(&file.id).and_then(|running| running.stop),
+                        Some(StopIntent::Remove { .. })
+                    )
+            });
+            if covers_every_file {
                 self.pending_game_removal.insert(game.id);
             }
         }
