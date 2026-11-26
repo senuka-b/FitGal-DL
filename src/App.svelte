@@ -188,14 +188,16 @@
       {#if view === "settings"}
         <SettingsView onClose={() => (view = "library")} onSaved={(saved) => (schedule = saved)} />
       {:else if selectedGame}
-        <FocusPanel
-          game={selectedGame}
-          speeds={queue.speeds}
-          {schedule}
-          {opensAt}
-          {run}
-          onRemove={(request) => (removeRequest = request)}
-        />
+        {#key selectedGame.id}
+          <FocusPanel
+            game={selectedGame}
+            speeds={queue.speeds}
+            {schedule}
+            {opensAt}
+            {run}
+            onRemove={(request) => (removeRequest = request)}
+          />
+        {/key}
       {:else if queue.games.length === 0}
         <div class="empty">
           <p>Paste a batch of fuckingfast links to start.</p>

@@ -17,6 +17,7 @@
     primaryAction,
   } from "../status";
   import type { BarSegment, ExtractAction, PrimaryAction, Speeds } from "../status";
+  import { completionStage, gameCompleted } from "../motion";
   import { originLine, originTooltip } from "../origin";
   import { windowLabel } from "../window";
   import type { RemoveRequest, Run } from "../ui";
@@ -99,10 +100,25 @@
     else if (action === "cancel") void run(() => api.cancelExtract(game.id));
     else void run(() => api.extract(game.id, null));
   }
+
+  // The panel is keyed by game id in App, so this component sees one game for
+  // its whole life; `null` until the first render means no flash on load or switch.
+  let flashing = $state(false);
+  let previousStage: number | null = null;
+  $effect(() => {
+    const next = completionStage(game);
+    if (gameCompleted(previousStage, next)) flashing = true;
+    previousStage = next;
+  });
+
+  /** Clears the flash class once its animation has played. */
+  function endFlash(event: AnimationEvent): void {
+    if (event.animationName === "flash") flashing = false;
+  }
 </script>
 
 <section class="panel" style="--game: {accent}">
-  <div class="hero">
+  <div class="hero" class:flash={flashing} style="--flash: var(--game)" onanimationend={endFlash}>
     <div class="cover"><Cover name={game.name} variant="backdrop" /></div>
     <div class="heading">
       <p class="folder" title={game.folder}>{game.folder}</p>
@@ -290,6 +306,7 @@
     margin: var(--sp-3) var(--sp-4) var(--sp-4);
     border: 1px solid var(--game-faint);
     border-top: 2px solid var(--game);
+    animation: panel-in var(--dur-slow) var(--ease-out);
   }
 
   .hero {
@@ -297,6 +314,15 @@
     flex: none;
     padding: var(--sp-5) var(--sp-5) var(--sp-3);
     overflow: hidden;
+  }
+
+  /* Completion flash over the hero: a game-colour wash and left edge, fading out once. */
+  .hero.flash::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    animation: flash var(--dur-slow) var(--ease-out);
   }
 
   .cover {

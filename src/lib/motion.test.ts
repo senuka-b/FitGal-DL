@@ -1,5 +1,70 @@
 import { describe, it, expect } from "vitest";
-import { becameDone, staggerDelayMs } from "./motion";
+import type { Extraction, GameStatus, GameView } from "./api";
+import { becameDone, completionStage, gameCompleted, staggerDelayMs } from "./motion";
+
+function game(status: GameStatus, extraction: Extraction, filename = "a.rar"): GameView {
+  return {
+    id: "g",
+    name: "G",
+    folder: "/g",
+    created_at: 0,
+    status,
+    bytes_done: 0,
+    bytes_total: null,
+    files: [
+      {
+        id: "f",
+        game_id: "g",
+        filename,
+        link_id: "l",
+        status: status === "Done" ? "Done" : "Queued",
+        bytes_done: 0,
+        bytes_total: null,
+        attempts: 0,
+        last_error: null,
+      },
+    ],
+    origin: null,
+    release: null,
+    scheduled: false,
+    extraction,
+    delete_archives: false,
+    delete_mode: "after_all",
+  };
+}
+
+describe("completionStage", () => {
+  it("is 0 until the game is Done", () => {
+    expect(completionStage(game("Active", { state: "not_started" }))).toBe(0);
+  });
+  it("is 1 when downloaded and not extracted", () => {
+    expect(completionStage(game("Done", { state: "not_started" }))).toBe(1);
+    expect(completionStage(game("Done", { state: "extracting", percent: 40 }))).toBe(1);
+  });
+  it("is 2 when extraction is done", () => {
+    expect(completionStage(game("Done", { state: "done", archives_removed: false }))).toBe(2);
+  });
+  it("ignores extraction for a game without an archive", () => {
+    const extracted: Extraction = { state: "done", archives_removed: false };
+    expect(completionStage(game("Done", extracted, "a.bin"))).toBe(1);
+  });
+});
+
+describe("gameCompleted", () => {
+  it("is false on first render", () => {
+    expect(gameCompleted(null, 1)).toBe(false);
+    expect(gameCompleted(null, 2)).toBe(false);
+  });
+  it("is true when the stage goes up", () => {
+    expect(gameCompleted(0, 1)).toBe(true);
+    expect(gameCompleted(1, 2)).toBe(true);
+  });
+  it("is false when the stage stays or drops", () => {
+    expect(gameCompleted(1, 1)).toBe(false);
+    expect(gameCompleted(2, 1)).toBe(false);
+    expect(gameCompleted(1, 0)).toBe(false);
+  });
+});
 
 describe("staggerDelayMs", () => {
   it("steps 18 ms per index", () => {

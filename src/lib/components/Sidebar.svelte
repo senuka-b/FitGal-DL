@@ -2,6 +2,8 @@
 <script lang="ts">
   import type { GameId, GameView } from "../api";
   import { gameAccent } from "../color";
+  import { untrack } from "svelte";
+  import { completionStage, gameCompleted, staggerDelayMs } from "../motion";
   import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
   import Cover from "./Cover.svelte";
   import ProgressBar from "./ProgressBar.svelte";
@@ -17,6 +19,31 @@
   }
 
   let { games, selectedId, speeds, opensAt, onSelect, onPaste }: Props = $props();
+
+  // Last completion stage seen per game. A game with no entry here (first
+  // render, snapshot load, newly added) has no previous stage and never flashes.
+  const stages = new Map<GameId, number>();
+  let flashing = $state(new Set<GameId>());
+  $effect(() => {
+    const finished: GameId[] = [];
+    const present = new Set<GameId>();
+    for (const game of games) {
+      const next = completionStage(game);
+      if (gameCompleted(stages.get(game.id) ?? null, next)) finished.push(game.id);
+      stages.set(game.id, next);
+      present.add(game.id);
+    }
+    for (const id of stages.keys()) if (!present.has(id)) stages.delete(id);
+    if (finished.length > 0) untrack(() => (flashing = new Set([...flashing, ...finished])));
+  });
+
+  /** Clears an entry's flash class once its animation has played. */
+  function endFlash(event: AnimationEvent, id: GameId): void {
+    if (event.animationName !== "flash") return;
+    const rest = new Set(flashing);
+    rest.delete(id);
+    flashing = rest;
+  }
 </script>
 
 <aside aria-label="Library">
@@ -26,19 +53,21 @@
   </div>
 
   <ul aria-label="Games">
-    {#each games as game (game.id)}
+    {#each games as game, index (game.id)}
       {@const line = gameSidebarLine(game, speeds, opensAt)}
       {@const accent = gameAccent(game)}
-      <li>
+      <li class="item" style="--delay: {staggerDelayMs(index)}ms">
         <button
           type="button"
           class="entry"
           class:selected={game.id === selectedId}
           class:waiting={line.key === "waiting"}
+          class:flash={flashing.has(game.id)}
           aria-current={game.id === selectedId ? "true" : undefined}
           data-game-id={game.id}
-          style="--game: {accent}; --tile-edge: var(--st-{line.key})"
+          style="--game: {accent}; --flash: {accent}; --tile-edge: var(--st-{line.key})"
           onclick={() => onSelect(game.id)}
+          onanimationend={(event) => endFlash(event, game.id)}
         >
           <Cover name={game.name} variant="tile" />
           <span class="text">
@@ -105,6 +134,12 @@
     overflow-y: auto;
   }
 
+  .item {
+    animation: fade-up 180ms var(--ease-out) backwards;
+    animation-delay: var(--delay);
+  }
+
+  /* The frame and glow are one box-shadow list, so selecting fades both in. */
   .entry {
     position: relative;
     display: flex;
@@ -112,7 +147,12 @@
     gap: var(--sp-3);
     width: 100%;
     padding: var(--sp-2) var(--sp-4);
-    transition: background-color var(--dur-fast) linear;
+    box-shadow:
+      inset 0 0 0 1px transparent,
+      0 0 18px -4px transparent;
+    transition:
+      background-color var(--dur-fast) linear,
+      box-shadow var(--dur-mid) var(--ease-out);
   }
 
   .entry:hover {
@@ -123,16 +163,29 @@
     background: color-mix(in srgb, var(--st-waiting) 10%, transparent);
   }
 
-  /* Selected: a 1px frame in the game edge colour (inset, so the list's scroll clip keeps it). */
+  /* Selected: a 1px frame in the game edge colour (inset, so the list's scroll clip keeps it) and a soft game-colour glow. */
   .entry.selected {
     background: var(--bg-selected);
-    box-shadow: inset 0 0 0 1px var(--game-edge);
+    box-shadow:
+      inset 0 0 0 1px var(--game-edge),
+      0 0 18px -4px var(--game);
   }
 
-  /* A waiting entry is amber, so its frame is too: never a game-colour edge on amber. */
+  /* A waiting entry is amber, so its frame and glow are too: never a game-colour edge on amber. */
   .entry.selected.waiting {
     background: color-mix(in srgb, var(--st-waiting) 14%, var(--bg-selected));
-    box-shadow: inset 0 0 0 1px var(--st-waiting);
+    box-shadow:
+      inset 0 0 0 1px var(--st-waiting),
+      0 0 18px -4px var(--st-waiting);
+  }
+
+  /* Completion flash: an overlay in the game colour that fades out once. */
+  .entry.flash::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    animation: flash var(--dur-slow) var(--ease-out);
   }
 
   /* Selection stripe in the game colour; amber on a waiting entry. */

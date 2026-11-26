@@ -129,6 +129,40 @@ input[type="checkbox"] {
   border: 0;
 }
 
+/* Motion keyframes. Each defines only its `from` state: the element rests in
+   its final look, so removing the animation (reduced motion) leaves nothing
+   hidden or half-moved. Global so components share them and `animationName`
+   in an `animationend` handler is exact. */
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(6px);
+  }
+}
+
+@keyframes panel-in {
+  from {
+    opacity: 0;
+    transform: translateX(14px);
+  }
+}
+
+/* Completion flash on a `::after` overlay (transparent at rest) in `--flash`. */
+@keyframes flash {
+  from {
+    background-color: color-mix(in srgb, var(--flash) 22%, transparent);
+    box-shadow: inset 3px 0 0 var(--flash);
+  }
+}
+
+/* The band rests just past the segment's right end, clipped; it starts one
+   band-width before the left end and sweeps across. */
+@keyframes sheen {
+  from {
+    transform: translateX(-350%);
+  }
+}
+
 /* Reduced motion: every animation and transition is off, so nothing moves.
    Keyframes define only their `from` state, so elements rest in their final look. */
 @media (prefers-reduced-motion: reduce) {
