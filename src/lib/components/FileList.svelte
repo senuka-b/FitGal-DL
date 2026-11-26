@@ -31,8 +31,8 @@
     </p>
   </header>
   <ul>
-    {#each files as file (file.id)}
-      <FileRow {file} speed={speeds[file.id] ?? null} {opensAt} {run} {onRemove} />
+    {#each files as file, index (file.id)}
+      <FileRow {file} {index} speed={speeds[file.id] ?? null} {opensAt} {run} {onRemove} />
     {/each}
   </ul>
 </section>

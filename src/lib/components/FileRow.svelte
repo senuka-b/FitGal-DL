@@ -3,7 +3,8 @@
      them) but only drawn on hover or keyboard focus, on top of the bar. -->
 <script lang="ts">
   import * as api from "../api";
-  import type { FileView } from "../api";
+  import type { FileStatus, FileView } from "../api";
+  import { becameDone, prefersReducedMotion, staggerDelayMs } from "../motion";
   import { fileActions, fileStatusKey, fileStatusText } from "../status";
   import type { FileAction } from "../status";
   import type { RemoveRequest, Run } from "../ui";
@@ -12,6 +13,8 @@
 
   interface Props {
     file: FileView;
+    /** Position in the list; sets the entry delay. */
+    index: number;
     /** Current speed in bytes per second, or null when unknown. */
     speed: number | null;
     /** Opening time of the download window (`HH:MM`), or null when it is off. */
@@ -20,7 +23,22 @@
     onRemove: (request: RemoveRequest) => void;
   }
 
-  let { file, speed, opensAt, run, onRemove }: Props = $props();
+  let { file, index, speed, opensAt, run, onRemove }: Props = $props();
+
+  // The status this row last saw; null until the first render, so a row that
+  // mounts already done (first render, snapshot load, game switch) never flashes.
+  let flashing = $state(false);
+  let previous: FileStatus | null = null;
+  $effect(() => {
+    const next = file.status;
+    if (becameDone(previous, next) && !prefersReducedMotion()) flashing = true;
+    previous = next;
+  });
+
+  /** Clears the flash class once its animation has played. */
+  function endFlash(event: AnimationEvent): void {
+    if (event.animationName === "flash") flashing = false;
+  }
 
   const key = $derived(fileStatusKey(file.status));
   const percent = $derived(
@@ -71,7 +89,14 @@
   }
 </script>
 
-<li class="row" style="--status: var(--st-{key}); --status-text: var(--st-{key}-text)">
+<li
+  class="row fade-up"
+  class:failed={key === "failed"}
+  class:waiting={key === "waiting"}
+  class:flash={flashing}
+  style="--status: var(--st-{key}); --status-text: var(--st-{key}-text); --delay: {staggerDelayMs(index)}ms; --flash: var(--st-done)"
+  onanimationend={endFlash}
+>
   <span class="dot" aria-hidden="true"></span>
   <span class="name" id="file-{file.id}"><FileName name={file.filename} /></span>
   <div class="bar">
@@ -90,13 +115,31 @@
 <style>
   /* No column is kept for the actions: when shown they cover the bar's cell. */
   .row {
+    position: relative;
     display: grid;
     grid-template-columns: 8px minmax(0, 1fr) 264px minmax(0, 232px);
     align-items: center;
     column-gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-5);
+    padding: var(--sp-2) var(--sp-5) var(--sp-2) calc(var(--sp-5) - 2px);
     border-top: 1px solid var(--rule);
+    border-left: 2px solid var(--status);
     font-size: var(--fs-body);
+  }
+
+  /* Completion flash: an overlay in the done green that fades out once. */
+  .row.flash::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    animation: flash var(--dur-slow) var(--ease-out);
+  }
+
+  /* Hover and keyboard focus add a faint game-colour outline; failed (red) and waiting (amber) rows never get a game-colour edge. */
+  .row:not(.failed, .waiting):hover,
+  .row:not(.failed, .waiting):focus-within {
+    outline: 1px solid var(--game-faint);
+    outline-offset: -1px;
   }
 
   .row:hover,
@@ -132,6 +175,8 @@
   }
 
   .actions {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-self: stretch;
     align-items: center;

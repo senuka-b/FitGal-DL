@@ -1,3 +1,4 @@
+import tokens from "../styles/tokens.css?raw";
 import { describe, it, expect } from "vitest";
 import type { Extraction, FailReason, FileStatus, FileView, GameView } from "./api";
 import {
@@ -533,5 +534,40 @@ describe("gameSidebarLine", () => {
   it("falls_back_to_the_download_line_while_downloading", () => {
     const game = extractGame({ state: "extracting", percent: 5 }, "Active");
     expect(gameSidebarLine(game, {})).toEqual(sidebarLine(game.files, {}));
+  });
+});
+
+describe("tile edge tokens", () => {
+  const hasToken = (key: string) => new RegExp(`--st-${key}:`).test(tokens);
+  it("has an --st-<key> token for every status key a game line or file can return", () => {
+    const keys = new Set<string>();
+    const fileStatuses: FileStatus[] = [
+      "Queued",
+      "Resolving",
+      "WaitingForUser",
+      "Downloading",
+      "Verifying",
+      retrying,
+      "Paused",
+      "WaitingForSchedule",
+      failed,
+      "Done",
+    ];
+    for (const status of fileStatuses) {
+      keys.add(fileStatusKey(status));
+      keys.add(gameSidebarLine({ files: [file(status)], status: "Active" } as GameView, {}).key);
+    }
+    const extractions: Extraction[] = [
+      { state: "not_started" },
+      { state: "extracting", percent: 1 },
+      { state: "interrupted" },
+      { state: "done", archives_removed: false },
+      { state: "failed", reason: "needs_password", message: "m" },
+      { state: "failed", reason: "corrupt", message: "m" },
+    ];
+    for (const extraction of extractions) keys.add(gameSidebarLine(extractGame(extraction), {}).key);
+    expect(keys.has("extracting")).toBe(true);
+    expect(keys.has("scheduled")).toBe(true);
+    for (const key of keys) expect(hasToken(key), `--st-${key}`).toBe(true);
   });
 });

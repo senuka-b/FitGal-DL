@@ -80,6 +80,8 @@ Surfaces: background `#0a0c0d`, sidebar `#07080a`, selected row `#12171a`, rules
 | File-count summary ("9 done · 3 active · 1 queued · 1 failed") | each count in its status colour |
 | Focus ring | a light neutral (`#d8efe9`, 2px), the same on every game, so it never disappears on a game colour (my call) |
 
+Border and outline colours (game-colour edges on controls and frames, status-colour edges on rows and tiles) are added by [`2026-11-26-ui-polish.md`](2026-11-26-ui-polish.md) §1, which holds the edge table.
+
 ## Screens
 
 ### Library sidebar
@@ -113,7 +115,7 @@ For a game or a file: "Remove <name>?" with an **Also delete downloaded files** 
 
 ### Settings view
 
-Replaces the main area (not a modal); the sidebar stays. The six settings of requirements §5.5 with their ranges, each with one line saying when it applies (wording from the debug page). Save returns the clamped values and shows them; an `invalid_setting` error shows at the top of the view (resolution 5).
+Replaces the main area (not a modal); the sidebar stays. The six settings of requirements §5.5 with their ranges, each with one line saying when it applies (wording from the debug page). Save returns the clamped values and shows them; an `invalid_setting` error shows at the top of the view (resolution 5). The settings are later grouped into sections, each with an "applies when" note and a save-state line; see [`2026-11-26-ui-polish.md`](2026-11-26-ui-polish.md) §2.
 
 ### Errors
 
@@ -125,7 +127,7 @@ A command failure shows a dismissible strip in the failed colour at the top of m
 
 ## Motion and accessibility
 
-Transitions ≤150 ms, functional only (bar widths, row action fade, dialog open); none under `prefers-reduced-motion`. WCAG AA contrast for text; visible focus ring on every control; dialogs trap focus and return it on close; buttons are `<button>`, the sidebar is a list with `aria-current` on the selected game.
+Motion may run up to 300 ms and should feel like a game launcher: the focus panel slides in on a game switch, the selected entry glows, bars change width smoothly, a finished file or extraction flashes once, and list entries fade up in a short stagger. One ambient sheen loop is allowed, on the bars of active (downloading or extracting) segments only; it is a loop, not a state change, so the 300 ms cap does not apply to it. All of it is CSS, and all of it is off under `prefers-reduced-motion` (state changes stay instant and readable). The exact effects and timings are in [`2026-11-26-ui-polish.md`](2026-11-26-ui-polish.md) §3. WCAG AA contrast for text; visible focus ring on every control; dialogs trap focus and return it on close; buttons are `<button>`, the sidebar is a list with `aria-current` on the selected game.
 
 ## Type
 

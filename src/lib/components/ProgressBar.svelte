@@ -34,6 +34,7 @@
     <div
       class="segment"
       class:mark={segment.minMark}
+      class:sheen={segment.key === "downloading" || segment.key === "extracting"}
       style="width: {segment.fraction * 100}%; background: {fill(segment)}"
     ></div>
   {/each}
@@ -61,9 +62,24 @@
   }
 
   .segment {
+    position: relative;
     flex: none;
     height: 100%;
-    transition: width var(--dur-fast) linear;
+    overflow: hidden;
+    transition: width var(--dur-slow) var(--ease-out);
+  }
+
+  /* Ambient highlight on the active segment only: one band, at most 18% white,
+     a loop rather than a state change, so the 300 ms cap does not apply. */
+  .sheen::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    bottom: 0;
+    left: 100%;
+    width: 40%;
+    background: linear-gradient(90deg, transparent, rgb(255 255 255 / 0.18), transparent);
+    animation: sheen 2.4s linear infinite;
   }
 
   /* A failed file with no bytes still leaves a visible mark. */

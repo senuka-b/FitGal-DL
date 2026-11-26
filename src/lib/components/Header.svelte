@@ -64,7 +64,7 @@
 
   button {
     padding: var(--sp-1) var(--sp-3);
-    border: 1px solid var(--rule-strong);
+    border: 1px solid var(--game-edge);
     border-radius: var(--radius);
     font-size: var(--fs-small);
     color: var(--text-muted);
@@ -73,11 +73,11 @@
 
   button:hover {
     color: var(--text);
-    border-color: var(--text-faint);
+    border-color: var(--game);
   }
 
   button[aria-pressed="true"] {
     color: var(--text);
-    border-color: var(--text-faint);
+    border-color: var(--game);
   }
 </style>

@@ -85,18 +85,12 @@
     gap: var(--sp-2);
   }
 
-  .secondary,
   .danger {
     padding: var(--sp-2) var(--sp-4);
     border: 1px solid var(--rule-strong);
     border-radius: var(--radius);
     color: var(--text-muted);
     transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
-  }
-
-  .secondary:hover {
-    color: var(--text);
-    border-color: var(--text-faint);
   }
 
   .danger {

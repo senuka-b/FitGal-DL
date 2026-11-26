@@ -112,13 +112,16 @@
     font-size: var(--fs-body);
   }
 
+  input:focus {
+    border-color: var(--game-edge);
+  }
+
   .buttons {
     display: flex;
     justify-content: flex-end;
     gap: var(--sp-2);
   }
 
-  .secondary,
   .primary {
     flex: none;
     padding: var(--sp-2) var(--sp-4);
@@ -129,11 +132,6 @@
       color var(--dur-fast) linear,
       border-color var(--dur-fast) linear,
       background-color var(--dur-fast) linear;
-  }
-
-  .secondary:hover {
-    color: var(--text);
-    border-color: var(--text-faint);
   }
 
   /* Filled like every primary action; neutral, because status colours mark state, not actions. */

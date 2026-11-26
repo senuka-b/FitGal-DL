@@ -15,6 +15,8 @@ export default defineConfig(({ mode }) => ({
   },
   test: {
     include: ["src/**/*.test.ts"],
+    // status.test.ts reads tokens.css as text; vitest blanks CSS imports unless listed here.
+    css: { include: [/tokens\.css/] },
   },
   // In tests, resolve Svelte's browser build so `.svelte.ts` runes compile for the client runtime.
   resolve: mode === "test" ? { conditions: ["browser"] } : {},

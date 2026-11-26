@@ -95,6 +95,8 @@
 
   const selectedGame = $derived(queue.games.find((game) => game.id === selectedId) ?? null);
   const glow = $derived(selectedGame ? gameAccent(selectedGame) : null);
+  /** The context game colour for edges: the selected game's, or neutral grey with none. */
+  const contextGame = $derived(glow ?? "#8a9299");
 
   function select(id: GameId): void {
     selectedId = id;
@@ -160,62 +162,71 @@
 
 <svelte:window onkeydown={onKeydown} />
 
-<div class="layout">
-  <Sidebar
-    games={queue.games}
-    {selectedId}
-    speeds={queue.speeds}
-    {opensAt}
-    onSelect={select}
-    onPaste={() => (pasteOpen = true)}
+<div class="context" style="--game: {contextGame}">
+  <div class="layout">
+    <Sidebar
+      games={queue.games}
+      {selectedId}
+      speeds={queue.speeds}
+      {opensAt}
+      onSelect={select}
+      onPaste={() => (pasteOpen = true)}
+    />
+
+    <main style={glow ? `--glow: ${glow}` : undefined} class:glowing={glow !== null}>
+      <Header
+        speed={totalSpeed(queue.speeds)}
+        activeFiles={activeFileCount(queue.games)}
+        {run}
+        settingsOpen={view === "settings"}
+        onToggleSettings={() => (view = view === "settings" ? "library" : "settings")}
+      />
+      {#if errorText}
+        <ErrorStrip message={errorText} onDismiss={() => (errorText = "")} />
+      {/if}
+
+      {#if view === "settings"}
+        <SettingsView onClose={() => (view = "library")} onSaved={(saved) => (schedule = saved)} />
+      {:else if selectedGame}
+        {#key selectedGame.id}
+          <FocusPanel
+            game={selectedGame}
+            speeds={queue.speeds}
+            {schedule}
+            {opensAt}
+            {run}
+            onRemove={(request) => (removeRequest = request)}
+          />
+        {/key}
+      {:else if queue.games.length === 0}
+        <div class="empty">
+          <p>Paste a batch of fuckingfast links to start.</p>
+          <button type="button" onclick={() => (pasteOpen = true)}>
+            <span>+ Paste links</span>
+            <kbd>Ctrl V</kbd>
+          </button>
+        </div>
+      {/if}
+    </main>
+  </div>
+
+  <PasteDialog
+    bind:this={pasteDialog}
+    open={pasteOpen}
+    onClose={() => (pasteOpen = false)}
+    onAdded={(id) => (pendingId = id)}
+    {schedule}
   />
 
-  <main style={glow ? `--glow: ${glow}` : undefined} class:glowing={glow !== null}>
-    <Header
-      speed={totalSpeed(queue.speeds)}
-      activeFiles={activeFileCount(queue.games)}
-      {run}
-      settingsOpen={view === "settings"}
-      onToggleSettings={() => (view = view === "settings" ? "library" : "settings")}
-    />
-    {#if errorText}
-      <ErrorStrip message={errorText} onDismiss={() => (errorText = "")} />
-    {/if}
-
-    {#if view === "settings"}
-      <SettingsView onClose={() => (view = "library")} onSaved={(saved) => (schedule = saved)} />
-    {:else if selectedGame}
-      <FocusPanel
-        game={selectedGame}
-        speeds={queue.speeds}
-        {schedule}
-        {opensAt}
-        {run}
-        onRemove={(request) => (removeRequest = request)}
-      />
-    {:else if queue.games.length === 0}
-      <div class="empty">
-        <p>Paste a batch of fuckingfast links to start.</p>
-        <button type="button" onclick={() => (pasteOpen = true)}>
-          <span>+ Paste links</span>
-          <kbd>Ctrl V</kbd>
-        </button>
-      </div>
-    {/if}
-  </main>
+  <RemoveDialog request={removeRequest} {run} onClose={() => (removeRequest = null)} />
 </div>
 
-<PasteDialog
-  bind:this={pasteDialog}
-  open={pasteOpen}
-  onClose={() => (pasteOpen = false)}
-  onAdded={(id) => (pendingId = id)}
-  {schedule}
-/>
-
-<RemoveDialog request={removeRequest} {run} onClose={() => (removeRequest = null)} />
-
 <style>
+  /* Carries --game to the main area and the dialogs without adding a box. */
+  .context {
+    display: contents;
+  }
+
   .layout {
     display: grid;
     grid-template-columns: var(--sidebar-width) 1fr;
