@@ -10,7 +10,8 @@
 //! - [`worker`]: the task that owns the one resolver (the browser) and shares
 //!   it between downloads through channels.
 //! - `manager` (private): the task that owns every game and file, runs the
-//!   downloads and saves the state. Start it with [`spawn_queue`].
+//!   downloads and the extractions (see [`crate::extract`]) and saves the
+//!   state. Start it with [`spawn_queue`].
 //! - `api` (private, re-exported here): the commands you send it, the events
 //!   it publishes, and the [`QueueHandle`] you talk to it through.
 
@@ -30,6 +31,8 @@ pub use manager::spawn_queue;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::extract::{DeleteMode, Extraction};
 use url::Url;
 use uuid::Uuid;
 
@@ -111,6 +114,12 @@ pub struct Game {
     pub origin: Option<Origin>,
     /// True if the game only downloads while the download window is open.
     pub scheduled: bool,
+    /// The unpacking layer, shown once the downloads are done.
+    pub extraction: Extraction,
+    /// True if the archives are deleted after a successful extraction.
+    pub delete_archives: bool,
+    /// When the archives are deleted; only used while `delete_archives` is on.
+    pub delete_mode: DeleteMode,
     /// The files, in the order they were pasted.
     pub files: Vec<File>,
 }
@@ -267,6 +276,9 @@ pub(crate) mod test_support {
             created_at: 0,
             origin: None,
             scheduled: false,
+            extraction: Extraction::NotStarted,
+            delete_archives: false,
+            delete_mode: DeleteMode::default(),
             files,
         }
     }

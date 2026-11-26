@@ -3,9 +3,12 @@
 //! It turns pasted `fuckingfast.co` links into validated [`links::ParsedLink`]s
 //! and, later, into downloads. The Tauri app is a thin shell over this crate,
 //! so everything here can be tested and run from the command line.
+//!
+//! The [`extract`] module unpacks finished downloads with the system 7-Zip or unrar.
 
 pub mod download;
 pub mod error;
+pub mod extract;
 pub mod import;
 pub mod links;
 pub mod queue;

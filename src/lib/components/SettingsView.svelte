@@ -178,6 +178,27 @@
         <p class="hint">Applies now.</p>
       </div>
 
+      <div class="field">
+        <label class="check">
+          <input type="checkbox" bind:checked={settings.auto_extract} />
+          Extract automatically when downloads finish
+        </label>
+        <p class="hint">Needs 7-Zip installed. Applies to games that finish from now on.</p>
+      </div>
+
+      <fieldset>
+        <legend>Extract into</legend>
+        <label class="check">
+          <input type="radio" name="extract-target" value="subfolder" bind:group={settings.extract_target} />
+          A subfolder (extracted)
+        </label>
+        <label class="check">
+          <input type="radio" name="extract-target" value="in_place" bind:group={settings.extract_target} />
+          The game folder itself
+        </label>
+        <p class="hint">The game folder mode leaves partial files after a crash. Applies to the next extraction.</p>
+      </fieldset>
+
       <fieldset>
         <legend>Download window</legend>
         <label class="check">

@@ -2,24 +2,27 @@
      progress bar, game buttons, and the list of its files. -->
 <script lang="ts">
   import * as api from "../api";
-  import type { GameView, Schedule } from "../api";
+  import type { DeleteMode, GameView, Schedule } from "../api";
   import { gameAccent } from "../color";
   import { DASH, formatBytes, formatDuration, formatPercent, formatSpeed } from "../format";
   import {
     barSegments,
     gameBytes,
+    gameExtraction,
     gamePercent,
     gameSecondsLeft,
     gameSpeed,
     gameStatus,
+    hasArchive,
     primaryAction,
   } from "../status";
-  import type { PrimaryAction, Speeds } from "../status";
+  import type { BarSegment, ExtractAction, PrimaryAction, Speeds } from "../status";
   import { originLine, originTooltip } from "../origin";
   import { windowLabel } from "../window";
   import type { RemoveRequest, Run } from "../ui";
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
+  import PasswordDialog from "./PasswordDialog.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
@@ -39,8 +42,24 @@
 
   const accent = $derived(gameAccent(game));
   const files = $derived(game.files);
-  const segments = $derived(barSegments(files));
-  const fraction = $derived(gamePercent(files));
+  const extraction = $derived(gameExtraction(game));
+  /** While extracting, the bar shows the extraction percent in its own colour instead of the download. */
+  const segments = $derived<BarSegment[]>(
+    extraction?.percent != null
+      ? [{ key: "extracting", fraction: extraction.percent / 100, minMark: false }]
+      : barSegments(files),
+  );
+  const fraction = $derived(extraction?.percent != null ? extraction.percent / 100 : gamePercent(files));
+  const failureMessage = $derived(game.extraction.state === "failed" ? game.extraction.message : null);
+  /** The delete switch only matters while there is something to delete. */
+  const showDeleteSwitch = $derived(
+    hasArchive(files) && !(game.extraction.state === "done" && game.extraction.archives_removed),
+  );
+  let passwordOpen = $state(false);
+  // The dialog only makes sense while the backend asks for a password.
+  $effect(() => {
+    if (extraction?.action !== "password") passwordOpen = false;
+  });
   const bytes = $derived(gameBytes(files));
   const primary = $derived(primaryAction(files));
   const waiting = $derived(gameStatus(files) === "WaitingForUser");
@@ -60,6 +79,25 @@
     if (action === "pause") void run(() => api.pause(target));
     else if (action === "resume") void run(() => api.start(target));
     else void run(() => api.retry(target));
+  }
+
+  const EXTRACT_LABEL: Record<ExtractAction, string> = {
+    extract: "EXTRACT",
+    cancel: "CANCEL EXTRACTING",
+    retry: "RETRY EXTRACT",
+    password: "ENTER PASSWORD",
+  };
+
+  const DELETE_MODES: { mode: DeleteMode; label: string }[] = [
+    { mode: "after_all", label: "After all extraction" },
+    { mode: "after_each_set", label: "After each archive set" },
+  ];
+
+  /** Runs the game's extraction button; a password request opens the dialog first. */
+  function runExtract(action: ExtractAction): void {
+    if (action === "password") passwordOpen = true;
+    else if (action === "cancel") void run(() => api.cancelExtract(game.id));
+    else void run(() => api.extract(game.id, null));
   }
 </script>
 
@@ -135,6 +173,15 @@
         </p>
       </div>
 
+      {#if extraction && extraction.word !== "done"}
+        <div class="extraction">
+          <p class="state" style="color: var(--st-{extraction.key}-text)">{extraction.word}</p>
+          {#if failureMessage}
+            <p class="hint failure" title={failureMessage}>{failureMessage}</p>
+          {/if}
+        </div>
+      {/if}
+
       {#if waiting}
         <p class="waiting">
           The browser needs a click to get the next file.
@@ -158,6 +205,12 @@
             {PRIMARY_LABEL[primary]}
           </button>
         {/if}
+        {#if extraction?.action}
+          {@const action = extraction.action}
+          <button type="button" class:primary={action !== "cancel"} onclick={() => runExtract(action)}>
+            {EXTRACT_LABEL[action]}
+          </button>
+        {/if}
         <button type="button" onclick={() => void run(() => api.openFolder(game.id))}>
           OPEN FOLDER
         </button>
@@ -171,6 +224,18 @@
           {game.scheduled ? "SCHEDULED" : "NOT SCHEDULED"}
           <span class="window num">{windowLabel(schedule)}</span>
         </button>
+        {#if showDeleteSwitch}
+          <button
+            type="button"
+            class:armed={game.delete_archives}
+            aria-pressed={game.delete_archives}
+            aria-describedby="delete-archives-hint"
+            onclick={() => void run(() => api.setGameDeleteArchives(game.id, !game.delete_archives))}
+          >
+            DELETE ARCHIVES AFTER EXTRACTING
+            <span class="window num">{game.delete_archives ? "ON" : "OFF"}</span>
+          </button>
+        {/if}
         <button
           type="button"
           title="Shortcut: Delete"
@@ -183,9 +248,35 @@
       {#if scheduleLocked}
         <p class="hint" id="schedule-hint">Turn on the download window in Settings first</p>
       {/if}
+      {#if showDeleteSwitch}
+        <p class="hint" id="delete-archives-hint">
+          Permanently deletes the archive files once extraction succeeds.
+        </p>
+      {/if}
+      {#if showDeleteSwitch && game.delete_archives}
+        <fieldset class="delete-mode">
+          <legend>Delete archives</legend>
+          {#each DELETE_MODES as option (option.mode)}
+            <label>
+              <input
+                type="radio"
+                name="delete-mode-{game.id}"
+                value={option.mode}
+                checked={game.delete_mode === option.mode}
+                onchange={() => void run(() => api.setGameDeleteMode(game.id, option.mode))}
+              />
+              {option.label}
+            </label>
+          {/each}
+          <p class="hint">
+            After each archive set frees space sooner, but an earlier set stays deleted if a later one fails.
+          </p>
+        </fieldset>
+      {/if}
     </div>
 
     <FileList {files} {speeds} {opensAt} {run} {onRemove} />
+    <PasswordDialog open={passwordOpen} {game} {run} onClose={() => (passwordOpen = false)} />
   {/if}
 </section>
 
@@ -381,5 +472,55 @@
     margin: 0;
     color: var(--text-muted);
     font-size: var(--fs-small);
+  }
+
+  /* Switch on: a full-strength outline, neutral because status colours mark state, not options. */
+  .buttons .armed,
+  .buttons .armed:hover {
+    border-color: var(--text);
+    color: var(--text);
+  }
+
+  .delete-mode {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2) var(--sp-4);
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  .delete-mode legend {
+    padding: 0;
+    margin-bottom: var(--sp-1);
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+  }
+
+  .delete-mode label {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .extraction {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
+  .state {
+    margin: 0;
+  }
+
+  .failure {
+    align-self: flex-start;
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-line-clamp: 3;
+    line-clamp: 3;
+    -webkit-box-orient: vertical;
+    overflow-wrap: anywhere;
   }
 </style>

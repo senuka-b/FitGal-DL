@@ -21,6 +21,7 @@ use url::Url;
 use super::{SCHEMA_VERSION, read_schema_version, refuse_newer};
 use crate::download::Destination;
 use crate::error::StoreError;
+use crate::extract::{DeleteMode, Extraction};
 use crate::links::{ParsedLink, parse_link};
 use crate::queue::state::status_after_restart;
 use crate::queue::{FailReason, File, FileId, FileStatus, Game, GameId, Origin};
@@ -59,6 +60,27 @@ struct StoredGame {
     /// saved before scheduling existed, and omitted when false.
     #[serde(default, skip_serializing_if = "is_false")]
     scheduled: bool,
+    /// The unpacking layer. Absent in files saved before extraction existed and
+    /// omitted when `not_started`; an unreadable value loads as `not_started`
+    /// (see [`lenient_extraction`]).
+    #[serde(
+        default = "not_started",
+        skip_serializing_if = "is_not_started",
+        deserialize_with = "lenient_extraction"
+    )]
+    extraction: Extraction,
+    /// True if the archives are deleted after a successful extraction. Absent
+    /// in older files and omitted when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    delete_archives: bool,
+    /// When the archives are deleted. Omitted for the default `after_all`; an
+    /// unreadable value loads as `after_all` (see [`lenient_delete_mode`]).
+    #[serde(
+        default,
+        skip_serializing_if = "is_default_mode",
+        deserialize_with = "lenient_delete_mode"
+    )]
+    delete_mode: DeleteMode,
     files: Vec<StoredFile>,
 }
 
@@ -128,6 +150,63 @@ where
         Err(_) => {
             tracing::warn!("unknown game origin; loading the game without it");
             Ok(None)
+        }
+    }
+}
+
+/// The extraction state of a game that has none stored.
+fn not_started() -> Extraction {
+    Extraction::NotStarted
+}
+
+/// Serde helper: leave `not_started` out of the file.
+fn is_not_started(extraction: &Extraction) -> bool {
+    *extraction == Extraction::NotStarted
+}
+
+/// Reads a game's extraction state without ever failing the whole file: a
+/// value this build cannot read (for example a state added by a later
+/// version) is logged and loads as `not_started`, so the game and its files
+/// are kept. A stored `extracting` (never written by this build) loads as
+/// `interrupted`, since nothing is running after a restart.
+fn lenient_extraction<'de, D>(deserializer: D) -> Result<Extraction, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(Extraction::NotStarted);
+    };
+    match serde_json::from_value::<Extraction>(value) {
+        Ok(extraction) => Ok(extraction.for_saving()),
+        Err(_) => {
+            tracing::warn!("unknown extraction state; loading the game as not started");
+            Ok(Extraction::NotStarted)
+        }
+    }
+}
+
+/// Serde helper: leave the default `after_all` out of the file.
+fn is_default_mode(mode: &DeleteMode) -> bool {
+    *mode == DeleteMode::AfterAll
+}
+
+/// Reads a game's delete mode without ever failing the whole file: a value
+/// this build cannot read is logged and loads as `after_all`, the mode that
+/// deletes nothing until every set has unpacked.
+fn lenient_delete_mode<'de, D>(deserializer: D) -> Result<DeleteMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(DeleteMode::AfterAll);
+    };
+    match serde_json::from_value::<DeleteMode>(value) {
+        Ok(mode) => Ok(mode),
+        Err(_) => {
+            tracing::warn!("unknown delete mode; loading the game as after_all");
+            Ok(DeleteMode::AfterAll)
         }
     }
 }
@@ -227,6 +306,9 @@ fn store_game(game: &Game) -> StoredGame {
         created_at: game.created_at,
         origin: game.origin.as_ref().map(StoredOrigin::from),
         scheduled: game.scheduled,
+        extraction: game.extraction.for_saving(),
+        delete_archives: game.delete_archives,
+        delete_mode: game.delete_mode,
         files: game
             .files
             .iter()
@@ -298,10 +380,18 @@ fn start_empty_after_corruption(path: &Path) -> Result<Vec<Game>, StoreError> {
 
 fn restore_game(stored: StoredGame) -> Game {
     let scheduled: bool = stored.scheduled;
+    // Once the archives are deleted their files are meant to be gone: the disk
+    // must not be used to repair them.
+    let archives_removed: bool = matches!(
+        stored.extraction,
+        Extraction::Done {
+            archives_removed: true
+        }
+    );
     let files: Vec<File> = stored
         .files
         .into_iter()
-        .filter_map(|file| restore_file(file, &stored.folder, scheduled))
+        .filter_map(|file| restore_file(file, &stored.folder, scheduled, archives_removed))
         .collect();
     Game {
         id: stored.id,
@@ -310,6 +400,9 @@ fn restore_game(stored: StoredGame) -> Game {
         created_at: stored.created_at,
         origin: stored.origin.and_then(StoredOrigin::into_origin),
         scheduled,
+        extraction: stored.extraction,
+        delete_archives: stored.delete_archives,
+        delete_mode: stored.delete_mode,
         files,
     }
 }
@@ -326,7 +419,12 @@ fn restore_game(stored: StoredGame) -> Game {
 ///
 /// Returns `None` only if even the placeholder link cannot be built, which
 /// would be a bug; the file is then dropped with an error log.
-fn restore_file(stored: StoredFile, folder: &Path, scheduled: bool) -> Option<File> {
+fn restore_file(
+    stored: StoredFile,
+    folder: &Path,
+    scheduled: bool,
+    archives_removed: bool,
+) -> Option<File> {
     let (link, parse_error): (ParsedLink, Option<String>) = match parse_link(&stored.link) {
         Ok(link) => (link, None),
         Err(error) => match parse_link(UNREADABLE_LINK) {
@@ -354,6 +452,7 @@ fn restore_file(stored: StoredFile, folder: &Path, scheduled: bool) -> Option<Fi
             }
             file.last_error = Some(format!("the saved link could not be read: {}", stored.link));
         }
+        None if archives_removed => {}
         None => recover_from_disk(&mut file, folder),
     }
     Some(file)
@@ -1023,6 +1122,249 @@ mod tests {
         let loaded = load_state(dir.path()).unwrap();
 
         assert_eq!(only_file(&loaded).status, FileStatus::WaitingForSchedule);
+    }
+
+    use crate::extract::ExtractFailure;
+
+    /// The saved JSON of one game.
+    fn saved_game_json(game: &Game) -> serde_json::Value {
+        let value: serde_json::Value =
+            serde_json::from_slice(&encode_state(std::slice::from_ref(game)).unwrap()).unwrap();
+        value["games"][0].clone()
+    }
+
+    /// Writes one game's JSON, after `edit` changed the saved value, and loads it.
+    fn load_edited(game: &Game, edit: impl FnOnce(&mut serde_json::Value)) -> Vec<Game> {
+        let dir = TempDir::new().unwrap();
+        let mut value: serde_json::Value =
+            serde_json::from_slice(&encode_state(std::slice::from_ref(game)).unwrap()).unwrap();
+        edit(&mut value["games"][0]);
+        std::fs::write(
+            dir.path().join(STATE_FILE),
+            serde_json::to_vec(&value).unwrap(),
+        )
+        .unwrap();
+        load_state(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn an_old_file_without_extraction_loads_as_not_started() {
+        let game = game_with_file(Path::new("/g"), FileStatus::Done, 9, Some(9));
+
+        let loaded = load_edited(&game, |value| {
+            let object = value.as_object_mut().unwrap();
+            object.remove("extraction");
+            object.remove("delete_archives");
+        });
+
+        assert_eq!(loaded[0].extraction, Extraction::NotStarted);
+        assert!(!loaded[0].delete_archives);
+        assert_eq!(loaded[0].files.len(), 1);
+    }
+
+    #[test]
+    fn each_extraction_state_round_trips() {
+        let dir = TempDir::new().unwrap();
+        let states = [
+            Extraction::NotStarted,
+            Extraction::Interrupted,
+            Extraction::Done {
+                archives_removed: false,
+            },
+            Extraction::Done {
+                archives_removed: true,
+            },
+            Extraction::Failed {
+                reason: ExtractFailure::NeedsPassword,
+                message: "m".to_string(),
+            },
+        ];
+        for state in states {
+            let mut game = game_with_file(dir.path(), FileStatus::Done, 9, Some(9));
+            game.extraction = state.clone();
+            let saved = saved_game_json(&game);
+            if state == Extraction::NotStarted {
+                assert!(saved.get("extraction").is_none(), "{saved}");
+            }
+            write_state(dir.path(), std::slice::from_ref(&game));
+
+            let loaded = load_state(dir.path()).unwrap();
+
+            assert_eq!(loaded, vec![game], "{state:?}");
+        }
+    }
+
+    #[test]
+    fn extraction_is_saved_as_a_tag() {
+        let mut game = game_with_file(Path::new("/g"), FileStatus::Done, 9, Some(9));
+        game.extraction = Extraction::Failed {
+            reason: ExtractFailure::NeedsPassword,
+            message: "m".to_string(),
+        };
+
+        let saved = saved_game_json(&game);
+
+        assert_eq!(
+            saved["extraction"],
+            serde_json::json!({"state": "failed", "reason": "needs_password", "message": "m"})
+        );
+    }
+
+    #[test]
+    fn extracting_is_saved_as_interrupted() {
+        let mut game = game_with_file(Path::new("/g"), FileStatus::Done, 9, Some(9));
+        game.extraction = Extraction::Extracting { percent: 40 };
+
+        let saved = saved_game_json(&game);
+
+        assert_eq!(
+            saved["extraction"],
+            serde_json::json!({"state": "interrupted"})
+        );
+    }
+
+    #[test]
+    fn a_stored_extracting_loads_as_interrupted() {
+        let game = game_with_file(Path::new("/g"), FileStatus::Done, 9, Some(9));
+
+        let loaded = load_edited(&game, |value| {
+            value["extraction"] = serde_json::json!({"state": "extracting", "percent": 40});
+        });
+
+        assert_eq!(loaded[0].extraction, Extraction::Interrupted);
+    }
+
+    #[test]
+    fn an_unknown_extraction_value_loads_as_not_started() {
+        let game = game_with_file(Path::new("/g"), FileStatus::Done, 9, Some(9));
+        let bad_values = [
+            serde_json::json!({"state": "from_the_future"}),
+            serde_json::json!({"state": "failed", "reason": "new_reason", "message": "m"}),
+            serde_json::json!({"state": "failed"}),
+            serde_json::json!("done"),
+            serde_json::json!(7),
+            serde_json::Value::Null,
+        ];
+        for bad in bad_values {
+            let loaded = load_edited(&game, |value| value["extraction"] = bad.clone());
+
+            assert_eq!(loaded.len(), 1, "{bad}");
+            assert_eq!(loaded[0].extraction, Extraction::NotStarted, "{bad}");
+            assert_eq!(loaded[0].files.len(), 1, "{bad}");
+        }
+    }
+
+    #[test]
+    fn delete_archives_round_trips_and_is_omitted_when_false() {
+        let dir = TempDir::new().unwrap();
+        let mut game = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        assert!(saved_game_json(&game).get("delete_archives").is_none());
+
+        game.delete_archives = true;
+        assert_eq!(saved_game_json(&game)["delete_archives"], true);
+        write_state(dir.path(), std::slice::from_ref(&game));
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert!(loaded[0].delete_archives);
+    }
+
+    #[test]
+    fn delete_mode_round_trips_and_is_omitted_for_after_all() {
+        let dir = TempDir::new().unwrap();
+        let mut game = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        assert!(saved_game_json(&game).get("delete_mode").is_none());
+
+        game.delete_mode = DeleteMode::AfterEachSet;
+        assert_eq!(saved_game_json(&game)["delete_mode"], "after_each_set");
+        write_state(dir.path(), std::slice::from_ref(&game));
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded[0].delete_mode, DeleteMode::AfterEachSet);
+    }
+
+    #[test]
+    fn unknown_delete_mode_loads_as_after_all() {
+        let mut game = game_with_file(Path::new("/g"), FileStatus::Done, 9, Some(9));
+        game.delete_mode = DeleteMode::AfterEachSet;
+        for bad in [
+            serde_json::json!("after_the_flood"),
+            serde_json::json!(7),
+            serde_json::json!({"mode": "x"}),
+            serde_json::Value::Null,
+        ] {
+            let loaded = load_edited(&game, |value| {
+                value["delete_mode"] = bad.clone();
+            });
+
+            assert_eq!(loaded[0].delete_mode, DeleteMode::AfterAll, "{bad}");
+            assert_eq!(loaded[0].files.len(), 1);
+        }
+    }
+
+    #[test]
+    fn archives_removed_games_keep_their_done_files_after_recovery() {
+        // The archives are gone on purpose: neither the missing bytes nor a
+        // stray `.part` may change the files of a cleaned-up game.
+        let dir = TempDir::new().unwrap();
+        let mut done = game_with_file(dir.path(), FileStatus::Done, 9, Some(9));
+        done.files[0].last_error = Some("kept".to_string());
+        done.extraction = Extraction::Done {
+            archives_removed: true,
+        };
+        std::fs::write(dir.path().join("a.rar.part"), [0u8; 3]).unwrap();
+        write_state(dir.path(), std::slice::from_ref(&done));
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded, vec![done]);
+    }
+
+    #[test]
+    fn a_normal_game_still_gets_disk_recovery() {
+        // A game whose extraction is Done but whose archives were kept (and any
+        // other game) is still repaired from the disk: a finished download that
+        // was never recorded becomes Done, a `.part` sets `bytes_done`.
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.rar"), [0u8; 100]).unwrap();
+        for extraction in [
+            Extraction::NotStarted,
+            Extraction::Done {
+                archives_removed: false,
+            },
+        ] {
+            let mut game = game_with_file(dir.path(), FileStatus::Downloading, 60, Some(100));
+            game.extraction = extraction.clone();
+            write_state(dir.path(), std::slice::from_ref(&game));
+
+            let loaded = load_state(dir.path()).unwrap();
+
+            assert_eq!(
+                only_file(&loaded).status,
+                FileStatus::Done,
+                "{extraction:?}"
+            );
+            assert_eq!(only_file(&loaded).bytes_done, 100, "{extraction:?}");
+        }
+    }
+
+    #[test]
+    fn an_archives_removed_game_skips_recovery_but_a_normal_one_does_not() {
+        // Same on-disk situation, only the extraction state differs.
+        let dir = TempDir::new().unwrap();
+        std::fs::write(dir.path().join("a.rar"), [0u8; 100]).unwrap();
+        let mut removed = game_with_file(dir.path(), FileStatus::Paused, 5, Some(100));
+        removed.extraction = Extraction::Done {
+            archives_removed: true,
+        };
+        let normal = game_with_file(dir.path(), FileStatus::Paused, 5, Some(100));
+        write_state(dir.path(), &[removed, normal]);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(only_file(&loaded[..1]).status, FileStatus::Paused);
+        assert_eq!(only_file(&loaded[1..]).status, FileStatus::Done);
     }
 
     /// Gathers every string that starts with `http`, and every object key.

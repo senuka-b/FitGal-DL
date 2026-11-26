@@ -17,6 +17,7 @@ use super::state::GameStatus;
 use super::worker::{ResolverClient, WorkerEvent};
 use super::{FileId, FileStatus, GameId, Origin};
 use crate::download::RetryPolicy;
+use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor, Password};
 use crate::links::ParsedLink;
 use crate::window::{Clock, Schedule};
 
@@ -77,6 +78,41 @@ pub enum Command {
         /// The new value.
         scheduled: bool,
     },
+    /// Unpack a game whose files are all `Done`. Ignored while the game is
+    /// being removed, already extracting, has no archive, or its archives
+    /// were removed after an earlier success. Works from every other state.
+    Extract {
+        /// The game.
+        game: GameId,
+        /// The archive password, if the user gave one. Moved into the
+        /// extraction task and dropped after the run; never stored.
+        password: Option<Password>,
+    },
+    /// Stop a running extraction; the game goes back to `NotStarted`.
+    CancelExtract(GameId),
+    /// Replace the extraction settings. The queue keeps them in memory only
+    /// (the settings file is the app shell's).
+    SetExtractOptions {
+        /// Start unpacking by itself when a game's last file is done.
+        auto_extract: bool,
+        /// Where unpacked files go, for the runs that start from now on.
+        target: ExtractTarget,
+    },
+    /// Turn a game's "delete the archives after unpacking" switch on or off.
+    SetGameDeleteArchives {
+        /// The game.
+        game: GameId,
+        /// The new value, used by the next run.
+        delete_archives: bool,
+    },
+    /// Choose when a game's archives are deleted (only used while its
+    /// `delete_archives` switch is on).
+    SetGameDeleteMode {
+        /// The game.
+        game: GameId,
+        /// The new mode, used by the next run.
+        mode: DeleteMode,
+    },
     /// Ask for a copy of everything.
     Snapshot(oneshot::Sender<QueueSnapshot>),
     /// Pause everything, wait for the tasks to stop, save and stop the manager.
@@ -133,6 +169,13 @@ pub enum QueueEvent {
     Progress(Vec<FileProgress>),
     /// `Some(file)` while that file needs a human click in the browser window.
     ResolverWaiting(Option<FileId>),
+    /// A running extraction reached a new percent (coalesced, at most every 250 ms).
+    ExtractProgress {
+        /// The game being unpacked.
+        game: GameId,
+        /// Progress, 0 to 100.
+        percent: u8,
+    },
 }
 
 /// A copy of one file, safe to hand to a UI.
@@ -184,6 +227,12 @@ pub struct GameView {
     pub release: Option<String>,
     /// True if the game only downloads while the download window is open.
     pub scheduled: bool,
+    /// The unpacking layer; the UI shows it once the status is `Done`.
+    pub extraction: Extraction,
+    /// True if the archives are deleted after a successful extraction.
+    pub delete_archives: bool,
+    /// When the archives are deleted; only used while `delete_archives` is on.
+    pub delete_mode: DeleteMode,
 }
 
 /// The numbers that change while a file downloads.
@@ -232,6 +281,12 @@ pub struct QueueConfig<F> {
     pub schedule: Schedule,
     /// Where the queue reads the local time from.
     pub clock: Arc<dyn Clock>,
+    /// Unpacks archives. Shared by every extraction.
+    pub extractor: Arc<dyn Extractor>,
+    /// Start unpacking by itself when a game's last file is done.
+    pub auto_extract: bool,
+    /// Where unpacked files go (the settings file owns it).
+    pub extract_target: ExtractTarget,
 }
 
 /// How to talk to the queue. Cheap to clone; every clone reaches the same manager.
@@ -324,6 +379,58 @@ impl QueueHandle {
     ) -> Result<(), QueueError> {
         self.send(Command::SetGameScheduled { game, scheduled })
             .await
+    }
+
+    /// Unpacks a finished game (see [`Command::Extract`]). The password is
+    /// wrapped so it never shows up in a `Debug` print.
+    pub async fn extract(&self, game: GameId, password: Option<String>) -> Result<(), QueueError> {
+        self.send(Command::Extract {
+            game,
+            password: password.map(Password::new),
+        })
+        .await
+    }
+
+    /// Stops a running extraction (see [`Command::CancelExtract`]).
+    pub async fn cancel_extract(&self, game: GameId) -> Result<(), QueueError> {
+        self.send(Command::CancelExtract(game)).await
+    }
+
+    /// Replaces the extraction settings (see [`Command::SetExtractOptions`]).
+    pub async fn set_extract_options(
+        &self,
+        auto_extract: bool,
+        target: ExtractTarget,
+    ) -> Result<(), QueueError> {
+        self.send(Command::SetExtractOptions {
+            auto_extract,
+            target,
+        })
+        .await
+    }
+
+    /// Switches a game's archive cleanup on or off (see
+    /// [`Command::SetGameDeleteArchives`]).
+    pub async fn set_game_delete_archives(
+        &self,
+        game: GameId,
+        delete_archives: bool,
+    ) -> Result<(), QueueError> {
+        self.send(Command::SetGameDeleteArchives {
+            game,
+            delete_archives,
+        })
+        .await
+    }
+
+    /// Chooses when a game's archives are deleted (see
+    /// [`Command::SetGameDeleteMode`]).
+    pub async fn set_game_delete_mode(
+        &self,
+        game: GameId,
+        mode: DeleteMode,
+    ) -> Result<(), QueueError> {
+        self.send(Command::SetGameDeleteMode { game, mode }).await
     }
 
     /// A copy of everything, taken after every command sent before this one.

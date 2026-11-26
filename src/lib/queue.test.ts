@@ -31,6 +31,9 @@ function game(id: string, files: FileView[]): GameView {
     origin: null,
     release: null,
     scheduled: false,
+    extraction: { state: "not_started" },
+    delete_archives: false,
+    delete_mode: "after_all",
   };
 }
 
@@ -252,5 +255,22 @@ describe("Queue", () => {
     queue.disconnect();
     expect(fake.unlistenEvent).toHaveBeenCalledTimes(1);
     expect(fake.unlistenResync).toHaveBeenCalledTimes(1);
+  });
+
+  it("extract_progress_event_updates_percent", async () => {
+    const fake = fakeSource();
+    const queue = new Queue(fake.source, () => {});
+    const connecting = queue.connect();
+    await tick();
+    const extracting = { ...game("g1", [file("a", "Done")]), extraction: { state: "extracting" as const, percent: 0 } };
+    fake.pending[0].resolve(snap([extracting, game("g2", [])]));
+    await connecting;
+    fake.emit({ ExtractProgress: { game: "g1", percent: 42 } });
+    expect(queue.games[0].extraction).toEqual({ state: "extracting", percent: 42 });
+    // Late progress for a game that is no longer extracting, or is gone, changes nothing.
+    fake.emit({ ExtractProgress: { game: "g2", percent: 10 } });
+    expect(queue.games[1].extraction).toEqual({ state: "not_started" });
+    fake.emit({ ExtractProgress: { game: "nope", percent: 10 } });
+    expect(queue.games.length).toBe(2);
   });
 });

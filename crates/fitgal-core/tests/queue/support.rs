@@ -411,6 +411,9 @@ pub async fn start_queue_configured(
         save_counter,
         schedule,
         clock,
+        extractor: Arc::new(fitgal_core::extract::ToolExtractor::new()),
+        auto_extract: false,
+        extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
     })
     .await
     .unwrap();

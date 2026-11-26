@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{SCHEMA_VERSION, read_schema_version, refuse_newer, write_atomic};
 use crate::error::StoreError;
+use crate::extract::ExtractTarget;
 use crate::window::Schedule;
 
 /// The settings file's name inside the app-data folder.
@@ -51,6 +52,10 @@ pub struct Settings {
     pub notifications: bool,
     /// The daily download window for scheduled games.
     pub schedule: Schedule,
+    /// Unpack a game by itself once its last file is done.
+    pub auto_extract: bool,
+    /// Where unpacked files go.
+    pub extract_target: ExtractTarget,
 }
 
 impl Default for Settings {
@@ -63,6 +68,8 @@ impl Default for Settings {
             show_browser: false,
             notifications: true,
             schedule: Schedule::default(),
+            auto_extract: true,
+            extract_target: ExtractTarget::default(),
         }
     }
 }
@@ -130,6 +137,7 @@ pub fn save_settings(dir: &Path, settings: &Settings) -> Result<(), StoreError> 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::extract::ExtractTarget;
     use tempfile::TempDir;
 
     fn write_file(dir: &TempDir, text: &str) {
@@ -146,6 +154,44 @@ mod tests {
         assert!(!settings.show_browser);
         assert_eq!(settings.download_root, None);
         assert_eq!(settings.browser_path, None);
+    }
+
+    #[test]
+    fn defaults_include_extraction_options() {
+        let settings = Settings::default();
+
+        assert!(settings.auto_extract);
+        assert_eq!(settings.extract_target, ExtractTarget::Subfolder);
+    }
+
+    #[test]
+    fn old_settings_file_gets_extraction_defaults() {
+        let dir = TempDir::new().unwrap();
+        write_file(&dir, r#"{"schema_version":1,"max_concurrent":4}"#);
+
+        let settings = load_settings(dir.path()).unwrap();
+
+        assert_eq!(settings.max_concurrent, 4);
+        assert!(settings.auto_extract);
+        assert_eq!(settings.extract_target, ExtractTarget::Subfolder);
+    }
+
+    #[test]
+    fn extraction_options_round_trip_in_their_json_shape() {
+        let dir = TempDir::new().unwrap();
+        let settings = Settings {
+            auto_extract: false,
+            extract_target: ExtractTarget::InPlace,
+            ..Settings::default()
+        };
+
+        save_settings(dir.path(), &settings).unwrap();
+
+        assert_eq!(load_settings(dir.path()).unwrap(), settings);
+        let bytes = std::fs::read(dir.path().join(SETTINGS_FILE)).unwrap();
+        let written: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(written["auto_extract"], false);
+        assert_eq!(written["extract_target"], "in_place");
     }
 
     #[test]
@@ -185,6 +231,8 @@ mod tests {
                 end_minute: 5 * 60,
                 days: [true, true, true, true, true, false, false],
             },
+            auto_extract: false,
+            extract_target: ExtractTarget::InPlace,
         };
 
         save_settings(&dir.path().join("nested"), &settings).unwrap();
@@ -285,6 +333,8 @@ mod tests {
             show_browser: false,
             notifications: true,
             schedule: Schedule::default(),
+            auto_extract: true,
+            extract_target: ExtractTarget::Subfolder,
         };
 
         save_settings(dir.path(), &settings).unwrap();
@@ -306,7 +356,9 @@ mod tests {
                     "start_minute": 0,
                     "end_minute": 300,
                     "days": [true, true, true, true, true, true, true]
-                }
+                },
+                "auto_extract": true,
+                "extract_target": "subfolder"
             })
         );
     }

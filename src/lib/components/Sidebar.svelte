@@ -2,7 +2,7 @@
 <script lang="ts">
   import type { GameId, GameView } from "../api";
   import { gameAccent } from "../color";
-  import { barSegments, gamePercent, sidebarLine, type Speeds } from "../status";
+  import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
   import Cover from "./Cover.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
@@ -27,7 +27,7 @@
 
   <ul aria-label="Games">
     {#each games as game (game.id)}
-      {@const line = sidebarLine(game.files, speeds, opensAt)}
+      {@const line = gameSidebarLine(game, speeds, opensAt)}
       {@const accent = gameAccent(game)}
       <li>
         <button
