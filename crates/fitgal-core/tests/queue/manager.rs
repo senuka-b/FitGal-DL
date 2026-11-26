@@ -694,6 +694,8 @@ fn game_holding(folder: &std::path::Path, status: FileStatus, total: Option<u64>
         created_at: 1,
         origin: None,
         scheduled: false,
+        extraction: fitgal_core::extract::Extraction::NotStarted,
+        delete_archives: false,
         files: vec![File {
             id: FileId::new(),
             link: link("a.rar"),

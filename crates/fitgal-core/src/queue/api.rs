@@ -17,6 +17,7 @@ use super::state::GameStatus;
 use super::worker::{ResolverClient, WorkerEvent};
 use super::{FileId, FileStatus, GameId, Origin};
 use crate::download::RetryPolicy;
+use crate::extract::Extraction;
 use crate::links::ParsedLink;
 use crate::window::{Clock, Schedule};
 
@@ -133,6 +134,13 @@ pub enum QueueEvent {
     Progress(Vec<FileProgress>),
     /// `Some(file)` while that file needs a human click in the browser window.
     ResolverWaiting(Option<FileId>),
+    /// A running extraction reached a new percent (coalesced, at most every 250 ms).
+    ExtractProgress {
+        /// The game being unpacked.
+        game: GameId,
+        /// Progress, 0 to 100.
+        percent: u8,
+    },
 }
 
 /// A copy of one file, safe to hand to a UI.
@@ -184,6 +192,10 @@ pub struct GameView {
     pub release: Option<String>,
     /// True if the game only downloads while the download window is open.
     pub scheduled: bool,
+    /// The unpacking layer; the UI shows it once the status is `Done`.
+    pub extraction: Extraction,
+    /// True if the archives are deleted after a successful extraction.
+    pub delete_archives: bool,
 }
 
 /// The numbers that change while a file downloads.

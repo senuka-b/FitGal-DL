@@ -30,6 +30,8 @@ pub use manager::spawn_queue;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+
+use crate::extract::Extraction;
 use url::Url;
 use uuid::Uuid;
 
@@ -111,6 +113,10 @@ pub struct Game {
     pub origin: Option<Origin>,
     /// True if the game only downloads while the download window is open.
     pub scheduled: bool,
+    /// The unpacking layer, shown once the downloads are done.
+    pub extraction: Extraction,
+    /// True if the archives are deleted after a successful extraction.
+    pub delete_archives: bool,
     /// The files, in the order they were pasted.
     pub files: Vec<File>,
 }
@@ -267,6 +273,8 @@ pub(crate) mod test_support {
             created_at: 0,
             origin: None,
             scheduled: false,
+            extraction: Extraction::NotStarted,
+            delete_archives: false,
             files,
         }
     }

@@ -30,6 +30,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
+use crate::extract::Extraction;
+
 use super::api::{
     AddError, Command, FileProgress, FileView, GameView, QueueConfig, QueueError, QueueEvent,
     QueueHandle, QueueSnapshot, Target,
@@ -363,6 +365,8 @@ where
             created_at: unix_seconds(),
             origin: Some(origin),
             scheduled: false,
+            extraction: Extraction::NotStarted,
+            delete_archives: false,
             files,
         };
         let id: GameId = game.id;
@@ -1171,6 +1175,8 @@ fn game_view(game: &Game) -> GameView {
         origin: game.origin.clone(),
         release: batch_release(game.files.iter().map(|file| file.link.filename())),
         scheduled: game.scheduled,
+        extraction: game.extraction.clone(),
+        delete_archives: game.delete_archives,
         files: game
             .files
             .iter()
@@ -1248,6 +1254,18 @@ mod tests {
         })
     }
 
+    #[test]
+    fn game_view_carries_extraction_and_delete_flag() {
+        let mut game = crate::queue::test_support::game(Vec::new());
+        game.extraction = Extraction::Extracting { percent: 42 };
+        game.delete_archives = true;
+
+        let view = game_view(&game);
+
+        assert_eq!(view.extraction, Extraction::Extracting { percent: 42 });
+        assert!(view.delete_archives);
+    }
+
     /// One file with this status, whose task has `stop` recorded and whose
     /// progress was last seen as `last_seen`.
     fn fixture(status: FileStatus, stop: Option<StopIntent>, last_seen: Progress) -> Fixture {
@@ -1268,6 +1286,8 @@ mod tests {
             created_at: 0,
             origin: None,
             scheduled: false,
+            extraction: Extraction::NotStarted,
+            delete_archives: false,
             files: vec![file],
         };
         let (event_sender, _worker_events) = mpsc::unbounded_channel();
