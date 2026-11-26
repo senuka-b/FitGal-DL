@@ -335,18 +335,27 @@ where
         }
     }
 
-    /// Files are about to leave `games` (each game loses at least one), or a
-    /// game gained files: the unpacked state is out of date. A run is stopped
-    /// with `Reset` and the game goes back to `NotStarted`, so the UI offers
-    /// UNPACK again once the files are done. The unpacked output stays on
-    /// disk. A game that is about to be dropped needs no state change.
+    /// Files are about to leave `games` (each game loses at least one): a run
+    /// is stopped with `Reset` and the game goes back to `NotStarted`, so the UI
+    /// offers UNPACK again once the files are done. A finished `Done` stays as
+    /// it is: the unpacked output on disk is still what it was. The output
+    /// stays on disk either way. A game that is about to be dropped needs no
+    /// state change.
     pub(super) fn extractions_before_file_removal(&mut self, games: &[GameId]) {
         for &game in games {
-            self.stop_extraction(game, ExtractStop::Reset);
-            if !self.pending_game_removal.contains(&game) {
+            let stopped = self.stop_extraction(game, ExtractStop::Reset);
+            if stopped && !self.pending_game_removal.contains(&game) {
                 self.set_extraction(game, Extraction::NotStarted);
             }
         }
+    }
+
+    /// A game gained files: its unpacked state is out of date. A run is
+    /// stopped with `Reset` and the game goes back to `NotStarted`, so the UI
+    /// offers UNPACK again once the files are done.
+    pub(super) fn extraction_after_links_added(&mut self, game: GameId) {
+        self.stop_extraction(game, ExtractStop::Reset);
+        self.set_extraction(game, Extraction::NotStarted);
     }
 
     fn extraction_before_game_removal(&mut self, game_id: GameId, delete_files: bool) {

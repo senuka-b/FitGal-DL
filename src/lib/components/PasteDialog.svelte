@@ -54,8 +54,6 @@
   let choosing = $state(false);
   /** The "Only download in the schedule window" switch; applies to every game added. */
   let scheduled = $state(false);
-  /** A message shown under the rows, such as "nothing new" after adding to a game. */
-  let notice = $state("");
 
   /** What each page answered, by page URL, for the whole dialog session. */
   const known = new Map<string, FetchedPage>();
@@ -108,7 +106,6 @@
     untrack(() => {
       if (lastTarget !== undefined && lastTarget !== target) reset();
       lastTarget = target;
-      notice = "";
     });
   });
 
@@ -119,7 +116,6 @@
     clearTimeout(timer);
     timer = undefined;
     const current = ++parseCount;
-    notice = "";
     if (text.trim() === "") {
       result = null;
       error = "";
@@ -241,7 +237,6 @@
     folder = "";
     error = "";
     addError = "";
-    notice = "";
     unchecked = new Set();
     scheduled = false;
     choosing = false;
@@ -298,26 +293,18 @@
     }
   }
 
-  /**
-   * Adds the checked links to the game `addTo`. When every link was already in
-   * the game nothing is added: the dialog stays open and says so.
-   */
+  /** Adds the checked links to the game `addTo`; the dialog closes once they are added. */
   async function addToGame(selection: ReadonlySet<string>): Promise<void> {
     if (addTo === null || adding || busy) return;
     const links = chosen(review[0]?.files ?? [], selection);
     if (links.length === 0) return;
     adding = true;
     addError = "";
-    notice = "";
     try {
-      const { added } = await api.addLinks(addTo.id, links);
+      await api.addLinks(addTo.id, links);
       choosing = false;
-      if (added.length === 0) {
-        notice = "Nothing new: all links are already in this game.";
-      } else {
-        reset();
-        onClose();
-      }
+      reset();
+      onClose();
     } catch (failure) {
       choosing = false;
       addError = api.errorMessage(failure);
@@ -425,8 +412,6 @@
 
     {#if error || addError}
       <p class="error" role="alert">{error || addError}</p>
-    {:else if notice}
-      <p class="summary" role="status">{notice}</p>
     {/if}
 
     <div class="buttons">

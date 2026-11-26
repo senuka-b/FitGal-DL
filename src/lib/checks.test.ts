@@ -2,6 +2,7 @@ import { describe, it, expect } from "vitest";
 import type { FileStatus, FileView, GameView } from "./api";
 import {
   allState,
+  applyClick,
   fileBulk,
   gameBulk,
   linkCopyText,
@@ -39,35 +40,55 @@ const failed: FileStatus = { Failed: "network" };
 
 describe("rangeTo", () => {
   it("range_selects_between_anchor_and_clicked_row_in_both_directions", () => {
-    expect([...rangeTo(order, "b", "d", true)].sort()).toEqual(["b", "c", "d"]);
-    expect([...rangeTo(order, "d", "b", true)].sort()).toEqual(["b", "c", "d"]);
-  });
-
-  it("returns the covered ids whatever `on` is", () => {
-    // The caller passes the current checked set through its own merge; rangeTo
-    // returns only the ids it covers, `on` tells whether they are added or removed.
-    expect([...rangeTo(order, "a", "c", false)].sort()).toEqual(["a", "b", "c"]);
+    expect([...rangeTo(order, "b", "d")].sort()).toEqual(["b", "c", "d"]);
+    expect([...rangeTo(order, "d", "b")].sort()).toEqual(["b", "c", "d"]);
   });
 
   it("range_with_no_anchor_acts_on_the_single_row", () => {
-    expect([...rangeTo(order, null, "c", true)]).toEqual(["c"]);
+    expect([...rangeTo(order, null, "c")]).toEqual(["c"]);
   });
 
   it("acts on the single row when the anchor left the list", () => {
-    expect([...rangeTo(order, "gone", "c", true)]).toEqual(["c"]);
+    expect([...rangeTo(order, "gone", "c")]).toEqual(["c"]);
+  });
+});
+
+describe("applyClick", () => {
+  it("a_plain_click_toggles_and_moves_the_anchor", () => {
+    const first = applyClick(new Set(), null, order, "b", false);
+    expect([...first.checked]).toEqual(["b"]);
+    expect(first.anchor).toBe("b");
+    const second = applyClick(first.checked, first.anchor, order, "d", false);
+    expect([...second.checked].sort()).toEqual(["b", "d"]);
+    expect(second.anchor).toBe("d");
+  });
+
+  it("a_shift_click_checks_the_range_and_keeps_the_anchor", () => {
+    const first = applyClick(new Set(), null, order, "b", false);
+    const next = applyClick(first.checked, first.anchor, order, "d", true);
+    expect([...next.checked].sort()).toEqual(["b", "c", "d"]);
+    expect(next.anchor).toBe("b");
+    // A second Shift-click extends from the same anchor, in the other direction.
+    const again = applyClick(next.checked, next.anchor, order, "a", true);
+    expect([...again.checked].sort()).toEqual(["a", "b", "c", "d"]);
+    expect(again.anchor).toBe("b");
+  });
+
+  it("a_shift_click_on_a_checked_row_unchecks_the_range", () => {
+    const checked = new Set(["a", "b", "c", "d"]);
+    const next = applyClick(checked, "a", order, "c", true);
+    expect([...next.checked]).toEqual(["d"]);
+    expect(next.anchor).toBe("a");
+  });
+
+  it("a_shift_click_with_no_anchor_acts_on_the_row_and_becomes_the_anchor", () => {
+    const next = applyClick(new Set(), null, order, "c", true);
+    expect([...next.checked]).toEqual(["c"]);
+    expect(next.anchor).toBe("c");
   });
 });
 
 describe("toggle", () => {
-  it("a_plain_toggle_moves_the_anchor", () => {
-    // The anchor is the id of the last plain click; a plain click is `toggle`
-    // and a Shift-click starting from that id covers the rows between.
-    const checked = toggle(new Set<string>(), "b");
-    expect([...checked]).toEqual(["b"]);
-    const anchor = "b";
-    expect([...rangeTo(order, anchor, "d", checked.has("d") === false)].sort()).toEqual(["b", "c", "d"]);
-  });
-
   it("removes an id that is already checked and leaves the input alone", () => {
     const input = new Set(["a", "b"]);
     const next = toggle(input, "a");

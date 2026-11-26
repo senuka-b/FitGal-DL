@@ -794,7 +794,7 @@ where
             .collect();
         self.dirty = true;
         // After the append, so the event the reset sends already carries the new files.
-        self.extractions_before_file_removal(&[game_id]);
+        self.extraction_after_links_added(game_id);
         if !reset_emits && let Some(game) = self.games.iter().find(|game| game.id == game_id) {
             self.emit(QueueEvent::GameChanged(game_view(game)));
         }

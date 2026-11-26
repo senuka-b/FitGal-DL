@@ -23,18 +23,39 @@ export function toggle(checked: ReadonlySet<string>, id: string): Set<string> {
 
 /**
  * Ids a Shift-click covers: every row between `anchor` and `id`, inclusive, in
- * list order. `on` is the clicked row's new state; the caller adds the result to
- * its checked set when `on` is true and removes it otherwise. With no anchor, or
- * an anchor that left the list, only the clicked row is covered.
+ * list order. With no anchor, or an anchor that left the list, only the
+ * clicked row is covered.
  */
-export function rangeTo(order: string[], anchor: string | null, id: string, on: boolean): Set<string> {
-  void on;
+export function rangeTo(order: string[], anchor: string | null, id: string): Set<string> {
   const to = order.indexOf(id);
   const from = anchor === null ? -1 : order.indexOf(anchor);
   if (to < 0) return new Set();
   if (from < 0) return new Set([id]);
   const [first, last] = from <= to ? [from, to] : [to, from];
   return new Set(order.slice(first, last + 1));
+}
+
+/**
+ * A click on a row's box. A plain click flips the row and moves the anchor to
+ * it. A Shift-click sets every row from the anchor to the clicked one to the
+ * clicked row's new state and keeps the anchor; with no anchor yet it acts on
+ * the row alone and makes it the anchor.
+ */
+export function applyClick(
+  checked: ReadonlySet<string>,
+  anchor: string | null,
+  order: string[],
+  id: string,
+  shift: boolean,
+): { checked: Set<string>; anchor: string | null } {
+  if (!shift) return { checked: toggle(checked, id), anchor: id };
+  const on = !checked.has(id);
+  const next = new Set(checked);
+  for (const covered of rangeTo(order, anchor, id)) {
+    if (on) next.add(covered);
+    else next.delete(covered);
+  }
+  return { checked: next, anchor: anchor ?? id };
 }
 
 /** State of a check-all box: no row checked, some, or every row of `order`. */

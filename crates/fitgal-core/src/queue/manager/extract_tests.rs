@@ -1461,7 +1461,7 @@ async fn removing_every_file_with_a_download_and_an_unpack_running_waits_for_the
 }
 
 #[tokio::test]
-async fn removing_some_files_resets_extraction_to_not_started() {
+async fn removing_some_files_keeps_a_finished_extraction_done() {
     for delete_files in [false, true] {
         let mut h = harness(&ARCHIVES, false);
         h.manager.games[0].extraction = Extraction::Done {
@@ -1477,13 +1477,38 @@ async fn removing_some_files_resets_extraction_to_not_started() {
 
         assert_eq!(h.manager.games.len(), 1);
         assert_eq!(h.manager.games[0].files.len(), 1);
-        assert_eq!(h.extraction(), Extraction::NotStarted);
+        assert_eq!(
+            h.extraction(),
+            Extraction::Done {
+                archives_removed: false
+            },
+            "a finished unpack stays Done (delete_files = {delete_files})"
+        );
         sleep(Duration::from_millis(100)).await;
         assert!(
             output.join("game.exe").exists(),
             "removing files never deletes the unpacked output (delete_files = {delete_files})"
         );
     }
+}
+
+#[tokio::test]
+async fn removing_some_files_resets_extraction_to_not_started() {
+    let mut h = harness(&ARCHIVES, true);
+    h.fake.hold_until_cancelled();
+    h.manager.extract(h.game, None);
+    let first = h.file_ids()[0];
+
+    let (action, selection) = remove_all(false, vec![first]);
+    h.manager.bulk(action, selection);
+
+    assert_eq!(
+        h.manager.extracting[&h.game].stop,
+        Some(extraction::ExtractStop::Reset)
+    );
+    assert_eq!(h.extraction(), Extraction::NotStarted);
+    h.pump().await;
+    assert_eq!(h.extraction(), Extraction::NotStarted);
 }
 
 #[tokio::test]

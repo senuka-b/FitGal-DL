@@ -168,6 +168,10 @@ Queued → Resolving → (WaitingForUser) → Resolving → Downloading → Veri
 ### 5.4 Queue control and persistence
 - **FR-21.**
   - Per-file actions: start, pause, retry, redownload, remove, open folder, copy error.
+  - Per-file link actions: copy the file's link and replace a dead link (a new link for the same file, checked by the usual link rules); a game also offers copy all links and add links to an existing game.
+  - Multi-select: rows of the file list and games of the sidebar can be checked. Checked files get pause, resume, retry and remove; checked games get pause and resume; each applies in one step. Files and games are never mixed in one selection.
+  - **Removing the last file of a game removes the game** (and its library entry). Removing some files keeps the game; the unpacked output is never deleted by a file removal.
+  - Specified in `docs/specs/2026-11-26-bulk-actions-design.md`.
   - Per-game actions: the same, applied to all of its files.
   - Global actions: pause all and resume all.
   - **New games start with every file `Paused`** until a start is sent, so adding never starts a surprise download **(builder call)**.

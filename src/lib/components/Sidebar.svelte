@@ -10,7 +10,7 @@
   import { coverCache, libraryStore } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import * as api from "../api";
-  import { allState, gameBulk, indeterminate, prune, rangeTo, setAll, toggle } from "../checks";
+  import { allState, applyClick, gameBulk, indeterminate, prune, setAll } from "../checks";
   import type { Run } from "../ui";
 
   interface Props {
@@ -68,18 +68,7 @@
 
   /** A game's box was toggled; with `shift` the range from the anchor takes the box's new state. */
   function check(id: GameId, shift: boolean): void {
-    const on = !checked.has(id);
-    if (shift && anchor !== null) {
-      const next = new Set(checked);
-      for (const item of rangeTo(order, anchor, id, on)) {
-        if (on) next.add(item);
-        else next.delete(item);
-      }
-      checked = next;
-    } else {
-      checked = toggle(checked, id);
-      anchor = id;
-    }
+    ({ checked, anchor } = applyClick(checked, anchor, order, id, shift));
   }
 
   // Set by Shift+Space so the click the browser then sends on key release is ignored.

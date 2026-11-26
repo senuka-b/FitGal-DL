@@ -4,7 +4,7 @@
 <script lang="ts">
   import * as api from "../api";
   import type { FileView } from "../api";
-  import { allState, fileBulk, indeterminate, prune, rangeTo, setAll, toggle } from "../checks";
+  import { allState, applyClick, fileBulk, indeterminate, prune, setAll } from "../checks";
   import type { FileBulkAction } from "../checks";
   import { countSummary } from "../status";
   import type { Speeds } from "../status";
@@ -45,19 +45,7 @@
 
   /** A row's box was clicked: toggle it, or with Shift set the range from the anchor to its new state. */
   function check(id: string, shift: boolean): void {
-    const on = !checked.has(id);
-    if (shift) {
-      const next = new Set(checked);
-      for (const covered of rangeTo(order, anchor, id, on)) {
-        if (on) next.add(covered);
-        else next.delete(covered);
-      }
-      checked = next;
-      if (anchor === null) anchor = id;
-    } else {
-      checked = toggle(checked, id);
-      anchor = id;
-    }
+    ({ checked, anchor } = applyClick(checked, anchor, order, id, shift));
   }
 
   function checkAll(on: boolean): void {

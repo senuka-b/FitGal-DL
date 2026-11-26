@@ -15,7 +15,8 @@ use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
 use fitgal_core::queue::{
-    AddedLinks, BulkAction, FileId, GameId, GameView, Origin, QueueSnapshot, Selection, Target,
+    AddedLinks, BulkAction, FileId, GameId, GameView, Origin, QueueHandle, QueueSnapshot,
+    Selection, Target,
 };
 use fitgal_core::store::Settings;
 use fitgal_core::trust::check_page_trusted;
@@ -315,10 +316,18 @@ pub async fn add_links(
         .iter()
         .map(|raw| parse_link(raw))
         .collect::<Result<_, _>>()?;
-    let added: AddedLinks = state.queue.add_links(game_id, parsed).await?;
+    add_links_and_start(&state.queue, game_id, parsed).await
+}
+
+/// Appends the links to the game, then starts exactly the files that were added.
+async fn add_links_and_start(
+    queue: &QueueHandle,
+    game_id: GameId,
+    links: Vec<ParsedLink>,
+) -> Result<AddedLinks, AppError> {
+    let added: AddedLinks = queue.add_links(game_id, links).await?;
     if !added.added.is_empty() {
-        state
-            .queue
+        queue
             .bulk(BulkAction::Start, Selection::Files(added.added.clone()))
             .await?;
     }
@@ -639,6 +648,104 @@ mod tests {
         };
 
         assert_eq!(clean_origin(origin).unwrap_err().kind, "invalid_origin");
+    }
+
+    /// A browser whose resolve never finishes, so a started file stays `Resolving`.
+    struct HangingBrowser;
+
+    impl fitgal_core::resolve::LinkResolver for HangingBrowser {
+        async fn resolve(
+            &mut self,
+            _link: &ParsedLink,
+        ) -> Result<fitgal_core::resolve::Resolved, fitgal_core::error::ResolveError> {
+            std::future::pending().await
+        }
+    }
+
+    struct HangingLauncher;
+
+    impl fitgal_core::resolve::BrowserLauncher for HangingLauncher {
+        type Browser = HangingBrowser;
+
+        async fn launch(
+            &self,
+            _options: fitgal_core::resolve::ChromeOptions,
+        ) -> Result<HangingBrowser, fitgal_core::error::ResolveError> {
+            Ok(HangingBrowser)
+        }
+
+        fn is_alive(&self, _browser: &HangingBrowser) -> bool {
+            true
+        }
+
+        async fn close(
+            &self,
+            _browser: HangingBrowser,
+        ) -> Result<(), fitgal_core::error::ResolveError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn add_links_starts_only_the_added_file_and_leaves_a_paused_one_paused() {
+        use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+        use fitgal_core::queue::worker::spawn_resolver_worker;
+        use fitgal_core::queue::{FileStatus, QueueConfig, spawn_queue};
+        use fitgal_core::resolve::LazyResolver;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_sender, receiver) = tokio::sync::watch::channel(Settings::default());
+        let resolver =
+            LazyResolver::with_launcher(HangingLauncher, receiver, dir.path().to_path_buf());
+        let (events, worker_events) = tokio::sync::mpsc::unbounded_channel();
+        let (client, _worker) = spawn_resolver_worker(resolver, events);
+        let queue = spawn_queue(QueueConfig {
+            state_dir: dir.path().to_path_buf(),
+            max_concurrent: 3,
+            fetcher: ReqwestFetcher::new().unwrap(),
+            retry: RetryPolicy::default(),
+            resolver: client,
+            worker_events,
+            save_counter: None,
+            schedule: fitgal_core::window::Schedule::default(),
+            clock: std::sync::Arc::new(fitgal_core::window::SystemClock),
+            extractor: std::sync::Arc::new(fitgal_core::extract::ToolExtractor::new()),
+            auto_extract: false,
+            extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
+        })
+        .await
+        .unwrap();
+        let first = parse_link("https://fuckingfast.co/abc#a.rar").unwrap();
+        let game = queue
+            .add_game(
+                "Game".to_string(),
+                dir.path().join("game"),
+                vec![first],
+                Origin::Pasted,
+            )
+            .await
+            .unwrap();
+        let second = parse_link("https://fuckingfast.co/def#b.rar").unwrap();
+
+        let added = add_links_and_start(&queue, game, vec![second])
+            .await
+            .unwrap();
+
+        assert_eq!(added.added.len(), 1);
+        let snapshot = queue.snapshot().await.unwrap();
+        let files = &snapshot.games[0].files;
+        assert_eq!(files.len(), 2);
+        for file in files {
+            if file.id == added.added[0] {
+                assert_ne!(file.status, FileStatus::Paused, "the new file started");
+            } else {
+                assert_eq!(
+                    file.status,
+                    FileStatus::Paused,
+                    "the old file stayed paused"
+                );
+            }
+        }
     }
 
     #[test]

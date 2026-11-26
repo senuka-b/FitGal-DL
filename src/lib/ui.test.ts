@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { coversWholeGame, removeText } from "./ui";
+import type { LibraryView } from "./api";
+import { coversWholeGame, libraryHasState, removeText } from "./ui";
 
 describe("coversWholeGame", () => {
   it("covers_the_game_only_when_every_file_is_removed", () => {
@@ -27,5 +28,25 @@ describe("removeText", () => {
     expect(removeText(1, false, "Alpha", "a.rar").deletes).toBe(
       "Deletes the downloaded file. The game folder and unpacked files stay.",
     );
+  });
+
+  it("remove_text_says_the_library_entry_is_forgotten_when_the_game_goes_too", () => {
+    expect(removeText(3, true, "Alpha", "", true).warning).toBe(
+      "This removes the game too, and forgets it in the library (play time and the chosen executable).",
+    );
+    expect(removeText(3, false, "Alpha", "", true).warning).toBeNull();
+  });
+});
+
+describe("libraryHasState", () => {
+  const view = (over: Partial<LibraryView>): LibraryView =>
+    ({ game: "g", install: { state: "not_checked" }, executable_chosen: false, play_seconds: 0, ...over }) as LibraryView;
+
+  it("is_true_for_installed_chosen_executable_or_play_time_only", () => {
+    expect(libraryHasState(undefined)).toBe(false);
+    expect(libraryHasState(view({}))).toBe(false);
+    expect(libraryHasState(view({ install: { state: "installed" } }))).toBe(true);
+    expect(libraryHasState(view({ executable_chosen: true }))).toBe(true);
+    expect(libraryHasState(view({ play_seconds: 5 }))).toBe(true);
   });
 });

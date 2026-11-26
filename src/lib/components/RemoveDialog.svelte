@@ -2,7 +2,8 @@
      starts unchecked every time the dialog opens, and Cancel has focus first. -->
 <script lang="ts">
   import * as api from "../api";
-  import { coversWholeGame, filesOf, removeText } from "../ui";
+  import { coversWholeGame, filesOf, libraryHasState, removeText } from "../ui";
+  import { libraryStore } from "../library.svelte";
   import type { RemoveRequest, Run } from "../ui";
   import type { Target } from "../api";
   import Modal from "./Modal.svelte";
@@ -62,6 +63,7 @@
           coversWholeGame(fileSet.length, request.game.fileCount()),
           request.game.name,
           request.name,
+          libraryHasState(libraryStore.views[request.game.id]),
         )}
         <h2>{text.title}</h2>
         {#if text.warning}
