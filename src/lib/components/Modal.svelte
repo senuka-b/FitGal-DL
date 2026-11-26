@@ -54,7 +54,7 @@
     width: min(640px, calc(100vw - var(--sp-6)));
     max-height: calc(100vh - var(--sp-6));
     padding: var(--sp-5);
-    border: 1px solid var(--rule-strong);
+    border: 1px solid var(--game-edge);
     border-radius: var(--radius);
     background: var(--bg-selected);
     color: var(--text);

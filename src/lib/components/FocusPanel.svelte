@@ -281,11 +281,15 @@
 </section>
 
 <style>
+  /* Frame in the faint game colour with a 2px game-colour line on top. */
   .panel {
     display: flex;
     flex-direction: column;
     flex: 1;
     min-height: 0;
+    margin: var(--sp-3) var(--sp-4) var(--sp-4);
+    border: 1px solid var(--game-faint);
+    border-top: 2px solid var(--game);
   }
 
   .hero {
@@ -408,7 +412,7 @@
 
   .buttons button {
     padding: var(--sp-2) var(--sp-4);
-    border: 1px solid var(--rule-strong);
+    border: 1px solid var(--game-edge);
     border-radius: var(--radius);
     color: var(--text-muted);
     font-family: var(--font-display);
@@ -422,7 +426,7 @@
 
   .buttons button:hover {
     color: var(--text);
-    border-color: var(--text-faint);
+    border-color: var(--game);
   }
 
   /* The game's main action, filled in the game colour with dark text (spec). */

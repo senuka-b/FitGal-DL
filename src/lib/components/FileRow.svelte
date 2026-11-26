@@ -71,7 +71,11 @@
   }
 </script>
 
-<li class="row" style="--status: var(--st-{key}); --status-text: var(--st-{key}-text)">
+<li
+  class="row"
+  class:failed={key === "failed"}
+  style="--status: var(--st-{key}); --status-text: var(--st-{key}-text)"
+>
   <span class="dot" aria-hidden="true"></span>
   <span class="name" id="file-{file.id}"><FileName name={file.filename} /></span>
   <div class="bar">
@@ -94,9 +98,17 @@
     grid-template-columns: 8px minmax(0, 1fr) 264px minmax(0, 232px);
     align-items: center;
     column-gap: var(--sp-3);
-    padding: var(--sp-2) var(--sp-5);
+    padding: var(--sp-2) var(--sp-5) var(--sp-2) calc(var(--sp-5) - 2px);
     border-top: 1px solid var(--rule);
+    border-left: 2px solid var(--status);
     font-size: var(--fs-body);
+  }
+
+  /* Hover and keyboard focus add a faint game-colour outline; a failed row keeps its red edge alone. */
+  .row:not(.failed):hover,
+  .row:not(.failed):focus-within {
+    outline: 1px solid var(--game-faint);
+    outline-offset: -1px;
   }
 
   .row:hover,

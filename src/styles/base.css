@@ -77,6 +77,31 @@ button:disabled {
   cursor: default;
 }
 
+/* Secondary buttons (dialogs, toolbars): a 1px game-colour edge, full game
+   colour on hover. Primary, amber and red buttons have their own rules. The
+   edge reaches 3:1 on the dialog and page backgrounds (see tokens.css). */
+button.secondary {
+  flex: none;
+  padding: var(--sp-2) var(--sp-4);
+  border: 1px solid var(--game-edge);
+  border-radius: var(--radius);
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) linear,
+    border-color var(--dur-fast) linear,
+    background-color var(--dur-fast) linear;
+}
+
+button.secondary:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--game);
+}
+
+button.secondary:disabled {
+  border-color: var(--rule-strong);
+  color: var(--text-faint);
+}
+
 /* WebKitGTK gives a native checkbox a very wide intrinsic size, which pushes
    its label to the far side of a flex row. A fixed box keeps it next to it. */
 input[type="checkbox"] {

@@ -406,6 +406,10 @@
     opacity: 0.5;
   }
 
+  input:focus {
+    border-color: var(--game-edge);
+  }
+
   .days {
     display: flex;
     flex-wrap: wrap;
@@ -435,7 +439,7 @@
 
   button {
     padding: var(--sp-2) var(--sp-4);
-    border: 1px solid var(--rule-strong);
+    border: 1px solid var(--game-edge);
     border-radius: var(--radius);
     color: var(--text-muted);
     transition:
@@ -446,7 +450,7 @@
 
   button:hover:not(:disabled) {
     color: var(--text);
-    border-color: var(--text-faint);
+    border-color: var(--game);
   }
 
   /* Filled like every primary action. */

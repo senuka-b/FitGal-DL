@@ -95,6 +95,8 @@
 
   const selectedGame = $derived(queue.games.find((game) => game.id === selectedId) ?? null);
   const glow = $derived(selectedGame ? gameAccent(selectedGame) : null);
+  /** The context game colour for edges: the selected game's, or neutral grey with none. */
+  const contextGame = $derived(glow ?? "#8a9299");
 
   function select(id: GameId): void {
     selectedId = id;
@@ -160,6 +162,7 @@
 
 <svelte:window onkeydown={onKeydown} />
 
+<div class="context" style="--game: {contextGame}">
 <div class="layout">
   <Sidebar
     games={queue.games}
@@ -214,8 +217,14 @@
 />
 
 <RemoveDialog request={removeRequest} {run} onClose={() => (removeRequest = null)} />
+</div>
 
 <style>
+  /* Carries --game to the main area and the dialogs without adding a box. */
+  .context {
+    display: contents;
+  }
+
   .layout {
     display: grid;
     grid-template-columns: var(--sidebar-width) 1fr;

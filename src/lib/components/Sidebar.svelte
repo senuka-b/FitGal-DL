@@ -37,7 +37,7 @@
           class:waiting={line.key === "waiting"}
           aria-current={game.id === selectedId ? "true" : undefined}
           data-game-id={game.id}
-          style="--game: {accent}"
+          style="--game: {accent}; --tile-edge: var(--st-{line.key})"
           onclick={() => onSelect(game.id)}
         >
           <Cover name={game.name} variant="tile" />
@@ -123,12 +123,16 @@
     background: color-mix(in srgb, var(--st-waiting) 10%, transparent);
   }
 
+  /* Selected: a 1px frame in the game edge colour (inset, so the list's scroll clip keeps it). */
   .entry.selected {
     background: var(--bg-selected);
+    box-shadow: inset 0 0 0 1px var(--game-edge);
   }
 
+  /* A waiting entry is amber, so its frame is too: never a game-colour edge on amber. */
   .entry.selected.waiting {
     background: color-mix(in srgb, var(--st-waiting) 14%, var(--bg-selected));
+    box-shadow: inset 0 0 0 1px var(--st-waiting);
   }
 
   /* Selection stripe in the game colour. */
@@ -142,8 +146,14 @@
     background: var(--game);
   }
 
+  /* The cover tile's outline is the game's status colour; dimmer when not selected. */
   .entry :global(.tile) {
     flex: none;
+    box-shadow: 0 0 0 1px color-mix(in srgb, var(--tile-edge) 70%, transparent);
+  }
+
+  .entry.selected :global(.tile) {
+    box-shadow: 0 0 0 1px var(--tile-edge);
   }
 
   .text {
