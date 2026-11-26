@@ -2115,6 +2115,66 @@ async fn replace_link_with_the_same_name_and_known_total_keeps_the_part_and_sets
 }
 
 #[tokio::test]
+async fn replace_link_with_the_files_own_link_keeps_the_part_and_pauses_a_failed_file() {
+    let dir = TempDir::new().unwrap();
+    let folder = game_dir(dir.path(), "g");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.rar.part"), [0u8; 70]).unwrap();
+    write_state(
+        &dir,
+        &[game_holding(
+            &folder,
+            FileStatus::Failed(FailReason::HttpStatus(403)),
+            Some(100),
+        )],
+    );
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let before = rig.queue.snapshot().await.unwrap();
+    let id: FileId = id_of(&before, "a.rar");
+    assert!(matches!(
+        file_named(&before, "a.rar").status,
+        FileStatus::Failed(_)
+    ));
+
+    let result = rig.queue.replace_link(id, link("a.rar")).await;
+
+    assert_eq!(result, Ok(()));
+    let after = rig.queue.snapshot().await.unwrap();
+    let file = file_named(&after, "a.rar");
+    assert_eq!(file.status, FileStatus::Paused);
+    assert_eq!(file.last_error, None);
+    assert_eq!(file.bytes_done, 70);
+    assert_eq!(file.bytes_total, Some(100));
+    settle().await;
+    assert_eq!(
+        std::fs::metadata(folder.join("a.rar.part")).unwrap().len(),
+        70
+    );
+    rig.queue.shutdown().await.unwrap();
+    assert!(
+        !saved_link_replaced(&dir),
+        "the same link needs no size check"
+    );
+}
+
+#[tokio::test]
+async fn replace_link_with_the_files_own_link_and_an_unknown_total_keeps_the_part() {
+    let dir = TempDir::new().unwrap();
+    let (rig, id, folder) = queue_with_a_part(&dir, None, FakeFetcher::new()).await;
+
+    let result = rig.queue.replace_link(id, link("a.rar")).await;
+
+    assert_eq!(result, Ok(()));
+    let after = rig.queue.snapshot().await.unwrap();
+    assert_eq!(file_named(&after, "a.rar").bytes_done, 70);
+    settle().await;
+    assert_eq!(
+        std::fs::metadata(folder.join("a.rar.part")).unwrap().len(),
+        70
+    );
+}
+
+#[tokio::test]
 async fn replace_link_with_a_different_name_clears_bytes_and_deletes_the_old_part() {
     let dir = TempDir::new().unwrap();
     let (rig, id, folder) = queue_with_a_part(&dir, Some(100), FakeFetcher::new()).await;
