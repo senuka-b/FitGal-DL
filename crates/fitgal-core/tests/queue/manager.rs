@@ -1288,8 +1288,9 @@ async fn remove_with_delete_wins_over_remove_without() {
     rig.queue.remove(Target::File(y), true).await.unwrap();
     rig.queue.remove(Target::File(y), false).await.unwrap();
 
-    wait_until(&rig.queue, "both removed", |snapshot| {
-        snapshot.games[0].files.is_empty()
+    // Removing both files removes the game too (the last-file rule).
+    wait_until(&rig.queue, "both removed and the game gone", |snapshot| {
+        snapshot.games.is_empty()
     })
     .await;
     wait_until_gone(&folder.join("x.rar.part")).await;
