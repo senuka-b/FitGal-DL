@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-library-mark-installed"
+description = "Enables the library_mark_installed command without any pre-configured scope."
+commands.allow = ["library_mark_installed"]
+
+[[permission]]
+identifier = "deny-library-mark-installed"
+description = "Denies the library_mark_installed command without any pre-configured scope."
+commands.deny = ["library_mark_installed"]
