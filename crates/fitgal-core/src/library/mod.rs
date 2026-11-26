@@ -1,6 +1,11 @@
 //! The library: what happens to a game after its files are unpacked. Checking
 //! the repack's MD5 list, running its setup, remembering where it was
 //! installed and what to start, counting play time, and the cover image.
+//!
+//! This file holds the plain data types shared by the other modules: what is
+//! stored per game ([`LibraryEntry`], [`Install`]), what the UI is sent
+//! ([`LibraryView`], [`LibraryEvent`]) and why a library action can fail
+//! ([`LibraryError`]).
 
 pub mod cover;
 pub mod exe;
@@ -10,3 +15,212 @@ pub mod manager;
 pub mod md5;
 pub mod runner;
 pub mod store;
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use thiserror::Error;
+
+use crate::queue::GameId;
+
+/// Where a game stands between "files unpacked" and "installed".
+///
+/// Written to `library.json` and sent over IPC as `{"state":"ready","checked":true}`;
+/// the variant names are part of the file format.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum Install {
+    /// Nothing known yet: the files have not been checked.
+    #[default]
+    NotChecked,
+    /// The MD5 check is running. Never saved; saved as `NotChecked`.
+    Verifying {
+        /// Progress, 0 to 100.
+        percent: u8,
+    },
+    /// The MD5 check found problems.
+    VerifyFailed {
+        /// How many files were bad.
+        bad: u32,
+        /// A short sentence naming the first few of them.
+        message: String,
+    },
+    /// The game can be installed. `checked` is true when its MD5 list passed.
+    Ready {
+        /// Whether the checksums were verified.
+        checked: bool,
+    },
+    /// `setup.exe` is running. Never saved; saved as `Ready { checked }`.
+    SettingUp {
+        /// Whether the checksums were verified before setup started.
+        checked: bool,
+    },
+    /// Setup ended without success.
+    SetupFailed {
+        /// What went wrong, in plain words.
+        message: String,
+    },
+    /// The game is installed.
+    Installed,
+}
+
+impl Install {
+    /// The state to write to disk: a check or a setup that was running when
+    /// the app stopped is not running after a restart.
+    pub fn for_saving(&self) -> Install {
+        match self {
+            Install::Verifying { .. } => Install::NotChecked,
+            Install::SettingUp { checked } => Install::Ready { checked: *checked },
+            other => other.clone(),
+        }
+    }
+}
+
+/// What `library.json` keeps for one game.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LibraryEntry {
+    /// Where the game stands.
+    ///
+    /// A state this build cannot read loads as `not_checked` (see [`lenient_install`]).
+    #[serde(deserialize_with = "lenient_install")]
+    pub install: Install,
+    /// The folder the game was installed into, once known.
+    pub install_folder: Option<PathBuf>,
+    /// The program that starts the game.
+    pub executable: Option<PathBuf>,
+    /// False: found by scanning. True: picked by the user.
+    pub executable_chosen: bool,
+    /// File name of the cover inside `<data>/covers/`.
+    pub cover: Option<String>,
+    /// Total play time in seconds.
+    pub play_seconds: u64,
+    /// When the game was last played, in Unix seconds.
+    pub last_played: Option<u64>,
+}
+
+/// Reads an install state without ever failing the whole file: a state this
+/// build does not know (for example one added by a later version) is logged
+/// and loads as `not_checked`. A stored `verifying` or `setting_up` (never
+/// written by this build) loads as its stable form, see [`Install::for_saving`].
+fn lenient_install<'de, D>(deserializer: D) -> Result<Install, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(Install::NotChecked);
+    };
+    match serde_json::from_value::<Install>(value) {
+        Ok(install) => Ok(install.for_saving()),
+        Err(_) => {
+            tracing::warn!("unknown install state; loading the game as not checked");
+            Ok(Install::NotChecked)
+        }
+    }
+}
+
+/// What was found about a game's repack (the `setup.exe` and its checksum lists).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RepackView {
+    /// The file name of the setup program, as it is on disk.
+    pub setup_name: String,
+    /// How many `.md5` lists the repack has.
+    pub checksum_files: u32,
+}
+
+/// A copy of one game's library state, safe to hand to a UI.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LibraryView {
+    /// The game.
+    pub game: GameId,
+    /// Where the game stands.
+    pub install: Install,
+    /// The install folder, once known.
+    pub install_folder: Option<PathBuf>,
+    /// The program that starts the game.
+    pub executable: Option<PathBuf>,
+    /// False: found by scanning. True: picked by the user.
+    pub executable_chosen: bool,
+    /// Whether a cover image is set.
+    pub has_cover: bool,
+    /// Total play time in seconds.
+    pub play_seconds: u64,
+    /// When the game was last played, in Unix seconds.
+    pub last_played: Option<u64>,
+    /// True while the game's program runs.
+    pub playing: bool,
+    /// The repack found in the game's folder, if any.
+    pub repack: Option<RepackView>,
+    /// Likely programs to start, best first. Empty until the install folder is known.
+    pub candidates: Vec<PathBuf>,
+}
+
+/// Something that happened in the library.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub enum LibraryEvent {
+    /// A game's view changed (or appeared).
+    Changed(LibraryView),
+    /// A game's entry was forgotten.
+    Removed(GameId),
+    /// The MD5 check reached a new percent (coalesced, at most four a second).
+    VerifyProgress {
+        /// The game being checked.
+        game: GameId,
+        /// Progress, 0 to 100.
+        percent: u8,
+    },
+}
+
+/// Why a library action did not happen.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum LibraryError {
+    /// The game is not installed.
+    #[error("the game is not installed")]
+    NotInstalled,
+    /// No program to start is known.
+    #[error("no program to start is set for this game")]
+    NoExecutable,
+    /// A path was refused (missing, not the right kind, or outside where it may be).
+    #[error("{0}")]
+    InvalidPath(String),
+    /// Nothing can run Windows programs here. The text says what to do.
+    #[error("{0}")]
+    NoRunner(String),
+    /// A file-system error, as text.
+    #[error("file system error: {0}")]
+    Io(String),
+    /// The library does not know this game.
+    #[error("unknown game")]
+    UnknownGame,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn for_saving_maps_the_running_states() {
+        assert_eq!(
+            Install::Verifying { percent: 40 }.for_saving(),
+            Install::NotChecked
+        );
+        assert_eq!(
+            Install::SettingUp { checked: true }.for_saving(),
+            Install::Ready { checked: true }
+        );
+        assert_eq!(
+            Install::SettingUp { checked: false }.for_saving(),
+            Install::Ready { checked: false }
+        );
+        assert_eq!(Install::Installed.for_saving(), Install::Installed);
+    }
+
+    #[test]
+    fn install_is_tagged_by_state_in_snake_case() {
+        let json: String = serde_json::to_string(&Install::Ready { checked: true }).unwrap();
+        assert_eq!(json, r#"{"state":"ready","checked":true}"#);
+        let json: String = serde_json::to_string(&Install::NotChecked).unwrap();
+        assert_eq!(json, r#"{"state":"not_checked"}"#);
+    }
+}

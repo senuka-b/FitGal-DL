@@ -28,6 +28,7 @@ tokio-util = "0.7"
 tracing = "0.1"
 url = { version = "2", features = ["serde"] }
 uuid = { version = "1", features = ["v4", "serde"] }
+md-5 = "0.11.0"
 
 # reqwest's `cookies` feature is needed only by examples/resolve_probe.rs;
 # the downloader itself sends cookies by hand (see download/fetcher.rs).
