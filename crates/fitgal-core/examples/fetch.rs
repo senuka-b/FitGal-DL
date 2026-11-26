@@ -74,6 +74,7 @@ async fn main() {
         folder: args.dir,
         filename: link.filename().to_string(),
         known_total: None,
+        restart_on_size_change: false,
     };
 
     // Listen before resolving, so Ctrl-C works during the browser step too.

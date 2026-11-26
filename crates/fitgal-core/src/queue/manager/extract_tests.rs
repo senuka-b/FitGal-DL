@@ -116,6 +116,7 @@ fn make_game(root: &Path, tag: &str, files: &[(&str, FileStatus)], extraction: E
                 bytes_total: Some(1),
                 attempts: 0,
                 last_error: None,
+                link_replaced: false,
             }
         })
         .collect();

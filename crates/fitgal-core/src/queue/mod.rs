@@ -143,6 +143,11 @@ pub struct File {
     pub attempts: u32,
     /// The text of the last error, for the "copy error" button.
     pub last_error: Option<String>,
+    /// True after the file's link was replaced and its bytes were kept: the
+    /// engine then treats a size that differs from `bytes_total` as a different
+    /// file and restarts from zero. Stays set until the file is done,
+    /// redownloaded or replaced again.
+    pub link_replaced: bool,
 }
 
 /// Where a file is in its life.
@@ -264,6 +269,7 @@ pub(crate) mod test_support {
             bytes_total: None,
             attempts: 0,
             last_error: None,
+            link_replaced: false,
         }
     }
 

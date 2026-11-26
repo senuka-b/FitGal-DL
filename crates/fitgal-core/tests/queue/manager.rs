@@ -1025,6 +1025,7 @@ fn game_holding(folder: &std::path::Path, status: FileStatus, total: Option<u64>
             bytes_total: total,
             attempts: 0,
             last_error: None,
+            link_replaced: false,
         }],
     }
 }

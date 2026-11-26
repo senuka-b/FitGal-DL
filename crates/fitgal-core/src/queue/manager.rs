@@ -407,6 +407,7 @@ where
                 bytes_total: None,
                 attempts: 0,
                 last_error: None,
+                link_replaced: false,
             })
             .collect();
         let game = Game {
@@ -613,6 +614,7 @@ where
         file.bytes_total = None;
         file.attempts = 0;
         file.last_error = None;
+        file.link_replaced = false;
         self.file_updated(id);
     }
 
@@ -930,6 +932,7 @@ where
         if let Some((_, file)) = self.find_file_mut(id) {
             file.bytes_done = total;
             file.bytes_total = Some(total);
+            file.link_replaced = false;
         }
         self.change_status(id, &FileEvent::Finished);
     }
@@ -1225,6 +1228,7 @@ where
             folder: game.folder.clone(),
             filename: file.link.filename().to_string(),
             known_total: file.bytes_total,
+            restart_on_size_change: file.link_replaced,
         })
     }
 
@@ -1489,6 +1493,7 @@ mod tests {
             bytes_total: Some(10),
             attempts: 0,
             last_error: None,
+            link_replaced: false,
         };
         let id: FileId = file.id;
         let game = Game {
@@ -1572,6 +1577,39 @@ mod tests {
 
         assert_eq!(f.status(), FileStatus::Done);
         assert_eq!(f.file().bytes_done, 10);
+    }
+
+    #[tokio::test]
+    async fn a_replaced_file_takes_bytes_done_going_down_from_the_engine() {
+        let mut f = downloading(None);
+        f.manager.games[0].files[0].link_replaced = true;
+        f.manager.games[0].files[0].bytes_done = 40;
+
+        f.progress.send_replace(Progress {
+            bytes_done: 0,
+            bytes_total: Some(20),
+            phase: Phase::Downloading,
+            ..Progress::default()
+        });
+        f.manager.poll_progress();
+
+        assert_eq!(f.file().bytes_done, 0);
+        assert_eq!(f.file().bytes_total, Some(20));
+        assert!(
+            f.file().link_replaced,
+            "the flag stays until the file is done"
+        );
+    }
+
+    #[tokio::test]
+    async fn done_clears_the_replaced_flag() {
+        let mut f = downloading(None);
+        f.manager.games[0].files[0].link_replaced = true;
+
+        f.finish(done_outcome());
+
+        assert_eq!(f.status(), FileStatus::Done);
+        assert!(!f.file().link_replaced);
     }
 
     #[tokio::test]

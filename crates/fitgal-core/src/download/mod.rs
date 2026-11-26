@@ -99,6 +99,10 @@ pub struct Destination {
     pub filename: String,
     /// The total size learned in an earlier attempt, to catch a total that changes.
     pub known_total: Option<u64>,
+    /// True for a file whose link was replaced: a total that differs from
+    /// `known_total` then means "a different file", so the `.part` file is
+    /// emptied and the download starts from byte 0 with the new total.
+    pub restart_on_size_change: bool,
 }
 
 impl Destination {
@@ -175,6 +179,7 @@ mod tests {
             folder: PathBuf::from("games/x"),
             filename: "a.rar".to_string(),
             known_total: None,
+            restart_on_size_change: false,
         };
         assert_eq!(destination.final_path(), PathBuf::from("games/x/a.rar"));
         assert_eq!(destination.part_path(), PathBuf::from("games/x/a.rar.part"));

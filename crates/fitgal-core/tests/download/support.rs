@@ -25,6 +25,7 @@ pub fn destination(dir: &TempDir) -> Destination {
         folder: dir.path().join("game"),
         filename: "file.bin".to_string(),
         known_total: None,
+        restart_on_size_change: false,
     }
 }
 
