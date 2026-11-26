@@ -4,6 +4,7 @@
   import { onMount } from "svelte";
   import * as api from "../api";
   import type { Schedule, Settings } from "../api";
+  import { APPLIES_NOTES, saveState, settingsDirty } from "../settingsForm";
   import {
     DAY_NAMES,
     isEmptyWindow,
@@ -26,10 +27,19 @@
   let errorText = $state("");
   let saved = $state(false);
   let saving = $state(false);
+  let failed = $state(false);
+  /** The last loaded or saved settings, as plain data; "dirty" compares against it. */
+  let baseline: Settings | null = $state(null);
+
+  const dirty = $derived(settings !== null && baseline !== null && settingsDirty(settings, baseline));
+  const saveLine = $derived(saveState({ dirty, saving, saved, failed }));
 
   onMount(() => {
     api.getSettings().then(
-      (loaded) => (settings = loaded),
+      (loaded) => {
+        settings = loaded;
+        baseline = $state.snapshot(loaded) as Settings;
+      },
       (error) => (errorText = api.errorMessage(error)),
     );
   });
@@ -75,14 +85,17 @@
     if (!settings || saving) return;
     saving = true;
     saved = false;
+    failed = false;
     errorText = "";
     try {
       settings = await api.setSettings({ ...settings });
+      baseline = $state.snapshot(settings) as Settings;
       // A plain copy: App shares it, so later unsaved edits here must not leak into it.
       onSaved($state.snapshot(settings.schedule));
       saved = true;
     } catch (error) {
       errorText = api.errorMessage(error);
+      failed = true;
     } finally {
       saving = false;
     }
@@ -107,151 +120,196 @@
       }}
       oninput={touched}
     >
-      <div class="field">
-        <label for="max-concurrent">Concurrent downloads</label>
-        <input
-          id="max-concurrent"
-          class="num"
-          type="number"
-          min="1"
-          max="8"
-          bind:value={settings.max_concurrent}
-        />
-        <p class="hint">1 to 8. Applies now.</p>
-      </div>
+      <section class="group" aria-labelledby="sec-downloads">
+        <h2 id="sec-downloads">Downloads</h2>
 
-      <div class="field">
-        <label for="download-root">Download root</label>
-        <div class="row">
+        <div class="field">
+          <div class="line">
+            <label for="max-concurrent">Concurrent downloads</label>
+            <span class="note">{APPLIES_NOTES.max_concurrent}</span>
+          </div>
           <input
-            id="download-root"
+            id="max-concurrent"
+            class="num"
+            type="number"
+            min="1"
+            max="8"
+            bind:value={settings.max_concurrent}
+          />
+          <p class="hint">1 to 8.</p>
+        </div>
+
+        <div class="field">
+          <div class="line">
+            <label for="download-root">Download root</label>
+            <span class="note">{APPLIES_NOTES.download_root}</span>
+          </div>
+          <div class="row">
+            <input
+              id="download-root"
+              type="text"
+              value={settings.download_root ?? ""}
+              oninput={(event) => {
+                if (settings) settings.download_root = blankToNull(event.currentTarget.value);
+              }}
+            />
+            <button type="button" onclick={() => void pickRoot()}>Pick…</button>
+          </div>
+          <p class="hint">Empty means not set.</p>
+        </div>
+      </section>
+
+      <section class="group" aria-labelledby="sec-browser">
+        <h2 id="sec-browser">Browser</h2>
+
+        <div class="field">
+          <div class="line">
+            <label for="token-wait">Wait time for the check (seconds)</label>
+            <span class="note">{APPLIES_NOTES.token_wait_secs}</span>
+          </div>
+          <input
+            id="token-wait"
+            class="num"
+            type="number"
+            min="1"
+            max="120"
+            bind:value={settings.token_wait_secs}
+          />
+          <p class="hint">1 to 120.</p>
+        </div>
+
+        <div class="field">
+          <div class="line">
+            <label for="browser-path">Browser path</label>
+            <span class="note">{APPLIES_NOTES.browser_path}</span>
+          </div>
+          <input
+            id="browser-path"
             type="text"
-            value={settings.download_root ?? ""}
+            value={settings.browser_path ?? ""}
             oninput={(event) => {
-              if (settings) settings.download_root = blankToNull(event.currentTarget.value);
+              if (settings) settings.browser_path = blankToNull(event.currentTarget.value);
             }}
           />
-          <button type="button" onclick={() => void pickRoot()}>Pick…</button>
+          <p class="hint">Empty means not set.</p>
         </div>
-        <p class="hint">Empty means not set. Applies to the next game you add.</p>
-      </div>
 
-      <div class="field">
-        <label for="token-wait">Wait time for the check (seconds)</label>
-        <input
-          id="token-wait"
-          class="num"
-          type="number"
-          min="1"
-          max="120"
-          bind:value={settings.token_wait_secs}
-        />
-        <p class="hint">1 to 120. Applies at the next browser launch.</p>
-      </div>
+        <div class="field">
+          <div class="line">
+            <label class="check">
+              <input type="checkbox" bind:checked={settings.show_browser} />
+              Show browser
+            </label>
+            <span class="note">{APPLIES_NOTES.show_browser}</span>
+          </div>
+        </div>
+      </section>
 
-      <div class="field">
-        <label for="browser-path">Browser path</label>
-        <input
-          id="browser-path"
-          type="text"
-          value={settings.browser_path ?? ""}
-          oninput={(event) => {
-            if (settings) settings.browser_path = blankToNull(event.currentTarget.value);
-          }}
-        />
-        <p class="hint">Empty means not set. Applies at the next browser launch.</p>
-      </div>
+      <section class="group" aria-labelledby="sec-schedule">
+        <h2 id="sec-schedule">Schedule</h2>
 
-      <div class="field">
-        <label class="check">
-          <input type="checkbox" bind:checked={settings.show_browser} />
-          Show browser
-        </label>
-        <p class="hint">Applies at the next browser launch.</p>
-      </div>
-
-      <div class="field">
-        <label class="check">
-          <input type="checkbox" bind:checked={settings.notifications} />
-          Notifications
-        </label>
-        <p class="hint">Applies now.</p>
-      </div>
-
-      <div class="field">
-        <label class="check">
-          <input type="checkbox" bind:checked={settings.auto_extract} />
-          Extract automatically when downloads finish
-        </label>
-        <p class="hint">Needs 7-Zip installed. Applies to games that finish from now on.</p>
-      </div>
-
-      <fieldset>
-        <legend>Extract into</legend>
-        <label class="check">
-          <input type="radio" name="extract-target" value="subfolder" bind:group={settings.extract_target} />
-          A subfolder (extracted)
-        </label>
-        <label class="check">
-          <input type="radio" name="extract-target" value="in_place" bind:group={settings.extract_target} />
-          The game folder itself
-        </label>
-        <p class="hint">The game folder mode leaves partial files after a crash. Applies to the next extraction.</p>
-      </fieldset>
-
-      <fieldset>
-        <legend>Download window</legend>
-        <label class="check">
-          <input type="checkbox" bind:checked={settings.schedule.enabled} />
-          Use a download window
-        </label>
-        <div class="times">
-          <label>
-            From
-            <input
-              type="time"
-              value={minutesToTime(settings.schedule.start_minute)}
-              disabled={!settings.schedule.enabled}
-              oninput={(event) => setMinute("start_minute", event.currentTarget.value)}
-            />
+        <div class="field" role="group" aria-labelledby="window-title">
+          <div class="line">
+            <span id="window-title" class="legend">Download window</span>
+            <span class="note">{APPLIES_NOTES.schedule}</span>
+          </div>
+          <label class="check">
+            <input type="checkbox" bind:checked={settings.schedule.enabled} />
+            Use a download window
           </label>
-          <label>
-            To
-            <input
-              type="time"
-              value={minutesToTime(settings.schedule.end_minute)}
-              disabled={!settings.schedule.enabled}
-              oninput={(event) => setMinute("end_minute", event.currentTarget.value)}
-            />
+          <div class="times">
+            <label>
+              From
+              <input
+                type="time"
+                value={minutesToTime(settings.schedule.start_minute)}
+                disabled={!settings.schedule.enabled}
+                oninput={(event) => setMinute("start_minute", event.currentTarget.value)}
+              />
+            </label>
+            <label>
+              To
+              <input
+                type="time"
+                value={minutesToTime(settings.schedule.end_minute)}
+                disabled={!settings.schedule.enabled}
+                oninput={(event) => setMinute("end_minute", event.currentTarget.value)}
+              />
+            </label>
+          </div>
+          <div class="days" role="group" aria-label="Days the window opens">
+            {#each DAY_NAMES as day, index (day)}
+              <button
+                type="button"
+                aria-pressed={settings.schedule.days[index]}
+                disabled={!settings.schedule.enabled}
+                onclick={() => flipDay(index)}
+              >
+                {day}
+              </button>
+            {/each}
+          </div>
+          <p class="hint" class:never={settings.schedule.enabled && isEmptyWindow(settings.schedule)} role="status">
+            {#if settings.schedule.enabled}
+              {windowSummary(settings.schedule)}
+            {:else}
+              Off: games run whenever you start them.
+            {/if}
+          </p>
+        </div>
+      </section>
+
+      <section class="group" aria-labelledby="sec-extraction">
+        <h2 id="sec-extraction">Extraction</h2>
+
+        <div class="field">
+          <div class="line">
+            <label class="check">
+              <input type="checkbox" bind:checked={settings.auto_extract} />
+              Extract automatically when downloads finish
+            </label>
+            <span class="note">{APPLIES_NOTES.auto_extract}</span>
+          </div>
+          <p class="hint">Needs 7-Zip installed.</p>
+        </div>
+
+        <div class="field" role="group" aria-labelledby="extract-title">
+          <div class="line">
+            <span id="extract-title" class="legend">Extract into</span>
+            <span class="note">{APPLIES_NOTES.extract_target}</span>
+          </div>
+          <label class="check">
+            <input type="radio" name="extract-target" value="subfolder" bind:group={settings.extract_target} />
+            A subfolder (extracted)
           </label>
+          <label class="check">
+            <input type="radio" name="extract-target" value="in_place" bind:group={settings.extract_target} />
+            The game folder itself
+          </label>
+          <p class="hint">The game folder mode leaves partial files after a crash.</p>
         </div>
-        <div class="days" role="group" aria-label="Days the window opens">
-          {#each DAY_NAMES as day, index (day)}
-            <button
-              type="button"
-              aria-pressed={settings.schedule.days[index]}
-              disabled={!settings.schedule.enabled}
-              onclick={() => flipDay(index)}
-            >
-              {day}
-            </button>
-          {/each}
+      </section>
+
+      <section class="group" aria-labelledby="sec-notifications">
+        <h2 id="sec-notifications">Notifications</h2>
+
+        <div class="field">
+          <div class="line">
+            <label class="check">
+              <input type="checkbox" bind:checked={settings.notifications} />
+              Notifications
+            </label>
+            <span class="note">{APPLIES_NOTES.notifications}</span>
+          </div>
         </div>
-        <p class="hint" class:never={settings.schedule.enabled && isEmptyWindow(settings.schedule)} role="status">
-          {#if settings.schedule.enabled}
-            {windowSummary(settings.schedule)}
-          {:else}
-            Off: games run whenever you start them.
-          {/if}
-        </p>
-        <p class="hint">Applies now.</p>
-      </fieldset>
+      </section>
 
       <div class="actions">
-        <button type="submit" class="save" disabled={saving}>Save</button>
-        {#if saved}
-          <span class="saved" role="status">Saved</span>
-        {/if}
+        <button type="submit" class="save" disabled={!saveLine.canSave}>Save</button>
+        <span class="state {saveLine.key}" role="status">
+          {#if saveLine.key === "dirty"}<span class="dot" aria-hidden="true"></span>{/if}
+          {saveLine.text}
+        </span>
       </div>
     </form>
   {:else if !errorText}
@@ -294,6 +352,45 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
+  }
+
+  /* Section card: faint game-colour frame, 2px game-colour top line. */
+  .group {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-4);
+    padding: var(--sp-4);
+    border: 1px solid var(--game-faint);
+    border-top: 2px solid var(--game);
+    border-radius: var(--radius);
+  }
+
+  h2 {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--fs-body);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
+  }
+
+  .line {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--sp-3);
+  }
+
+  .legend {
+    font-size: var(--fs-body);
+  }
+
+  .note {
+    flex: none;
+    margin-left: auto;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    text-align: right;
   }
 
   label {
@@ -353,30 +450,44 @@
     overflow-wrap: anywhere;
   }
 
+  /* Sticky save bar: always reachable at the bottom of the scrolling view. */
   .actions {
+    position: sticky;
+    bottom: calc(var(--sp-5) * -1);
     display: flex;
     align-items: center;
     gap: var(--sp-3);
+    margin: 0 0 calc(var(--sp-5) * -1);
+    padding: var(--sp-3) 0;
+    border-top: 1px solid var(--game-faint);
+    background: var(--bg);
   }
 
-  .saved {
-    color: var(--st-done-text);
+  .state {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    color: var(--text-muted);
     font-size: var(--fs-small);
   }
 
-  fieldset {
-    display: flex;
-    flex-direction: column;
-    gap: var(--sp-2);
-    margin: 0;
-    padding: 0;
-    border: 0;
+  .state.dirty {
+    color: var(--text);
   }
 
-  legend {
-    padding: 0;
-    margin-bottom: var(--sp-2);
-    font-size: var(--fs-body);
+  .state.saved {
+    color: var(--st-done-text);
+  }
+
+  .state.failed {
+    color: var(--st-failed-text);
+  }
+
+  .dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--game-edge);
   }
 
   .times {
