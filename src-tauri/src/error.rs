@@ -6,7 +6,7 @@
 //! from core errors happens here, so no command words an error by itself.
 
 use fitgal_core::error::{LinkError, StoreError};
-use fitgal_core::queue::{AddError, QueueError};
+use fitgal_core::queue::{AddError, LinkEditError, QueueError};
 use serde::Serialize;
 
 /// A failure reported to the webview.
@@ -45,6 +45,25 @@ impl From<QueueError> for AppError {
             QueueError::Add(AddError::NoLinks) => {
                 AppError::new("no_links", "There are no links to add.")
             }
+            QueueError::LinkEdit(LinkEditError::NotFound) => {
+                AppError::new("file_not_found", "That file is no longer in the queue.")
+            }
+            QueueError::LinkEdit(LinkEditError::Busy) => AppError::new(
+                "file_busy",
+                "This file is downloading. Pause it before replacing its link.",
+            ),
+            QueueError::LinkEdit(LinkEditError::NotReplaceable) => AppError::new(
+                "not_replaceable",
+                "This file is already downloaded, so its link needs no replacing.",
+            ),
+            QueueError::LinkEdit(LinkEditError::DuplicateLink) => AppError::new(
+                "duplicate_link",
+                "Another file in the queue already uses this link.",
+            ),
+            QueueError::LinkEdit(LinkEditError::DuplicateFilename) => AppError::new(
+                "duplicate_filename",
+                "Another file of this game already has this file name.",
+            ),
             QueueError::Stopped => {
                 AppError::new("queue_stopped", "The download queue has stopped.")
             }
@@ -78,7 +97,7 @@ impl From<LinkError> for AppError {
 mod tests {
     use super::*;
     use fitgal_core::error::{LinkError, StoreError};
-    use fitgal_core::queue::{AddError, QueueError};
+    use fitgal_core::queue::{AddError, LinkEditError, QueueError};
 
     #[test]
     fn queue_errors_map_to_their_kinds() {
@@ -90,6 +109,23 @@ mod tests {
                 "duplicate_filename",
             ),
             (QueueError::Add(AddError::NoLinks), "no_links"),
+            (
+                QueueError::LinkEdit(LinkEditError::NotFound),
+                "file_not_found",
+            ),
+            (QueueError::LinkEdit(LinkEditError::Busy), "file_busy"),
+            (
+                QueueError::LinkEdit(LinkEditError::NotReplaceable),
+                "not_replaceable",
+            ),
+            (
+                QueueError::LinkEdit(LinkEditError::DuplicateLink),
+                "duplicate_link",
+            ),
+            (
+                QueueError::LinkEdit(LinkEditError::DuplicateFilename),
+                "duplicate_filename",
+            ),
             (QueueError::Stopped, "queue_stopped"),
             (QueueError::SaveFailed, "save_failed"),
         ];

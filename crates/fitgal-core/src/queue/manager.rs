@@ -40,8 +40,8 @@ use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor};
 use extraction::{ExtractFinished, RunningExtraction};
 
 use super::api::{
-    AddError, BulkAction, Command, FileProgress, FileView, GameView, QueueConfig, QueueError,
-    QueueEvent, QueueHandle, QueueSnapshot, Selection, Target,
+    AddError, BulkAction, Command, FileProgress, FileView, GameView, LinkEditError, QueueConfig,
+    QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection, Target,
 };
 use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
 use super::state::{FileEvent, apply, game_status};
@@ -336,6 +336,10 @@ where
                 delete_files,
             } => self.remove(target, delete_files),
             Command::Bulk { action, selection } => self.bulk(action, selection),
+            Command::ReplaceLink { file, link, reply } => {
+                let result: Result<(), LinkEditError> = self.replace_link(file, link);
+                let _ = reply.send(result);
+            }
             Command::Extract { game, password } => self.extract(game, password),
             Command::CancelExtract(game) => self.cancel_extract(game),
             Command::SetExtractOptions {
@@ -616,6 +620,88 @@ where
         file.last_error = None;
         file.link_replaced = false;
         self.file_updated(id);
+    }
+
+    /// Gives a file a new link (spec 6.2). Refusals leave everything as it was.
+    ///
+    /// The status stays, except that `Failed` becomes `Paused`. The bytes are
+    /// kept only for the same file name and a known total (the engine then
+    /// compares sizes on the next download, see `link_replaced`); otherwise
+    /// they are cleared and the old `.part` is deleted in the background, so
+    /// the scheduler cannot race the delete. A link that could not be read
+    /// has nothing on disk under its placeholder name, so no delete is queued
+    /// for it.
+    fn replace_link(
+        &mut self,
+        id: FileId,
+        link: crate::links::ParsedLink,
+    ) -> Result<(), LinkEditError> {
+        let (game, file) = self.find_file(id).ok_or(LinkEditError::NotFound)?;
+        if self.pending_game_removal.contains(&game.id) {
+            return Err(LinkEditError::NotFound);
+        }
+        if file.status.is_active() || self.running.contains_key(&id) {
+            return Err(LinkEditError::Busy);
+        }
+        if file.status == FileStatus::Done {
+            return Err(LinkEditError::NotReplaceable);
+        }
+        let taken: bool = self
+            .games
+            .iter()
+            .flat_map(|game| game.files.iter())
+            .any(|other| other.id != id && other.link.file_id() == link.file_id());
+        if taken {
+            return Err(LinkEditError::DuplicateLink);
+        }
+        let new_name: String = link.filename().to_lowercase();
+        let clash: bool = game
+            .files
+            .iter()
+            .any(|other| other.id != id && other.link.filename().to_lowercase() == new_name);
+        if clash {
+            return Err(LinkEditError::DuplicateFilename);
+        }
+
+        let game_id: GameId = game.id;
+        let unreadable: bool = is_unreadable_link(&file.link);
+        let same_name: bool = !unreadable && file.link.filename() == link.filename();
+        // The file's own link again: only the error and a failed status change.
+        let same_link: bool = same_name && file.link.file_id() == link.file_id();
+        let keep_bytes: bool = same_name && file.bytes_total.is_some();
+        // Taken before the link changes: this is the old `.part`'s place.
+        let old_destination: Option<Destination> = if same_link || keep_bytes || unreadable {
+            None
+        } else {
+            self.destination_of(id)
+        };
+
+        let Some((_, file)) = self.find_file_mut(id) else {
+            return Err(LinkEditError::NotFound);
+        };
+        if !same_link {
+            file.link = link;
+            if keep_bytes {
+                file.link_replaced = true;
+            } else {
+                file.bytes_done = 0;
+                file.bytes_total = None;
+                file.link_replaced = false;
+            }
+        }
+        if matches!(file.status, FileStatus::Failed(_)) {
+            file.status = FileStatus::Paused;
+        }
+        file.attempts = 0;
+        file.last_error = None;
+        if let Some(destination) = old_destination {
+            self.delete_in_background(destination);
+        }
+        self.file_updated(id);
+        if let Some(game) = self.games.iter().find(|game| game.id == game_id) {
+            self.emit(QueueEvent::GameChanged(game_view(game)));
+        }
+        Ok(())
     }
 
     fn remove(&mut self, target: Target, delete_files: bool) {

@@ -97,6 +97,19 @@ pub enum Command {
         /// The targets.
         selection: Selection,
     },
+    /// Give a file a new link (see [`LinkEditError`] for the refusals). The
+    /// file's status stays, except that `Failed` becomes `Paused`; the
+    /// attempts and the error clear. With the same file name and a known
+    /// total the bytes are kept; otherwise they are cleared and the old
+    /// `.part` is deleted.
+    ReplaceLink {
+        /// The file.
+        file: FileId,
+        /// The new link.
+        link: ParsedLink,
+        /// Receives `Ok` or why the link was not replaced.
+        reply: oneshot::Sender<Result<(), LinkEditError>>,
+    },
     /// Take files (or whole games) out of the queue.
     Remove {
         /// What to remove.
@@ -177,12 +190,36 @@ pub enum AddError {
     NoLinks,
 }
 
+/// Why the link of a file was not replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum LinkEditError {
+    /// No such file.
+    #[error("the file is not in the queue")]
+    NotFound,
+    /// The file is being downloaded; pause it first.
+    #[error("the file is running; pause it first")]
+    Busy,
+    /// The file is done, so nothing about its link is dead.
+    #[error("the file is already downloaded")]
+    NotReplaceable,
+    /// Another file in the queue already uses this link.
+    #[error("another file already uses this link")]
+    DuplicateLink,
+    /// Another file of the game already has this file name (compared
+    /// without regard to case).
+    #[error("another file of the game has the same file name")]
+    DuplicateFilename,
+}
+
 /// Why a [`QueueHandle`] call failed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum QueueError {
     /// The manager refused to add the game.
     #[error("could not add the game: {0}")]
     Add(#[from] AddError),
+    /// The link of a file was not replaced.
+    #[error("could not replace the link: {0}")]
+    LinkEdit(#[from] LinkEditError),
     /// The manager has stopped.
     #[error("the queue has stopped")]
     Stopped,
@@ -368,6 +405,15 @@ impl QueueHandle {
         })
         .await?;
         let result: Result<GameId, AddError> = answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
+    /// Gives a file a new link (see [`Command::ReplaceLink`]).
+    pub async fn replace_link(&self, file: FileId, link: ParsedLink) -> Result<(), QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::ReplaceLink { file, link, reply })
+            .await?;
+        let result: Result<(), LinkEditError> = answer.await.map_err(|_| QueueError::Stopped)?;
         Ok(result?)
     }
 
