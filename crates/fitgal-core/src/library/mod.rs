@@ -13,10 +13,12 @@ pub mod installdirs;
 pub mod layout;
 pub mod manager;
 pub mod md5;
+pub mod proton;
 pub mod runner;
 pub mod store;
 
 pub use manager::{LibraryConfig, LibraryHandle, LibraryOptions, spawn_library};
+pub use proton::{ProtonInstall, RunnerReport};
 
 use std::path::PathBuf;
 

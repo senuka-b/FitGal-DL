@@ -1522,3 +1522,30 @@ async fn verify_is_refused_while_the_game_runs() {
     let done = fx.view_where(|v| !v.playing).await;
     assert_eq!(done.install, Install::Installed);
 }
+
+#[tokio::test]
+async fn runners_reports_wine_and_the_protons_of_the_home_folder() {
+    let data = TempDir::new().unwrap();
+    let home = TempDir::new().unwrap();
+    let proton = home
+        .path()
+        .join(".local/share/Steam/compatibilitytools.d/GE-Proton9-20");
+    std::fs::create_dir_all(&proton).unwrap();
+    std::fs::write(proton.join("proton"), b"#!/usr/bin/env python3").unwrap();
+    let lookup = |name: &str| (name == "wine").then(|| PathBuf::from("/fake/wine"));
+    let handle = spawn_library(LibraryConfig {
+        data_dir: data.path().to_path_buf(),
+        runner: Arc::new(FakeRunner::exits_with(0)),
+        options: LibraryOptions::default(),
+        is_windows: false,
+        lookup: Arc::new(lookup),
+        home: Some(home.path().to_path_buf()),
+        program_files: Vec::new(),
+    })
+    .await
+    .unwrap();
+    let report = handle.runners().await.unwrap();
+    assert_eq!(report.wine, Some(PathBuf::from("/fake/wine")));
+    assert_eq!(report.protons.len(), 1);
+    assert_eq!(report.protons[0].name, "GE-Proton9-20");
+}

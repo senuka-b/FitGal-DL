@@ -42,6 +42,7 @@ use super::exe::rank_executables;
 use super::installdirs::{new_install_dirs, pick_install_folder};
 use super::layout::{Repack, find_repack};
 use super::md5::{CheckReason, VerifyOutcome, failure_message, plan_checks, verify};
+use super::proton::{RunnerReport, detect_runners};
 use super::runner::{
     ExitInfo, ProcessRunner, RunArgs, RunSpec, Runner, RunnerOptions, choose_runner, install_roots,
     prefix_for, run_args_of, validate_launch,
@@ -212,6 +213,7 @@ enum Command {
     SetOptions(LibraryOptions),
     Forget(GameId),
     Snapshot(oneshot::Sender<Vec<LibraryView>>),
+    Runners(oneshot::Sender<RunnerReport>),
     Shutdown(oneshot::Sender<()>),
 }
 
@@ -380,6 +382,12 @@ impl LibraryHandle {
     /// A view of every known game.
     pub async fn snapshot(&self) -> Result<Vec<LibraryView>, LibraryError> {
         self.ask(Command::Snapshot).await
+    }
+
+    /// Wine and the Proton installs found on this machine. The folder scan
+    /// runs on a blocking thread, each time this is called.
+    pub async fn runners(&self) -> Result<RunnerReport, LibraryError> {
+        self.ask(Command::Runners).await
     }
 
     /// A new listener for library events.
@@ -563,6 +571,19 @@ impl Manager {
                 let name: Option<String> =
                     self.slots.get(&game).and_then(|s| s.entry.cover.clone());
                 let _ = reply.send(name);
+            }
+            Command::Runners(reply) => {
+                let home: Option<PathBuf> = self.env.home.clone();
+                let lookup: ProgramLookup = self.env.lookup.clone();
+                tokio::spawn(async move {
+                    let scan = tokio::task::spawn_blocking(move || {
+                        detect_runners(home.as_deref(), &*lookup)
+                    })
+                    .await;
+                    if let Ok(report) = scan {
+                        let _ = reply.send(report);
+                    }
+                });
             }
             Command::SetOptions(options) => self.env.options = options,
             Command::Forget(game) => self.forget(game),
