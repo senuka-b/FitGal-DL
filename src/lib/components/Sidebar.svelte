@@ -8,7 +8,7 @@
   import Cover from "./Cover.svelte";
   import ProgressBar from "./ProgressBar.svelte";
   import * as api from "../api";
-  import { allState, gameBulk, prune, rangeTo, setAll, toggle } from "../checks";
+  import { allState, gameBulk, indeterminate, prune, rangeTo, setAll, toggle } from "../checks";
   import type { Run } from "../ui";
 
   interface Props {
@@ -64,10 +64,10 @@
     if (kept.size !== checked.size) checked = kept;
   });
 
-  /** A click on a game's box; Shift extends from the last plain click. */
-  function check(id: GameId, event: MouseEvent): void {
+  /** A game's box was toggled; with `shift` the range from the anchor takes the box's new state. */
+  function check(id: GameId, shift: boolean): void {
     const on = !checked.has(id);
-    if (event.shiftKey && anchor !== null) {
+    if (shift && anchor !== null) {
       const next = new Set(checked);
       for (const item of rangeTo(order, anchor, id, on)) {
         if (on) next.add(item);
@@ -76,8 +76,35 @@
       checked = next;
     } else {
       checked = toggle(checked, id);
+      anchor = id;
     }
-    anchor = id;
+  }
+
+  // Set by Shift+Space so the click the browser then sends on key release is ignored.
+  let skipClick = false;
+
+  /** Plain click or Shift-click on a game's box. */
+  function click(id: GameId, event: MouseEvent & { currentTarget: HTMLInputElement }): void {
+    if (skipClick) {
+      skipClick = false;
+      // The key release toggled the box again; put it back to the state kept here.
+      event.currentTarget.checked = checked.has(id);
+      return;
+    }
+    check(id, event.shiftKey);
+  }
+
+  /** Shift+Space extends the range like Shift-click; a bare Space is the native toggle. */
+  function keydown(id: GameId, event: KeyboardEvent): void {
+    if (event.key !== " " || !event.shiftKey) return;
+    event.preventDefault();
+    skipClick = true;
+    check(id, true);
+  }
+
+  /** The click for a Space press comes right after its key release; drop the flag once it has passed. */
+  function keyup(event: KeyboardEvent): void {
+    if (event.key === " " && skipClick) setTimeout(() => (skipClick = false), 0);
   }
 
   function checkAll(): void {
@@ -91,16 +118,17 @@
   }
 </script>
 
-<aside aria-label="Library">
+<aside aria-label="Library" class:any={checked.size > 0}>
   <div class="brand">
     <span class="logo">FITGAL</span>
     <span class="all">
       {#if games.length > 0}
         <input
           type="checkbox"
+          class="selall"
           aria-label="Select all games"
           checked={allChecked === "all"}
-          indeterminate={allChecked === "some"}
+          use:indeterminate={allChecked === "some"}
           onclick={checkAll}
         />
       {/if}
@@ -118,7 +146,9 @@
             type="checkbox"
             aria-label="Select {game.name}"
             checked={checked.has(game.id)}
-            onclick={(event) => check(game.id, event)}
+            onclick={(event) => click(game.id, event)}
+            onkeydown={(event) => keydown(game.id, event)}
+            onkeyup={keyup}
           />
         </label>
         <button
@@ -155,16 +185,20 @@
     {/each}
   </ul>
 
-  <div class="bar" hidden={checked.size === 0}>
-    <span class="picked num" aria-live="polite">{checked.size > 0 ? `${checked.size} selected` : ""}</span>
-    {#if bulk.pause}
-      <button type="button" onclick={() => bulkRun("pause")}>Pause</button>
-    {/if}
-    {#if bulk.start}
-      <button type="button" onclick={() => bulkRun("start")}>Resume</button>
-    {/if}
-    <button type="button" onclick={() => (checked = new Set())}>Clear</button>
-  </div>
+  <!-- Always rendered, so the live region is announced when it first fills. -->
+  <span class="sr-only" aria-live="polite">{checked.size > 0 ? `${checked.size} selected` : ""}</span>
+  {#if checked.size > 0}
+    <div class="bar">
+      <span class="picked num" aria-hidden="true">{checked.size} selected</span>
+      {#if bulk.pause}
+        <button type="button" onclick={() => bulkRun("pause")}>Pause</button>
+      {/if}
+      {#if bulk.start}
+        <button type="button" onclick={() => bulkRun("start")}>Resume</button>
+      {/if}
+      <button type="button" onclick={() => (checked = new Set())}>Clear</button>
+    </div>
+  {/if}
 
   <button type="button" class="paste" onclick={onPaste}>
     <span>+ Paste links</span>
@@ -339,6 +373,18 @@
     gap: var(--sp-3);
   }
 
+  /* Select-all follows the row boxes' reveal rule: hover, focus, or any game checked. */
+  .selall {
+    opacity: 0;
+    transition: opacity var(--dur-fast) linear;
+  }
+
+  .brand:hover .selall,
+  .brand:focus-within .selall,
+  aside.any .selall {
+    opacity: 1;
+  }
+
   .bar {
     display: flex;
     align-items: center;
@@ -347,10 +393,13 @@
     padding: var(--sp-2) 0;
     border-top: 1px solid var(--rule);
     font-size: var(--fs-small);
+    animation: bar-in var(--dur-fade) var(--ease-out);
   }
 
-  .bar[hidden] {
-    display: none;
+  @keyframes bar-in {
+    from {
+      opacity: 0;
+    }
   }
 
   .bar .picked {

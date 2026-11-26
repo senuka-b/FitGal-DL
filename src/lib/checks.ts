@@ -4,6 +4,16 @@
 import type { FileView, GameView } from "./api";
 import { isActive } from "./status";
 
+/** Svelte action: keeps a check box's indeterminate flag in step with `on`; it has no HTML attribute. */
+export function indeterminate(node: HTMLInputElement, on: boolean) {
+  node.indeterminate = on;
+  return {
+    update(next: boolean) {
+      node.indeterminate = next;
+    },
+  };
+}
+
 /** A copy of `checked` with `id` flipped. A plain click also moves the caller's anchor to `id`. */
 export function toggle(checked: ReadonlySet<string>, id: string): Set<string> {
   const next = new Set(checked);

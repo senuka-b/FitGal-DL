@@ -4,6 +4,7 @@
   import * as api from "../api";
   import { coversWholeGame, filesOf, removeText } from "../ui";
   import type { RemoveRequest, Run } from "../ui";
+  import type { Target } from "../api";
   import Modal from "./Modal.svelte";
 
   interface Props {
@@ -31,12 +32,13 @@
   async function confirm(): Promise<void> {
     if (request === null || busy) return;
     const { target } = request;
+    const files = fileSet;
     busy = true;
     try {
       await run(() =>
-        typeof target === "object" && "files" in target
-          ? api.bulkAction({ remove: { delete_files: deleteFiles } }, target)
-          : api.remove(target, deleteFiles),
+        files !== null
+          ? api.bulkAction({ remove: { delete_files: deleteFiles } }, { files })
+          : api.remove(target as Target, deleteFiles),
       );
     } finally {
       busy = false;
@@ -57,8 +59,9 @@
       {#if fileSet && request.game}
         {@const text = removeText(
           fileSet.length,
-          coversWholeGame(fileSet.length, request.game.fileCount),
+          coversWholeGame(fileSet.length, request.game.fileCount()),
           request.game.name,
+          request.name,
         )}
         <h2>{text.title}</h2>
         {#if text.warning}

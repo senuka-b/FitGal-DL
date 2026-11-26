@@ -324,7 +324,7 @@
       onRemove={(request) =>
         onRemove(
           filesOf(request.target) !== null
-            ? { ...request, game: { name: game.name, fileCount: files.length } }
+            ? { ...request, game: { name: game.name, fileCount: () => files.length } }
             : request,
         )}
     />

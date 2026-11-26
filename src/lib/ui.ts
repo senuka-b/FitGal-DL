@@ -13,8 +13,8 @@ export interface RemoveRequest {
   target: Target | { files: FileId[] };
   /** Name shown in the confirmation text (a filename, a game name or "3 files"). */
   name: string;
-  /** For a `files` target: the game the files belong to, to word the dialog. */
-  game?: { name: string; fileCount: number };
+  /** For a `files` target: the game the files belong to, to word the dialog. `fileCount` reads the live count when the dialog renders. */
+  game?: { name: string; fileCount: () => number };
 }
 
 /** The file ids of a file-set target, else null. */
@@ -38,10 +38,11 @@ export interface RemoveText {
   deletes: string;
 }
 
-export function removeText(count: number, coversWholeGame: boolean, gameName: string): RemoveText {
-  const files = count === 1 ? "1 file" : `${count} files`;
+/** `fileName` is the one file's name, used in the title when `count` is 1. */
+export function removeText(count: number, coversWholeGame: boolean, gameName: string, fileName: string): RemoveText {
+  const subject = count === 1 ? fileName : `${count} files`;
   return {
-    title: `Remove ${files} from ${gameName}?`,
+    title: `Remove ${subject} from ${gameName}?`,
     warning: coversWholeGame ? "This removes the game too." : null,
     keeps: "Keeps the downloaded bytes on disk.",
     deletes:

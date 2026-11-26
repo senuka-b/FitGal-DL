@@ -290,11 +290,14 @@
 
   .check {
     grid-row: 1;
+    grid-column: 1;
     cursor: pointer;
     accent-color: var(--text);
   }
 
   .dot {
+    grid-row: 1;
+    grid-column: 2;
     width: 8px;
     height: 8px;
     border-radius: 50%;
@@ -303,6 +306,7 @@
 
   .name {
     grid-row: 1;
+    grid-column: 3;
     min-width: 0;
   }
 
@@ -413,6 +417,14 @@
   @container files (max-width: 760px) {
     .row {
       grid-template-columns: 16px 8px minmax(0, 1fr) 96px minmax(0, 232px);
+    }
+
+    /* Six actions need more than the bar and status cells: wrap inside them
+       (the row grows, since the hidden actions keep their space) rather than
+       spill left over the name. */
+    .actions {
+      flex-wrap: wrap;
+      row-gap: var(--sp-1);
     }
   }
 </style>

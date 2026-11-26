@@ -4,7 +4,7 @@
 <script lang="ts">
   import * as api from "../api";
   import type { FileView } from "../api";
-  import { allState, fileBulk, prune, rangeTo, setAll, toggle } from "../checks";
+  import { allState, fileBulk, indeterminate, prune, rangeTo, setAll, toggle } from "../checks";
   import type { FileBulkAction } from "../checks";
   import { countSummary } from "../status";
   import type { Speeds } from "../status";
@@ -85,16 +85,6 @@
     retry: "RETRY",
     remove: "REMOVE",
   };
-
-  /** Keeps the box's indeterminate flag in step with the state; it has no HTML attribute. */
-  function indeterminate(node: HTMLInputElement, on: boolean) {
-    node.indeterminate = on;
-    return {
-      update(next: boolean) {
-        node.indeterminate = next;
-      },
-    };
-  }
 </script>
 
 <section class="files">
@@ -109,7 +99,7 @@
       onchange={(event) => checkAll(event.currentTarget.checked)}
     />
     <h2>FILES</h2>
-    <span class="count num" aria-live="polite">{checkedFiles.length > 0 ? `${checkedFiles.length} selected` : ""}</span>
+    <span class="count num" class:sr-only={checkedFiles.length === 0} aria-live="polite">{checkedFiles.length > 0 ? `${checkedFiles.length} selected` : ""}</span>
     {#if checkedFiles.length === 0}
       <p class="summary num">
         {#each summary as item (item.key)}
@@ -189,10 +179,6 @@
   .count {
     color: var(--text);
     font-size: var(--fs-small);
-  }
-
-  .count:empty {
-    display: none;
   }
 
   /* Neutral chrome: no status colour except on REMOVE, which warns as the dialog does. */
