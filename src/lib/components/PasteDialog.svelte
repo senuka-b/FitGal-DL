@@ -3,11 +3,12 @@
      folder, then add. One file in one game is added at once; anything else
      opens the "Choose files" review first, so the user picks what is added. -->
 <script lang="ts">
-  import { onDestroy } from "svelte";
+  import { onDestroy, untrack } from "svelte";
   import * as api from "../api";
   import type { BatchRow, FetchedPage, GameId, Origin, ParseResult, Schedule } from "../api";
   import { nextSource } from "../origin";
-  import { buildReview, plan } from "../choose";
+  import { buildReview, chosen, isOptional, plan } from "../choose";
+  import type { ReviewGame } from "../choose";
   import {
     forget,
     groupName,
@@ -26,11 +27,13 @@
     onClose: () => void;
     /** Called with the id of the game that was just added. */
     onAdded: (id: GameId) => void;
+    /** The game to add the links to; `null` starts a new game. */
+    addTo: { id: GameId; name: string } | null;
     /** The download window setting; the switch needs it turned on. */
     schedule: Schedule;
   }
 
-  let { open, onClose, onAdded, schedule }: Props = $props();
+  let { open, addTo, onClose, onAdded, schedule }: Props = $props();
 
   /** How long typing must pause before the text is parsed. */
   const DEBOUNCE_MS = 300;
@@ -51,6 +54,8 @@
   let choosing = $state(false);
   /** The "Only download in the schedule window" switch; applies to every game added. */
   let scheduled = $state(false);
+  /** A message shown under the rows, such as "nothing new" after adding to a game. */
+  let notice = $state("");
 
   /** What each page answered, by page URL, for the whole dialog session. */
   const known = new Map<string, FetchedPage>();
@@ -75,9 +80,36 @@
     ),
   );
   const groups = $derived(result?.groups ?? []);
-  const several = $derived(groups.length > 1);
+  const several = $derived(addTo === null && groups.length > 1);
   const busy = $derived(result !== null && isBusy(result.rows));
-  const review = $derived(buildReview(groups, result?.rows ?? [], folder));
+  /** The review: one game per FitGirl group, or every accepted row as one game when adding to `addTo`. */
+  const review = $derived<ReviewGame[]>(
+    addTo === null
+      ? buildReview(groups, result?.rows ?? [], folder)
+      : [
+          {
+            name: addTo.name,
+            folder: "",
+            files: accepted.map((row) => ({
+              link: row.raw,
+              filename: row.filename,
+              optional: isOptional(row.filename),
+            })),
+            group: { release: null, origin_url: null, links: accepted.map((row) => row.raw), suggested_name: null },
+          },
+        ],
+  );
+
+  // A dialog opened for a different target than last time starts empty.
+  let lastTarget: GameId | null | undefined;
+  $effect(() => {
+    if (!open) return;
+    const target = addTo?.id ?? null;
+    untrack(() => {
+      if (lastTarget !== undefined && lastTarget !== target) reset();
+      lastTarget = target;
+    });
+  });
 
   onDestroy(() => clearTimeout(timer));
 
@@ -86,6 +118,7 @@
     clearTimeout(timer);
     timer = undefined;
     const current = ++parseCount;
+    notice = "";
     if (text.trim() === "") {
       result = null;
       error = "";
@@ -207,6 +240,7 @@
     folder = "";
     error = "";
     addError = "";
+    notice = "";
     unchecked = new Set();
     scheduled = false;
     choosing = false;
@@ -230,6 +264,7 @@
     }
     if (adding || busy || accepted.length === 0) return;
     if (several || accepted.length > 1) choosing = true;
+    else if (addTo) await addToGame(new Set());
     else await addChosen(new Set());
   }
 
@@ -261,11 +296,40 @@
       adding = false;
     }
   }
+
+  /**
+   * Adds the checked links to the game `addTo`. When every link was already in
+   * the game nothing is added: the dialog stays open and says so.
+   */
+  async function addToGame(selection: ReadonlySet<string>): Promise<void> {
+    if (addTo === null || adding || busy) return;
+    const links = chosen(review[0]?.files ?? [], selection);
+    if (links.length === 0) return;
+    adding = true;
+    addError = "";
+    notice = "";
+    try {
+      const { added } = await api.addLinks(addTo.id, links);
+      choosing = false;
+      if (added.length === 0) {
+        notice = "Nothing new: all links are already in this game.";
+      } else {
+        reset();
+        onClose();
+      }
+    } catch (failure) {
+      choosing = false;
+      addError = api.errorMessage(failure);
+      void parse();
+    } finally {
+      adding = false;
+    }
+  }
 </script>
 
-<Modal {open} label="Add links" {onClose}>
+<Modal {open} label={addTo ? "Add links to game" : "Add links"} {onClose}>
   <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
-    <h2>Add links</h2>
+    <h2>{addTo ? `Add links to ${addTo.name}` : "Add links"}</h2>
 
     <!-- svelte-ignore a11y_autofocus -->
     <textarea
@@ -322,7 +386,9 @@
         {/each}
       </ul>
 
-      {#if several}
+      {#if addTo}
+        <!-- The links all go to the chosen game: no name, folder or grouping. -->
+      {:else if several}
         <p class="summary">{groupsSummary(groups)}</p>
       {:else}
         <label class="field">
@@ -338,24 +404,28 @@
         </div>
       {/if}
 
-      <div class="schedule">
-        <label class="check">
-          <input
-            type="checkbox"
-            bind:checked={scheduled}
-            disabled={!schedule.enabled}
-            aria-describedby={schedule.enabled ? undefined : "paste-schedule-hint"}
-          />
-          Only download in the schedule window
-        </label>
-        {#if !schedule.enabled}
-          <p class="summary" id="paste-schedule-hint">Turn on the download window in Settings first</p>
-        {/if}
-      </div>
+      {#if !addTo}
+        <div class="schedule">
+          <label class="check">
+            <input
+              type="checkbox"
+              bind:checked={scheduled}
+              disabled={!schedule.enabled}
+              aria-describedby={schedule.enabled ? undefined : "paste-schedule-hint"}
+            />
+            Only download in the schedule window
+          </label>
+          {#if !schedule.enabled}
+            <p class="summary" id="paste-schedule-hint">Turn on the download window in Settings first</p>
+          {/if}
+        </div>
+      {/if}
     {/if}
 
     {#if error || addError}
       <p class="error" role="alert">{error || addError}</p>
+    {:else if notice}
+      <p class="summary" role="status">{notice}</p>
     {/if}
 
     <div class="buttons">
@@ -373,11 +443,11 @@
   {several}
   {unchecked}
   busy={adding || busy}
-  singleName={name}
-  singleFolder={folder}
+  singleName={addTo ? addTo.name : name}
+  singleFolder={addTo ? "" : folder}
   onChange={(next) => (unchecked = next)}
   onBack={() => (choosing = false)}
-  onAdd={() => void addChosen(unchecked)}
+  onAdd={() => void (addTo ? addToGame(unchecked) : addChosen(unchecked))}
 />
 
 <style>

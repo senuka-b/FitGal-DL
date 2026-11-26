@@ -2,6 +2,7 @@
      starts unchecked every time the dialog opens, and Cancel has focus first. -->
 <script lang="ts">
   import * as api from "../api";
+  import { filesOf, removeText } from "../ui";
   import type { RemoveRequest, Run } from "../ui";
   import Modal from "./Modal.svelte";
 
@@ -17,6 +18,9 @@
   let deleteFiles = $state(false);
   /** True while the remove command runs, so a second click cannot send it twice. */
   let busy = $state(false);
+
+  /** The ids of a file-set request, else null. */
+  const fileSet = $derived(request === null ? null : filesOf(request.target));
 
   // A new request always starts with the box unchecked.
   $effect(() => {
@@ -44,11 +48,25 @@
 <Modal open={request !== null} label="Remove" {onClose}>
   {#if request}
     <div class="form">
-      <h2>Remove {request.name}?</h2>
-      <label class="check">
-        <input type="checkbox" bind:checked={deleteFiles} />
-        <span>Also delete downloaded files</span>
-      </label>
+      {#if fileSet && request.game}
+        {@const text = removeText(fileSet.length, fileSet.length >= request.game.fileCount, request.game.name)}
+        <h2>{text.title}</h2>
+        {#if text.warning}
+          <p class="note">{text.warning}</p>
+        {/if}
+        <label class="check">
+          <input type="checkbox" bind:checked={deleteFiles} />
+          <span>Also delete the files from disk</span>
+        </label>
+        <p class="note" aria-live="polite">{deleteFiles ? text.deletes : text.keeps}</p>
+      {:else}
+        <h2>Remove {request.name}?</h2>
+        <label class="check">
+          <input type="checkbox" bind:checked={deleteFiles} />
+          <span>Also delete downloaded files</span>
+        </label>
+      {/if}
+
       <div class="buttons">
         <!-- svelte-ignore a11y_autofocus -->
         <button type="button" class="secondary" autofocus onclick={onClose}>Cancel</button>
@@ -80,6 +98,11 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    color: var(--text-muted);
+  }
+
+  .note {
+    margin: 0;
     color: var(--text-muted);
   }
 

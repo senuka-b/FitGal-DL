@@ -23,6 +23,8 @@
   let errorText = $state("");
   let pasteOpen = $state(false);
   let pasteDialog: PasteDialog | undefined = $state();
+  /** The game the add dialog adds to; `null` starts a new game. */
+  let addTo: { id: GameId; name: string } | null = $state(null);
   let view: "library" | "settings" = $state("library");
   /** The download window setting; kept here because the sidebar, focus panel and add dialog read it. */
   let schedule: Schedule = $state({
@@ -123,6 +125,12 @@
     else if (action === "retry") void run(() => api.retry(target));
   }
 
+  /** Opens the add dialog: for a new game, or for more links in `target`. */
+  function openPaste(target: { id: GameId; name: string } | null): void {
+    addTo = target;
+    pasteOpen = true;
+  }
+
   /** The one keyboard listener: maps the key to a shortcut and performs it. */
   function onKeydown(event: KeyboardEvent): void {
     const shortcut = shortcutFor({
@@ -140,7 +148,7 @@
     if (shortcut === "paste") {
       // The browser's own paste does not reach the dialog, so read the clipboard.
       event.preventDefault();
-      flushSync(() => (pasteOpen = true));
+      flushSync(() => openPaste(null));
       void pasteDialog?.pasteClipboard();
     } else if (shortcut === "escape") {
       if (view !== "settings") return;
@@ -171,7 +179,7 @@
       {opensAt}
       {run}
       onSelect={select}
-      onPaste={() => (pasteOpen = true)}
+      onPaste={() => openPaste(null)}
     />
 
     <main style={glow ? `--glow: ${glow}` : undefined} class:glowing={glow !== null}>
@@ -197,12 +205,13 @@
             {opensAt}
             {run}
             onRemove={(request) => (removeRequest = request)}
+            onAddLinks={(target) => openPaste(target)}
           />
         {/key}
       {:else if queue.games.length === 0}
         <div class="empty">
           <p>Paste a batch of fuckingfast links to start.</p>
-          <button type="button" onclick={() => (pasteOpen = true)}>
+          <button type="button" onclick={() => openPaste(null)}>
             <span>+ Paste links</span>
             <kbd>Ctrl V</kbd>
           </button>
@@ -214,6 +223,7 @@
   <PasteDialog
     bind:this={pasteDialog}
     open={pasteOpen}
+    {addTo}
     onClose={() => (pasteOpen = false)}
     onAdded={(id) => (pendingId = id)}
     {schedule}
