@@ -57,12 +57,18 @@
     <div class="bar" aria-hidden="true"><span style="width: {card.percent}%"></span></div>
   {/if}
   <div class="strip">
-    <button type="button" class="open" title={card.name} onclick={() => onOpen(card.id)}>
+    <button
+      type="button"
+      class="open"
+      title={card.name}
+      aria-describedby={card.error ? `error-${card.id}` : undefined}
+      onclick={() => onOpen(card.id)}
+    >
       <span class="name">{card.name}</span>
     </button>
     <span class="badge num" style="color: {badgeColor}">{card.badge}</span>
     {#if card.error}
-      <span class="error" title={card.error}>{card.error}</span>
+      <span class="error" id="error-{card.id}" title={card.error}>{card.error}</span>
     {/if}
   </div>
 </article>
@@ -182,6 +188,8 @@
   }
 
   .error {
+    position: relative;
+    z-index: 2;
     color: var(--st-failed-text);
   }
 
@@ -205,6 +213,11 @@
     transition:
       transform var(--dur-slow) var(--ease-out),
       opacity var(--dur-slow) var(--ease-out);
+  }
+
+  /* Inset: .media clips anything drawn outside the button. */
+  .play:focus-visible {
+    outline-offset: -4px;
   }
 
   .play:disabled {
@@ -235,7 +248,7 @@
     cursor: default;
   }
 
-  @media (hover: none) {
+  @media (hover: none), (prefers-reduced-motion: reduce) {
     .play {
       opacity: 1;
       transform: none;

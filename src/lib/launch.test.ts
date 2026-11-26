@@ -111,6 +111,10 @@ describe("runnerOptions", () => {
     expect(gone[gone.length - 1]).toEqual({ key: "proton:/gone/Proton", label: "/gone/Proton (not found)" });
     const present = runnerOptions(report, { kind: "proton", folder: "/s/Proton 9" });
     expect(present).toHaveLength(4);
+    expect(runnerOptions(null, { kind: "proton", folder: "/s/Proton 9/" })).toEqual([
+      { key: "auto", label: "Use app default" },
+      { key: "proton:/s/Proton 9/", label: "Proton 9" },
+    ]);
   });
 });
 

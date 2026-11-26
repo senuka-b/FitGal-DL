@@ -880,7 +880,7 @@ async fn a_proton_pick_without_a_proton_file_does_not_start() {
     let view = fx.view_where(|v| v.last_error.is_some()).await;
     assert_eq!(
         view.last_error,
-        Some(RunnerError::ProtonMissing.to_string())
+        Some(RunnerError::GameProtonMissing.to_string())
     );
     assert!(!view.playing);
     assert!(fx.runner.specs().is_empty());
@@ -1546,6 +1546,6 @@ async fn runners_reports_wine_and_the_protons_of_the_home_folder() {
     .unwrap();
     let report = handle.runners().await.unwrap();
     assert_eq!(report.wine, Some(PathBuf::from("/fake/wine")));
-    assert_eq!(report.protons.len(), 1);
-    assert_eq!(report.protons[0].name, "GE-Proton9-20");
+    // The machine-wide Proton folders may add more on a real host.
+    assert!(report.protons.iter().any(|p| p.name == "GE-Proton9-20"));
 }

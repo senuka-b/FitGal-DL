@@ -41,6 +41,16 @@ pub enum RunnerError {
         "The Proton folder in Settings has no \"proton\" file. Pick the folder that contains it."
     )]
     ProtonMissing,
+    /// The Proton folder chosen in a game's Run settings has no `proton` file.
+    #[error(
+        "The Proton folder chosen in this game's Run settings has no \"proton\" file. Pick another runner there."
+    )]
+    GameProtonMissing,
+    /// A game is set to Wine and Wine is not installed.
+    #[error(
+        "This game is set to run with Wine, but Wine was not found. Install Wine, or change the runner in this game's Run settings."
+    )]
+    NoWine,
 }
 
 /// The prefix folder for a game: its own under `<data>/prefixes/<key>`, else
@@ -79,15 +89,21 @@ pub fn choose_runner(
         RunnerPick::Wine => None,
         RunnerPick::Proton { folder } => Some(folder),
     };
+    let per_game = !matches!(pick, RunnerPick::Auto);
     if let Some(folder) = proton_folder {
         let proton = folder.join("proton");
         if !proton.is_file() {
-            return Err(RunnerError::ProtonMissing);
+            return Err(if per_game {
+                RunnerError::GameProtonMissing
+            } else {
+                RunnerError::ProtonMissing
+            });
         }
         return Ok(Runner::Proton { proton, prefix });
     }
     match lookup("wine64").or_else(|| lookup("wine")) {
         Some(wine) => Ok(Runner::Wine { wine, prefix }),
+        None if per_game => Err(RunnerError::NoWine),
         None => Err(RunnerError::NoRunner),
     }
 }
@@ -210,7 +226,7 @@ pub fn validate_launch(launch: &LaunchSettings) -> Result<(), String> {
         && !folder.join("proton").is_file()
     {
         return Err(
-            "The chosen Proton folder has no \"proton\" file. Pick the folder that contains it."
+            "The Proton folder chosen here has no \"proton\" file. Pick another runner in this game's Run settings."
                 .to_string(),
         );
     }
@@ -511,7 +527,18 @@ mod tests {
         );
         assert!(matches!(r, Ok(Runner::Wine { prefix, .. }) if prefix == Path::new("/p")));
         let r = choose_runner(&o, &RunnerPick::Wine, false, &none, Path::new("/p"));
-        assert_eq!(r, Err(RunnerError::NoRunner));
+        assert_eq!(r, Err(RunnerError::NoWine));
+        assert!(
+            RunnerError::NoWine
+                .to_string()
+                .contains("this game's Run settings")
+        );
+    }
+
+    #[test]
+    fn game_proton_missing_message_names_run_settings() {
+        let text = RunnerError::GameProtonMissing.to_string();
+        assert!(text.contains("\"proton\"") && text.contains("this game's Run settings"));
     }
 
     #[test]
@@ -546,7 +573,7 @@ mod tests {
             &none,
             Path::new("/own"),
         );
-        assert_eq!(r, Err(RunnerError::ProtonMissing));
+        assert_eq!(r, Err(RunnerError::GameProtonMissing));
     }
 
     #[test]

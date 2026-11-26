@@ -49,15 +49,31 @@ const ROOTS: [&str; 4] = [
     ".var/app/com.valvesoftware.Steam/.local/share/Steam",
 ];
 
+/// Machine-wide custom-tool folders (distro-packaged Proton), independent of home.
+const SYSTEM_TOOL_DIRS: [&str; 2] = [
+    "/usr/share/steam/compatibilitytools.d",
+    "/usr/local/share/steam/compatibilitytools.d",
+];
+
 /// Finds Wine (through `lookup`) and the Proton installs under `home`.
 pub fn detect_runners(
     home: Option<&Path>,
     lookup: &dyn Fn(&str) -> Option<PathBuf>,
 ) -> RunnerReport {
+    let system: Vec<PathBuf> = SYSTEM_TOOL_DIRS.iter().map(PathBuf::from).collect();
+    detect_runners_in(home, lookup, &system)
+}
+
+/// [`detect_runners`] with the machine-wide custom-tool folders given.
+pub fn detect_runners_in(
+    home: Option<&Path>,
+    lookup: &dyn Fn(&str) -> Option<PathBuf>,
+    system_dirs: &[PathBuf],
+) -> RunnerReport {
     let wine: Option<PathBuf> = lookup("wine64").or_else(|| lookup("wine"));
     let mut protons: Vec<ProtonInstall> = Vec::new();
+    let mut seen: HashSet<PathBuf> = HashSet::new();
     if let Some(home) = home {
-        let mut seen: HashSet<PathBuf> = HashSet::new();
         let mut roots: Vec<PathBuf> = Vec::new();
         for relative in ROOTS {
             add_root(&mut roots, home.join(relative));
@@ -89,6 +105,9 @@ pub fn detect_runners(
                 &mut protons,
             );
         }
+    }
+    for dir in system_dirs {
+        scan_dir(dir, ProtonSource::Custom, false, &mut seen, &mut protons);
     }
     protons.sort_by(|a, b| natural_cmp(&b.name, &a.name));
     RunnerReport { wine, protons }
@@ -265,6 +284,10 @@ mod tests {
             .path()
             .join(".local/share/Steam/compatibilitytools.d/GE-Proton9-20");
         make_proton(&custom);
+        let flatpak = home.path().join(
+            ".var/app/com.valvesoftware.Steam/.local/share/Steam/compatibilitytools.d/GE-Proton8-5",
+        );
+        make_proton(&flatpak);
 
         let library = home.path().join("library");
         make_proton(&library.join("steamapps/common/Proton 8.0"));
@@ -277,7 +300,7 @@ mod tests {
         )
         .unwrap();
 
-        let report = detect_runners(Some(home.path()), &no_wine);
+        let report = detect_runners_in(Some(home.path()), &no_wine, &[]);
         let found: Vec<(&str, ProtonSource)> = report
             .protons
             .iter()
@@ -290,9 +313,11 @@ mod tests {
                 ("Proton 8.0", ProtonSource::Steam),
                 ("Proton - Experimental", ProtonSource::Steam),
                 ("GE-Proton9-20", ProtonSource::Custom),
+                ("GE-Proton8-5", ProtonSource::Custom),
             ]
         );
         assert!(report.protons[3].folder.ends_with("GE-Proton9-20"));
+        assert!(report.protons[4].folder.ends_with("GE-Proton8-5"));
         assert_eq!(report.wine, None);
     }
 
@@ -306,14 +331,14 @@ mod tests {
             home.path().join(".steam/root"),
         )
         .unwrap();
-        let report = detect_runners(Some(home.path()), &no_wine);
+        let report = detect_runners_in(Some(home.path()), &no_wine, &[]);
         assert_eq!(report.protons.len(), 1);
     }
 
     #[test]
     fn no_home_gives_only_wine() {
         let lookup = |name: &str| (name == "wine").then(|| PathBuf::from("/usr/bin/wine"));
-        let report = detect_runners(None, &lookup);
+        let report = detect_runners_in(None, &lookup, &[]);
         assert_eq!(report.wine, Some(PathBuf::from("/usr/bin/wine")));
         assert!(report.protons.is_empty());
     }
@@ -321,14 +346,37 @@ mod tests {
     #[test]
     fn wine64_wins_over_wine() {
         let lookup = |name: &str| Some(PathBuf::from(format!("/usr/bin/{name}")));
-        let report = detect_runners(None, &lookup);
+        let report = detect_runners_in(None, &lookup, &[]);
         assert_eq!(report.wine, Some(PathBuf::from("/usr/bin/wine64")));
     }
 
     #[test]
     fn missing_roots_are_skipped_silently() {
         let home = TempDir::new().unwrap();
-        let report = detect_runners(Some(home.path()), &no_wine);
+        let report = detect_runners_in(Some(home.path()), &no_wine, &[]);
         assert!(report.protons.is_empty());
+    }
+
+    #[test]
+    fn system_tool_folders_are_scanned_without_a_home() {
+        let system = TempDir::new().unwrap();
+        make_proton(&system.path().join("proton-cachyos"));
+        std::fs::create_dir_all(system.path().join("not-proton")).unwrap();
+        let other = TempDir::new().unwrap();
+        make_proton(&other.path().join("GE-Proton9-1"));
+        let dirs = [system.path().to_path_buf(), other.path().to_path_buf()];
+        let report = detect_runners_in(None, &no_wine, &dirs);
+        let found: Vec<(&str, ProtonSource)> = report
+            .protons
+            .iter()
+            .map(|p| (p.name.as_str(), p.source))
+            .collect();
+        assert_eq!(
+            found,
+            vec![
+                ("proton-cachyos", ProtonSource::Custom),
+                ("GE-Proton9-1", ProtonSource::Custom),
+            ]
+        );
     }
 }

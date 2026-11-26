@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { FileStatus, FileView, GameStatus, GameView, Install, LibraryView } from "./api";
 import { dashboardCards } from "./dashboard";
+import { gameSidebarLine } from "./status";
 import { defaultLaunch } from "./launch";
 
 const NOW = 1_800_000_000;
@@ -145,7 +146,7 @@ describe("dashboardCards badges", () => {
     const g = game("g", "Active", [file("a", "Downloading", 25), file("b", "Queued", 25)]);
     const card = one(g, undefined);
     expect(card.percent).toBe(25);
-    expect(card.badge.length).toBeGreaterThan(0);
+    expect(card.badge).toBe(gameSidebarLine(g, {}).text);
     expect(card.kind).toBe("locked");
   });
   it("percent is null when not downloading", () => {

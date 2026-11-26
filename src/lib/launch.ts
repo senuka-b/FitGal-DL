@@ -61,7 +61,8 @@ export function runnerOptions(
     options.push({ key: `proton:${install.folder}`, label: `${install.name} (${suffix})` });
   }
   if (current.kind === "proton" && !options.some((o) => o.key === runnerKey(current))) {
-    options.push({ key: runnerKey(current), label: `${current.folder} (not found)` });
+    const base = current.folder.split(/[\\/]/).filter(Boolean).pop() ?? current.folder;
+    options.push({ key: runnerKey(current), label: report ? `${current.folder} (not found)` : base });
   }
   return options;
 }
