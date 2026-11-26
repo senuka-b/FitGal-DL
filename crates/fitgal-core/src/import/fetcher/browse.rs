@@ -286,7 +286,7 @@ impl PageFetcher {
         }
         let key: String = post_key(url);
         if let Some(cached) = self.cached_post(&key) {
-            return Ok(detail_of(url.as_str(), &cached));
+            return Ok(detail_of(&key, &cached));
         }
         let slug: String = last_segment(url).ok_or(ImportError::NotFound)?;
 
@@ -297,7 +297,7 @@ impl PageFetcher {
             .await
             .map_err(|_| ImportError::Network)?;
         if let Some(cached) = self.cached_post(&key) {
-            return Ok(detail_of(url.as_str(), &cached));
+            return Ok(detail_of(&key, &cached));
         }
 
         let mut request_url: Url = self.rest_posts_url()?;
@@ -308,12 +308,15 @@ impl PageFetcher {
         let (_, _, body): (u16, HeaderMap, Vec<u8>) = self
             .rest_get(&request_url, MAX_SEARCH_BYTES, &[200])
             .await?;
-        let mut fetched: Vec<Fetched> = parse_reply(&body)?;
+        let fetched: Vec<Fetched> = parse_reply(&body)?;
         self.remember(&fetched);
-        if fetched.is_empty() {
-            return Err(ImportError::NotFound);
-        }
-        Ok(fetched.swap_remove(0).detail)
+        // Only the post that was asked for: the slug is the last path
+        // segment, so `/other/reka/` must not answer with `/reka/`.
+        fetched
+            .into_iter()
+            .find(|item: &Fetched| item.key == key)
+            .map(|item: Fetched| item.detail)
+            .ok_or(ImportError::NotFound)
     }
 
     fn cached_post(&self, key: &str) -> Option<Arc<CachedPost>> {
@@ -344,6 +347,10 @@ impl PageFetcher {
             .acquire()
             .await
             .map_err(|_| ImportError::Network)?;
+        // The picture may have been fetched while this call waited.
+        if let Some(image) = self.browse.lock().images.get(url.as_str()) {
+            return Ok(image);
+        }
         let bytes: Vec<u8> =
             read_limited(self.image_client.get(url.clone()), MAX_IMAGE_BYTES).await?;
         let mime: &'static str = match sniff_image(&bytes).ok_or(ImportError::NotAnImage)? {
@@ -432,6 +439,9 @@ fn page_past_the_end(
     if reply["code"].as_str() != Some(PAGE_PAST_END) {
         return Err(ImportError::Http(400));
     }
+    // The pager counts pages up to the one before this: the UI then shows no
+    // "load more". The headers are not always sent with a 400, and when they
+    // are missing the total of matches is unknown here, so it is 0.
     Ok(SearchPage {
         hits: Vec::new(),
         page,

@@ -187,7 +187,9 @@ async fn a_page_past_the_end_is_an_empty_last_page() {
     let page = fetcher_for(&server).search("zzz", 99).await.unwrap();
     assert!(page.hits.is_empty());
     assert_eq!(page.page, 99);
-    assert!(page.total_pages < page.page);
+    // The last real page is the one before; the total is unknown here.
+    assert_eq!(page.total_pages, 98);
+    assert_eq!(page.total, 0);
 }
 
 #[tokio::test]
@@ -515,4 +517,195 @@ async fn a_search_body_over_8_mib_is_too_large() {
         .await;
     let error = fetcher_for(&server).search("", 1).await.unwrap_err();
     assert_eq!(error, ImportError::TooLarge);
+}
+
+#[tokio::test]
+async fn a_valid_reply_without_paging_headers_is_a_bad_response() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(SEARCH_JSON))
+        .mount(&server)
+        .await;
+    let error = fetcher_for(&server).search("", 1).await.unwrap_err();
+    assert_eq!(error, ImportError::BadResponse);
+}
+
+#[tokio::test]
+async fn a_site_root_and_a_paste_link_in_a_reply_are_skipped() {
+    let server = MockServer::start().await;
+    let content: String = game_content("/a.png");
+    let body: String = json!([
+        post_json("https://fitgirl-repacks.site/", &content),
+        post_json(
+            "https://paste.fitgirl-repacks.site/?4e9d5110a8fd8f09#key",
+            &content
+        ),
+        post_json("/relative/", &content),
+        post_json("https://fitgirl-repacks.site/good/", &content),
+    ])
+    .to_string();
+    mount_search(&server, &body).await;
+    let page = fetcher_for(&server).search("", 1).await.unwrap();
+    assert_eq!(page.hits.len(), 1);
+    assert_eq!(page.hits[0].url, "https://fitgirl-repacks.site/good/");
+}
+
+#[tokio::test]
+async fn a_valid_reply_of_5_mib_is_read() {
+    let server = MockServer::start().await;
+    let content: String = format!(
+        "{}<p>{}</p>",
+        game_content("/a.png"),
+        "a".repeat(5 * 1024 * 1024)
+    );
+    let body: String =
+        json!([post_json("https://fitgirl-repacks.site/big/", &content)]).to_string();
+    mount_search(&server, &body).await;
+    let page = fetcher_for(&server).search("", 1).await.unwrap();
+    assert_eq!(page.hits.len(), 1);
+}
+
+#[tokio::test]
+async fn fetch_post_of_an_unsearched_address_makes_one_page_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/game/"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_string(r#"<a href="https://fuckingfast.co/aaa111#one.rar">one</a>"#),
+        )
+        .expect(1)
+        .mount(&server)
+        .await;
+    let url: Url = Url::parse(&format!("{}/game/", server.uri())).unwrap();
+    let links: Vec<String> = fetcher_for(&server).fetch(&url).await.unwrap();
+    assert_eq!(links, vec!["https://fuckingfast.co/aaa111#one.rar"]);
+}
+
+#[tokio::test]
+async fn a_post_at_another_path_with_the_same_slug_is_not_found() {
+    let server = MockServer::start().await;
+    let reply: Vec<Value> = serde_json::from_str::<Vec<Value>>(SEARCH_JSON)
+        .unwrap()
+        .into_iter()
+        .filter(|post| post["link"] == "https://fitgirl-repacks.site/reka/")
+        .collect();
+    mount_search(&server, &Value::from(reply).to_string()).await;
+    let other: Url = Url::parse("https://fitgirl-repacks.site/anything/reka/").unwrap();
+    let error = fetcher_for(&server).post(&other).await.unwrap_err();
+    assert_eq!(error, ImportError::NotFound);
+}
+
+#[tokio::test]
+async fn a_post_detail_uses_the_post_address_without_query_or_fragment() {
+    let server = MockServer::start().await;
+    mount_search(&server, SEARCH_JSON).await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    fetcher.search("", 1).await.unwrap();
+    let asked: Url = Url::parse("https://fitgirl-repacks.site/reka/?utm=1#top").unwrap();
+    let detail = fetcher.post(&asked).await.unwrap();
+    assert_eq!(detail.card.url, "https://fitgirl-repacks.site/reka/");
+}
+
+#[tokio::test]
+async fn a_registered_image_on_a_host_the_image_check_refuses_is_never_requested() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG.to_vec()))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    // `localhost` is not `127.0.0.1`, so the image check refuses it.
+    let url: Url = Url::parse(&format!(
+        "http://localhost:{}/box.png",
+        server.address().port()
+    ))
+    .unwrap();
+    fetcher.register_image(url.clone());
+    assert_eq!(
+        fetcher.image(&url).await.unwrap_err(),
+        ImportError::Untrusted {
+            host: "localhost".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_image_redirect_to_a_host_the_image_check_refuses_is_never_requested() {
+    let untouched = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG.to_vec()))
+        .expect(0)
+        .mount(&untouched)
+        .await;
+    let target: String = format!("http://localhost:{}/loot.png", untouched.address().port());
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", target.as_str()))
+        .mount(&server)
+        .await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    let url: Url = Url::parse(&format!("{}/box.png", server.uri())).unwrap();
+    fetcher.register_image(url.clone());
+    assert_eq!(
+        fetcher.image(&url).await.unwrap_err(),
+        ImportError::Untrusted {
+            host: "localhost".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn an_image_redirect_is_judged_by_the_image_check_not_the_page_check() {
+    // The page check (`loopback_only`) refuses `https`; the image check
+    // accepts it. A hop to an `https` address is followed by the image
+    // client (and then fails to connect), where the page client would have
+    // refused it as untrusted.
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(302).insert_header("location", "https://127.0.0.1:1/box.png"),
+        )
+        .mount(&server)
+        .await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    let url: Url = Url::parse(&format!("{}/box.png", server.uri())).unwrap();
+    fetcher.register_image(url.clone());
+    assert_eq!(fetcher.image(&url).await.unwrap_err(), ImportError::Network);
+}
+
+#[tokio::test]
+async fn at_most_three_images_are_fetched_at_once() {
+    let delay: Duration = Duration::from_millis(300);
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(PNG.to_vec())
+                .set_delay(delay),
+        )
+        .mount(&server)
+        .await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    let urls: Vec<Url> = (1..=4)
+        .map(|number: u32| Url::parse(&format!("{}/{number}.png", server.uri())).unwrap())
+        .collect();
+    for url in &urls {
+        fetcher.register_image(url.clone());
+    }
+    let started: Instant = Instant::now();
+    let results = tokio::join!(
+        fetcher.image(&urls[0]),
+        fetcher.image(&urls[1]),
+        fetcher.image(&urls[2]),
+        fetcher.image(&urls[3]),
+    );
+    results.0.unwrap();
+    results.1.unwrap();
+    results.2.unwrap();
+    results.3.unwrap();
+    // Three at once take one delay; the fourth waits for a free place.
+    assert!(started.elapsed() >= delay * 2, "{:?}", started.elapsed());
 }

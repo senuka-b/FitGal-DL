@@ -224,14 +224,19 @@ mod tests {
 
     #[test]
     fn inserting_a_key_again_replaces_it_and_renews_its_age() {
-        let now: Instant = Instant::now();
+        let start: Instant = Instant::now();
+        let later: Instant = start + Duration::from_secs(50);
         let mut cache: TtlCache<u32, u32> = TtlCache::new(2, TTL);
-        cache.insert(1, 10, now);
-        cache.insert(2, 20, now);
-        cache.insert(1, 11, now);
-        cache.insert(3, 30, now);
-        assert_eq!(cache.get(&1, now), Some(11));
-        assert_eq!(cache.get(&2, now), None);
+        cache.insert(1, 10, start);
+        cache.insert(2, 20, start);
+        cache.insert(1, 11, later);
+        cache.insert(3, 30, later);
+        // Key 2 was the oldest, so room for 3 was made by dropping it.
+        assert_eq!(cache.get(&2, later), None);
+        // Key 1 is replaced and counts from the second insert: at 109 s it
+        // is 59 s old (fresh); at 110 s it has reached the ttl.
+        assert_eq!(cache.get(&1, start + Duration::from_secs(109)), Some(11));
+        assert_eq!(cache.get(&1, start + Duration::from_secs(110)), None);
     }
 
     #[test]
