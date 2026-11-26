@@ -198,4 +198,15 @@ mod tests {
             dir.path()
         );
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_sub_folder_is_not_entered() {
+        let dir = TempDir::new().unwrap();
+        let elsewhere = TempDir::new().unwrap();
+        touch(&elsewhere.path().join("setup.exe"));
+        std::os::unix::fs::symlink(elsewhere.path(), dir.path().join("linked")).unwrap();
+
+        assert_eq!(find_repack(&[dir.path().to_path_buf()]), None);
+    }
 }

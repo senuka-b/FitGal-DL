@@ -18,10 +18,14 @@ use serde::{Deserialize, Serialize};
 use super::LibraryEntry;
 use crate::error::StoreError;
 use crate::queue::GameId;
-use crate::store::{SCHEMA_VERSION, write_atomic};
+use crate::store::write_atomic;
 
 /// The library file's name inside the app-data folder.
 pub const LIBRARY_FILE: &str = "library.json";
+
+/// The version of `library.json`'s layout, counted on its own: it does not
+/// follow the shared state-file version.
+const LIBRARY_SCHEMA_VERSION: u32 = 1;
 
 /// The whole file.
 #[derive(Serialize, Deserialize)]
@@ -50,7 +54,7 @@ pub fn load_library(dir: &Path) -> Result<HashMap<GameId, LibraryEntry>, StoreEr
     else {
         return start_empty_after_corruption(&path);
     };
-    if version > u64::from(SCHEMA_VERSION) {
+    if version > u64::from(LIBRARY_SCHEMA_VERSION) {
         let found: u32 = u32::try_from(version).unwrap_or(u32::MAX);
         return Err(StoreError::NewerSchema { found });
     }
@@ -83,7 +87,7 @@ fn start_empty_after_corruption(path: &Path) -> Result<HashMap<GameId, LibraryEn
 /// `spawn_blocking` when running inside async code.
 pub fn save_library(dir: &Path, games: &HashMap<GameId, LibraryEntry>) -> Result<(), StoreError> {
     let stored = StoredLibrary {
-        schema_version: SCHEMA_VERSION,
+        schema_version: LIBRARY_SCHEMA_VERSION,
         games: games
             .iter()
             .map(|(id, entry)| {

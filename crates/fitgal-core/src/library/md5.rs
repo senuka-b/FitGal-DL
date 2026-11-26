@@ -135,7 +135,9 @@ fn list_files(md5_dir: &Path) -> Result<Vec<PathBuf>, LibraryError> {
         let is_list: bool = path
             .extension()
             .is_some_and(|extension| extension.eq_ignore_ascii_case("md5"));
-        if is_list && std::fs::metadata(&path).is_ok_and(|meta| meta.is_file()) {
+        // `symlink_metadata`: a list that is a symbolic link is never read.
+        if is_list && std::fs::symlink_metadata(&path).is_ok_and(|meta| meta.file_type().is_file())
+        {
             lists.push(path);
         }
     }
@@ -268,7 +270,10 @@ pub fn verify(
         return outcome;
     }
 
-    let prepared: Vec<Prepared> = checks.iter().map(prepare).collect();
+    let Some(prepared) = prepare_all(checks, cancel) else {
+        outcome.cancelled = true;
+        return outcome;
+    };
     let total: u64 = prepared
         .iter()
         .map(|item| match item {
@@ -314,6 +319,19 @@ pub fn verify(
     }
     progress.report(100, on_progress);
     outcome
+}
+
+/// [`prepare`]s every check, polling `cancel` before each one (it touches the
+/// disk). `None` if cancelled.
+fn prepare_all(checks: &[Check], cancel: &AtomicBool) -> Option<Vec<Prepared>> {
+    let mut prepared: Vec<Prepared> = Vec::with_capacity(checks.len());
+    for check in checks {
+        if cancel.load(Ordering::Relaxed) {
+            return None;
+        }
+        prepared.push(prepare(check));
+    }
+    Some(prepared)
 }
 
 /// Counts hashed bytes and turns them into percent changes.
@@ -826,6 +844,16 @@ mod tests {
     }
 
     #[test]
+    fn preparing_stops_when_cancelled() {
+        let fixture = Fixture::new();
+        fixture.write("a.bin", b"alpha");
+        let checks = vec![check_of(&fixture, "a.bin", b"alpha")];
+
+        assert!(prepare_all(&checks, &AtomicBool::new(true)).is_none());
+        assert!(prepare_all(&checks, &AtomicBool::new(false)).is_some());
+    }
+
+    #[test]
     fn verify_stops_between_reads_when_cancelled_mid_file() {
         let fixture = Fixture::new();
         let data: Vec<u8> = vec![7; 3 * CHUNK_BYTES];
@@ -897,6 +925,21 @@ mod tests {
             vec![(fixture.root().join("link.bin"), CheckReason::Refused)]
         );
         assert_eq!(outcome.checked, 0, "the target was never read");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_symlinked_list_is_not_read() {
+        let fixture = Fixture::new();
+        fixture.write("x.bin", b"one");
+        let outside: PathBuf = fixture.root().parent().unwrap().join("outside.md5");
+        std::fs::write(&outside, format!("{HASH}  x.bin\n")).unwrap();
+        std::os::unix::fs::symlink(&outside, fixture.root().join("MD5/link.md5")).unwrap();
+
+        let (checks, bad_lines) = plan_checks(&fixture.repack).unwrap();
+
+        assert!(checks.is_empty());
+        assert!(bad_lines.is_empty());
     }
 
     #[cfg(unix)]
