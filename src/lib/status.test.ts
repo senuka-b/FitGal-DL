@@ -19,6 +19,7 @@ import {
   hasArchive,
   isActive,
   primaryAction,
+  gameSidebarLine,
   sidebarLine,
   totalSpeed,
 } from "./status";
@@ -513,5 +514,24 @@ describe("hasArchive", () => {
   it("ignores_names_with_path_separators_and_bad_numbers", () => {
     expect(has("../evil.zip", "a/b.zip", "a\\b.7z", "..x.rar")).toBe(false);
     expect(has("g.part0.rar", "g.partx.rar", "g.7z.000", "g.7z.abc", "g.r0")).toBe(false);
+  });
+});
+
+describe("gameSidebarLine", () => {
+  it("keeps_the_download_word_when_extraction_has_not_started", () => {
+    const line = gameSidebarLine(extractGame({ state: "not_started" }), {});
+    expect(line.key).toBe("done");
+    expect(line.text.startsWith("done")).toBe(true);
+  });
+  it("shows_the_extraction_word_and_colour", () => {
+    const line = gameSidebarLine(extractGame({ state: "extracting", percent: 42 }), {});
+    expect(line).toEqual({ text: "extracting · 42%", key: "extracting", failedNote: null });
+    expect(gameSidebarLine(extractGame({ state: "done", archives_removed: false }), {}).text).toBe("extracted");
+    const password = extractGame({ state: "failed", reason: "needs_password", message: "m" });
+    expect(gameSidebarLine(password, {}).key).toBe("waiting");
+  });
+  it("falls_back_to_the_download_line_while_downloading", () => {
+    const game = extractGame({ state: "extracting", percent: 5 }, "Active");
+    expect(gameSidebarLine(game, {})).toEqual(sidebarLine(game.files, {}));
   });
 });
