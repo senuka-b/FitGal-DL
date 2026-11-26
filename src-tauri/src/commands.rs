@@ -204,6 +204,36 @@ pub async fn set_game_scheduled(
     Ok(state.queue.set_game_scheduled(game_id, scheduled).await?)
 }
 
+/// Unpacks a finished game. The password is handed to the queue and is
+/// never logged or stored.
+#[tauri::command]
+pub async fn extract(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    password: Option<String>,
+) -> Result<(), AppError> {
+    Ok(state.queue.extract(game_id, password).await?)
+}
+
+/// Stops a running extraction.
+#[tauri::command]
+pub async fn cancel_extract(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
+    Ok(state.queue.cancel_extract(game_id).await?)
+}
+
+/// Switches a game's "delete the archives after unpacking" on or off.
+#[tauri::command]
+pub async fn set_game_delete_archives(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    delete_archives: bool,
+) -> Result<(), AppError> {
+    Ok(state
+        .queue
+        .set_game_delete_archives(game_id, delete_archives)
+        .await?)
+}
+
 /// Resumes paused files (and retries failed ones for a game or all).
 #[tauri::command]
 pub async fn start(state: State<'_, AppState>, target: Target) -> Result<(), AppError> {

@@ -10,6 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+use fitgal_core::extract::ToolExtractor;
 use fitgal_core::import::fetcher::PageFetcher;
 use fitgal_core::queue::worker::{WindowControl, spawn_resolver_worker};
 use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
@@ -110,10 +111,9 @@ fn start_core(
             save_counter: None,
             schedule: settings.schedule,
             clock: Arc::new(SystemClock),
-            // Task 8 wires these from the settings file.
-            extractor: Arc::new(fitgal_core::extract::ToolExtractor::new()),
-            auto_extract: true,
-            extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
+            extractor: Arc::new(ToolExtractor::new()),
+            auto_extract: settings.auto_extract,
+            extract_target: settings.extract_target,
         })
         .await?;
         Ok(Core {

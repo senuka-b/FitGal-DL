@@ -4,13 +4,15 @@
 //! change request goes to the owner through a channel. The owner clamps the
 //! values, saves them atomically (on a blocking thread, as it is file I/O),
 //! publishes them on a `watch` channel for readers such as the lazy resolver,
-//! and tells the queue when the download limit or the download window
+//! and tells the queue when the download limit, the download window or the
+//! extraction options
 //! changed. A failed save changes nothing: nothing is published and the old
 //! settings stay in force.
 
 use std::path::{Path, PathBuf};
 
 use directories::{BaseDirs, UserDirs};
+use fitgal_core::extract::ExtractTarget;
 use fitgal_core::queue::QueueHandle;
 use fitgal_core::store::{Settings, save_settings};
 use fitgal_core::window::Schedule;
@@ -98,7 +100,8 @@ async fn run_owner(
 }
 
 /// Clamps and saves `wanted`; only after the save succeeds is it published
-/// and, if the limit or the download window changed, sent to the queue.
+/// and, if the limit, the download window or the extraction options changed,
+/// sent to the queue.
 async fn apply_change(
     dir: &Path,
     current: &watch::Sender<Settings>,
@@ -108,8 +111,9 @@ async fn apply_change(
     let clamped: Settings = wanted.clamped();
     save_off_thread(dir.to_path_buf(), clamped.clone()).await?;
 
-    let old_limit: usize = current.borrow().max_concurrent;
-    let old_schedule: Schedule = current.borrow().schedule;
+    let old: Settings = current.borrow().clone();
+    let old_limit: usize = old.max_concurrent;
+    let old_schedule: Schedule = old.schedule;
     current.send_replace(clamped.clone());
     if clamped.max_concurrent != old_limit
         && let Err(error) = queue.set_max_concurrent(clamped.max_concurrent).await
@@ -121,7 +125,19 @@ async fn apply_change(
     {
         tracing::warn!(%error, "could not tell the queue the new download window");
     }
+    if let Some((auto_extract, target)) = changed_extract_options(&old, &clamped)
+        && let Err(error) = queue.set_extract_options(auto_extract, target).await
+    {
+        tracing::warn!(%error, "could not tell the queue the new extraction options");
+    }
     Ok(clamped)
+}
+
+/// The extraction options to send to the queue, if `new` differs from `old`
+/// in either of them.
+fn changed_extract_options(old: &Settings, new: &Settings) -> Option<(bool, ExtractTarget)> {
+    (old.auto_extract != new.auto_extract || old.extract_target != new.extract_target)
+        .then_some((new.auto_extract, new.extract_target))
 }
 
 /// Runs `save_settings` on a blocking thread so file I/O never stalls the runtime.
@@ -261,6 +277,32 @@ mod tests {
         assert_eq!(
             load_settings(dir.path()).unwrap().schedule,
             Schedule::default()
+        );
+    }
+
+    #[test]
+    fn extract_options_are_sent_only_when_they_changed() {
+        use fitgal_core::extract::ExtractTarget;
+
+        let old = Settings::default();
+        let same = old.clone();
+        let auto_off = Settings {
+            auto_extract: false,
+            ..old.clone()
+        };
+        let in_place = Settings {
+            extract_target: ExtractTarget::InPlace,
+            ..old.clone()
+        };
+
+        assert_eq!(changed_extract_options(&old, &same), None);
+        assert_eq!(
+            changed_extract_options(&old, &auto_off),
+            Some((false, ExtractTarget::Subfolder))
+        );
+        assert_eq!(
+            changed_extract_options(&old, &in_place),
+            Some((true, ExtractTarget::InPlace))
         );
     }
 
