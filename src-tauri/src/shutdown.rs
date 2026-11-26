@@ -1,14 +1,16 @@
-//! Clean shutdown: stop the queue, close the browser, then exit.
+//! Clean shutdown: stop the queue, then the library, close the browser, then exit.
 //!
 //! Closing the window or asking the app to exit does not quit at once. It
 //! sends a request to the shutdown task, which pauses every download, saves
-//! the queue, closes the browser and only then ends the app. The whole thing
+//! the queue, saves the library (the play time of a running game is added),
+//! closes the browser and only then ends the app. The whole thing
 //! is capped at [`SHUTDOWN_CAP`]; past that the app exits anyway, because a
 //! hung browser must not keep it alive. A second request while shutting down
 //! changes nothing.
 
 use std::time::Duration;
 
+use fitgal_core::library::LibraryHandle;
 use fitgal_core::queue::{QueueError, QueueHandle};
 use fitgal_core::resolve::{BrowserLauncher, LazyResolver};
 use tauri::AppHandle;
@@ -42,22 +44,28 @@ fn shutdown_channel() -> (ShutdownTrigger, mpsc::Receiver<()>) {
     (ShutdownTrigger { sender }, receiver)
 }
 
-/// Stops the queue, waits for the resolver worker to hand the resolver back,
-/// and closes the browser. Returns the queue's result; a browser that fails
-/// to close is only logged.
-pub async fn stop_queue_and_browser(
+/// Stops the queue, then the library, waits for the resolver worker to hand
+/// the resolver back, and closes the browser. Returns the queue's result; a
+/// library or browser that fails to stop is only logged.
+pub async fn stop_all(
     queue: &QueueHandle,
+    library: &LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver>,
 ) -> Result<(), QueueError> {
-    stop_with(queue, worker).await
+    stop_with(queue, library, worker).await
 }
 
-/// [`stop_queue_and_browser`] for any launcher, so tests can use a fake browser.
+/// [`stop_all`] for any launcher, so tests can use a fake browser.
 async fn stop_with<L: BrowserLauncher>(
     queue: &QueueHandle,
+    library: &LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver<L>>,
 ) -> Result<(), QueueError> {
     let result: Result<(), QueueError> = queue.shutdown().await;
+    // The library goes after the queue: it only saves what it holds.
+    if let Err(error) = library.shutdown().await {
+        tracing::error!(%error, "the library did not shut down cleanly");
+    }
     // The worker ends once the queue manager has dropped its client.
     match worker.await {
         Ok(resolver) => {
@@ -75,6 +83,7 @@ async fn stop_with<L: BrowserLauncher>(
 pub fn spawn_shutdown(
     app: AppHandle,
     queue: QueueHandle,
+    library: LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver>,
     bridge: JoinHandle<()>,
 ) -> ShutdownTrigger {
@@ -84,7 +93,7 @@ pub fn spawn_shutdown(
             return;
         }
         tracing::info!("shutting down");
-        match timeout(SHUTDOWN_CAP, stop_queue_and_browser(&queue, worker)).await {
+        match timeout(SHUTDOWN_CAP, stop_all(&queue, &library, worker)).await {
             Err(_) => tracing::error!("shutdown took longer than the cap; exiting anyway"),
             Ok(Err(error)) => {
                 tracing::error!(%error, "the queue did not shut down cleanly");
@@ -126,6 +135,7 @@ mod tests {
 
     use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
     use fitgal_core::error::ResolveError;
+    use fitgal_core::library::{LibraryError, LibraryOptions, spawn_library};
     use fitgal_core::links::{ParsedLink, parse_link};
     use fitgal_core::queue::worker::spawn_resolver_worker;
     use fitgal_core::queue::{FileStatus, Origin, QueueConfig, QueueHandle, spawn_queue};
@@ -215,12 +225,21 @@ mod tests {
         wait_until_resolving(&queue).await;
         wait_until_launched(&launched).await;
 
-        let result = tokio::time::timeout(SHUTDOWN_CAP, stop_with(&queue, worker)).await;
+        let library = spawn_library(crate::setup::library_config(
+            dir.path(),
+            LibraryOptions::default(),
+        ))
+        .await
+        .unwrap();
+
+        let result = tokio::time::timeout(SHUTDOWN_CAP, stop_with(&queue, &library, worker)).await;
 
         assert_eq!(result, Ok(Ok(())));
         assert!(dir.path().join(STATE_FILE).exists());
         assert!(launched.load(Ordering::SeqCst));
         assert!(closed.load(Ordering::SeqCst));
+        // The library stopped too: it no longer answers.
+        assert_eq!(library.snapshot().await, Err(LibraryError::Stopped));
     }
 
     /// Polls the queue until the first file holds a slot and is resolving.
