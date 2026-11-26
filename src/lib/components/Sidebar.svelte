@@ -7,6 +7,9 @@
   import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
   import Cover from "./Cover.svelte";
   import ProgressBar from "./ProgressBar.svelte";
+  import * as api from "../api";
+  import { allState, gameBulk, prune, rangeTo, setAll, toggle } from "../checks";
+  import type { Run } from "../ui";
 
   interface Props {
     games: GameView[];
@@ -14,11 +17,12 @@
     speeds: Speeds;
     /** Opening time of the download window (`HH:MM`), or null when it is off. */
     opensAt: string | null;
+    run: Run;
     onSelect: (id: GameId) => void;
     onPaste: () => void;
   }
 
-  let { games, selectedId, speeds, opensAt, onSelect, onPaste }: Props = $props();
+  let { games, selectedId, speeds, opensAt, run, onSelect, onPaste }: Props = $props();
 
   // Last completion stage seen per game. A game with no entry here (first
   // render, snapshot load, newly added) has no previous stage and never flashes.
@@ -46,19 +50,77 @@
     rest.delete(id);
     flashing = rest;
   }
+
+  // Checked games: the check boxes' state, kept apart from the opened game.
+  let checked = $state(new Set<GameId>());
+  let anchor: GameId | null = null;
+  const order = $derived(games.map((game) => game.id));
+  const allChecked = $derived(allState(order, checked));
+  const bulk = $derived(gameBulk(games.filter((game) => checked.has(game.id))));
+
+  // Drop checks for games that left the list.
+  $effect(() => {
+    const kept = prune(checked, order);
+    if (kept.size !== checked.size) checked = kept;
+  });
+
+  /** A click on a game's box; Shift extends from the last plain click. */
+  function check(id: GameId, event: MouseEvent): void {
+    const on = !checked.has(id);
+    if (event.shiftKey && anchor !== null) {
+      const next = new Set(checked);
+      for (const item of rangeTo(order, anchor, id, on)) {
+        if (on) next.add(item);
+        else next.delete(item);
+      }
+      checked = next;
+    } else {
+      checked = toggle(checked, id);
+    }
+    anchor = id;
+  }
+
+  function checkAll(): void {
+    checked = setAll(order, allChecked !== "all");
+    anchor = null;
+  }
+
+  function bulkRun(action: "pause" | "start"): void {
+    const games = order.filter((id) => checked.has(id));
+    void run(() => api.bulkAction(action, { games }));
+  }
 </script>
 
 <aside aria-label="Library">
   <div class="brand">
     <span class="logo">FITGAL</span>
-    <span class="count num">{games.length} {games.length === 1 ? "game" : "games"}</span>
+    <span class="all">
+      {#if games.length > 0}
+        <input
+          type="checkbox"
+          aria-label="Select all games"
+          checked={allChecked === "all"}
+          indeterminate={allChecked === "some"}
+          onclick={checkAll}
+        />
+      {/if}
+      <span class="count num">{games.length} {games.length === 1 ? "game" : "games"}</span>
+    </span>
   </div>
 
-  <ul aria-label="Games">
+  <ul aria-label="Games" class:any={checked.size > 0}>
     {#each games as game, index (game.id)}
       {@const line = gameSidebarLine(game, speeds, opensAt)}
       {@const accent = gameAccent(game)}
       <li class="fade-up" style="--delay: {staggerDelayMs(index)}ms">
+        <label class="check">
+          <input
+            type="checkbox"
+            aria-label="Select {game.name}"
+            checked={checked.has(game.id)}
+            onclick={(event) => check(game.id, event)}
+          />
+        </label>
         <button
           type="button"
           class="entry"
@@ -92,6 +154,17 @@
       </li>
     {/each}
   </ul>
+
+  <div class="bar" hidden={checked.size === 0}>
+    <span class="picked num" aria-live="polite">{checked.size > 0 ? `${checked.size} selected` : ""}</span>
+    {#if bulk.pause}
+      <button type="button" onclick={() => bulkRun("pause")}>Pause</button>
+    {/if}
+    {#if bulk.start}
+      <button type="button" onclick={() => bulkRun("start")}>Resume</button>
+    {/if}
+    <button type="button" onclick={() => (checked = new Set())}>Clear</button>
+  </div>
 
   <button type="button" class="paste" onclick={onPaste}>
     <span>+ Paste links</span>
@@ -229,6 +302,71 @@
   .line {
     font-size: var(--fs-small);
     overflow-wrap: anywhere;
+  }
+
+  /* Game check boxes: hidden until the row is hovered or focused, or while any game is checked. */
+  li {
+    position: relative;
+  }
+
+  .check {
+    position: absolute;
+    left: 2px;
+    top: 50%;
+    z-index: 1;
+    display: flex;
+    padding: 3px;
+    transform: translateY(-50%);
+    background: var(--bg-sidebar);
+    opacity: 0;
+    transition: opacity var(--dur-fast) linear;
+  }
+
+  li:hover .check,
+  li:focus-within .check,
+  ul.any .check {
+    opacity: 1;
+  }
+
+  input[type="checkbox"] {
+    accent-color: var(--text);
+    cursor: pointer;
+  }
+
+  .all {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .bar {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-3);
+    margin: 0 var(--sp-4);
+    padding: var(--sp-2) 0;
+    border-top: 1px solid var(--rule);
+    font-size: var(--fs-small);
+  }
+
+  .bar[hidden] {
+    display: none;
+  }
+
+  .bar .picked {
+    flex: 1;
+    color: var(--text-muted);
+  }
+
+  .bar button {
+    color: var(--text-muted);
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    transition: color var(--dur-fast) linear;
+  }
+
+  .bar button:hover {
+    color: var(--text);
   }
 
   .paste {

@@ -169,6 +169,7 @@
       {selectedId}
       speeds={queue.speeds}
       {opensAt}
+      {run}
       onSelect={select}
       onPaste={() => (pasteOpen = true)}
     />
