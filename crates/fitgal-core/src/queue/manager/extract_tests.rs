@@ -1159,3 +1159,109 @@ async fn set_extract_options_changes_target_for_the_next_run() {
     assert_eq!(fake.calls()[0].output_dir, folder);
     stop(&queue).await;
 }
+
+// ----- fix round: pinned cancel intents, panic and secret scrubbing -----
+
+#[tokio::test]
+async fn redownload_of_a_file_cancels_the_running_extraction_with_a_redownload_intent() {
+    let mut h = harness(&ARCHIVES, false);
+    h.fake.hold_until_cancelled();
+    h.manager.extract(h.game, None);
+    let file = h.manager.games[0].files[0].id;
+
+    h.manager.redownload(Target::File(file));
+
+    let running = &h.manager.extracting[&h.game];
+    assert!(running.cancel.is_cancelled());
+    assert_eq!(running.stop, Some(extraction::ExtractStop::Redownload));
+    assert_eq!(h.extraction(), Extraction::NotStarted);
+    h.pump().await;
+    assert_eq!(h.extraction(), Extraction::NotStarted);
+    assert!(h.manager.extracting.is_empty());
+}
+
+#[tokio::test]
+async fn removing_a_running_game_with_delete_files_removes_its_output_after_the_stop() {
+    let mut h = harness(&ARCHIVES, false);
+    h.fake.hold_until_cancelled();
+    let output = h.manager.games[0].folder.join(OUTPUT_DIR);
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("game.exe"), b"x").unwrap();
+    h.manager.extract(h.game, None);
+
+    h.manager.remove(Target::Game(h.game), true);
+
+    let running = &h.manager.extracting[&h.game];
+    assert!(running.cancel.is_cancelled());
+    assert_eq!(
+        running.stop,
+        Some(extraction::ExtractStop::Remove {
+            delete_output: true
+        })
+    );
+    assert!(
+        output.exists(),
+        "the output stays until the run has stopped"
+    );
+    h.pump().await;
+    assert!(h.manager.games.is_empty());
+    let deadline = Instant::now() + WAIT;
+    while output.exists() {
+        assert!(Instant::now() < deadline, "the output folder stayed");
+        sleep(Duration::from_millis(10)).await;
+    }
+}
+
+#[tokio::test]
+async fn removing_one_file_of_an_extracting_game_does_not_start_a_new_run() {
+    let mut h = harness(&ARCHIVES, true);
+    h.fake.hold_until_cancelled();
+    h.manager.extract(h.game, None);
+    let file = h.manager.games[0].files[0].id;
+
+    h.manager.remove(Target::File(file), false);
+
+    assert_eq!(
+        h.manager.extracting[&h.game].stop,
+        Some(extraction::ExtractStop::Reset)
+    );
+    h.pump().await;
+    assert_eq!(h.extraction(), Extraction::NotStarted);
+    assert!(h.manager.extracting.is_empty());
+    // The first run may have been stopped before it reached the extractor,
+    // but a second run must never have started.
+    assert!(h.fake.calls().len() <= 1);
+}
+
+#[tokio::test]
+async fn a_panicking_extractor_still_ends_in_a_failed_state() {
+    let mut h = harness(&ARCHIVES, false);
+    h.fake.panic_on_extract();
+
+    h.manager
+        .extract(h.game, Some(Password::new("S3CRET-pw".to_string())));
+    h.pump().await;
+
+    let Extraction::Failed { reason, message } = h.extraction() else {
+        panic!("expected a failure, got {:?}", h.extraction());
+    };
+    assert_eq!(reason, ExtractFailure::Other);
+    assert!(!message.contains("S3CRET"));
+    assert!(h.manager.extracting.is_empty());
+}
+
+#[tokio::test]
+async fn a_failure_message_with_the_password_is_scrubbed_before_it_is_stored() {
+    let mut h = harness(&ARCHIVES, false);
+    h.fake.fail_with(ExtractFailure::Other);
+    h.fake.failure_message("the tool said S3CRET-pw is wrong");
+
+    h.manager
+        .extract(h.game, Some(Password::new("S3CRET-pw".to_string())));
+    h.pump().await;
+
+    let Extraction::Failed { message, .. } = h.extraction() else {
+        panic!("expected a failure, got {:?}", h.extraction());
+    };
+    assert_eq!(message, "the tool said *** is wrong");
+}

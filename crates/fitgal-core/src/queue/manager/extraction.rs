@@ -34,15 +34,18 @@ use crate::queue::api::QueueEvent;
 use crate::queue::{FileId, Game, GameId};
 
 /// Why a running extraction is being stopped. A stronger reason replaces a
-/// weaker one: `Shutdown` < `Cancel` < `Reset` < `Remove`.
+/// weaker one: `Shutdown` < `Cancel` < `Reset` < `Redownload` < `Remove`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum ExtractStop {
     /// The app is shutting down; the game stays `Extracting` (saved as `Interrupted`).
     Shutdown,
     /// The user cancelled; a run that was already finished keeps its result.
     Cancel,
-    /// A file of the game changed (redownload, removal): the game ends `NotStarted`.
+    /// A file of the game was removed: the game ends `NotStarted`.
     Reset,
+    /// A file of the game is downloaded again: the game ends `NotStarted`,
+    /// and starts again by itself if the files are all done by then.
+    Redownload,
     /// The game is being removed.
     Remove {
         /// Also delete the unpacked files once the run has stopped.
@@ -56,7 +59,8 @@ impl ExtractStop {
             ExtractStop::Shutdown => 0,
             ExtractStop::Cancel => 1,
             ExtractStop::Reset => 2,
-            ExtractStop::Remove { .. } => 3,
+            ExtractStop::Redownload => 3,
+            ExtractStop::Remove { .. } => 4,
         }
     }
 
@@ -317,7 +321,7 @@ where
         let Some(game) = self.game_of_file(file) else {
             return;
         };
-        self.stop_extraction(game, ExtractStop::Reset);
+        self.stop_extraction(game, ExtractStop::Redownload);
         self.set_extraction(game, Extraction::NotStarted);
     }
 
@@ -360,6 +364,7 @@ where
             },
         );
         if !stopping && delete_files {
+            // Not tied to `extract_target`: see `remove_output_in_background`.
             self.remove_output_in_background(folder);
         }
     }
@@ -397,6 +402,7 @@ where
                     .find(|game| game.id == game_id)
                     .map(|game| game.folder.clone())
             {
+                // Not tied to `extract_target`: see `remove_output_in_background`.
                 self.remove_output_in_background(folder);
             }
             self.finish_game_removals();
@@ -404,10 +410,14 @@ where
         }
 
         let next: Option<Extraction> = match (done.outcome, stop) {
-            (RunOutcome::Done { .. } | RunOutcome::Failed { .. }, Some(ExtractStop::Reset))
-            | (RunOutcome::Cancelled, Some(ExtractStop::Cancel | ExtractStop::Reset)) => {
-                Some(Extraction::NotStarted)
-            }
+            (
+                RunOutcome::Done { .. } | RunOutcome::Failed { .. },
+                Some(ExtractStop::Reset | ExtractStop::Redownload),
+            )
+            | (
+                RunOutcome::Cancelled,
+                Some(ExtractStop::Cancel | ExtractStop::Reset | ExtractStop::Redownload),
+            ) => Some(Extraction::NotStarted),
             (RunOutcome::Done { archives_removed }, _) => {
                 Some(Extraction::Done { archives_removed })
             }
@@ -420,12 +430,13 @@ where
                 tracing::warn!("an extraction was cancelled without a reason");
                 Some(Extraction::NotStarted)
             }
+            // Handled above; the arm only completes the match.
             (_, Some(ExtractStop::Remove { .. })) => None,
         };
         if let Some(next) = next {
             self.set_extraction(game_id, next);
         }
-        if stop == Some(ExtractStop::Reset) {
+        if stop == Some(ExtractStop::Redownload) {
             // The files may have finished downloading again while the old run stopped.
             self.maybe_auto_extract(game_id);
         }
@@ -516,6 +527,9 @@ where
     }
 
     /// Deletes a removed game's `extracted` folder (and any staging folder).
+    /// Both are removed whatever the current `extract_target` is: the target
+    /// may have changed since the output was made, and a removed game's
+    /// output should not be left behind.
     fn remove_output_in_background(&mut self, folder: PathBuf) {
         let key = folder.join(OUTPUT_DIR);
         self.cleanup_in_background(key, move || fs_ops::remove_output_dir(&folder));

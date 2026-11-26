@@ -34,6 +34,8 @@ struct Script {
     fail_from_call: usize,
     writes: Vec<String>,
     hold: bool,
+    panic_on_extract: bool,
+    failure_message: Option<String>,
     percents: Vec<u8>,
     calls: Vec<ExtractJobRecord>,
 }
@@ -102,6 +104,16 @@ impl FakeExtractor {
         self.lock().calls.clone()
     }
 
+    /// Makes every `extract` panic.
+    pub fn panic_on_extract(&self) {
+        self.lock().panic_on_extract = true;
+    }
+
+    /// Makes a scripted `extract` failure carry this exact message.
+    pub fn failure_message(&self, message: &str) {
+        self.lock().failure_message = Some(message.to_string());
+    }
+
     /// Makes `extract` wait for its token, then fail with `cancelled`.
     pub fn hold_until_cancelled(&self) {
         self.lock().hold = true;
@@ -159,7 +171,7 @@ impl Extractor for FakeExtractor {
         progress: mpsc::UnboundedSender<u8>,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<(), ExtractError>> {
-        let (percents, hold, failure, writes) = {
+        let (percents, hold, failure, writes, panics, message) = {
             let mut script = self.lock();
             let index = script.calls.len();
             script.calls.push(ExtractJobRecord {
@@ -174,10 +186,13 @@ impl Extractor for FakeExtractor {
                 script.hold,
                 failure,
                 script.writes.clone(),
+                script.panic_on_extract,
+                script.failure_message.clone(),
             )
         };
         let output_dir = job.output_dir;
         async move {
+            assert!(!panics, "scripted panic in the fake extractor");
             for name in &writes {
                 let _ = std::fs::write(output_dir.join(name), b"x");
             }
@@ -191,7 +206,7 @@ impl Extractor for FakeExtractor {
             match failure {
                 Some(reason) => Err(ExtractError {
                     reason,
-                    message: failure_message(reason, ""),
+                    message: message.unwrap_or_else(|| failure_message(reason, "")),
                 }),
                 None => Ok(()),
             }
