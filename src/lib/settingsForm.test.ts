@@ -78,6 +78,9 @@ describe("saveState", () => {
       canSave: true,
     });
   });
+  it("returns to clean when a failed form is edited back to the saved values", () => {
+    expect(saveState({ ...flags, failed: true }).key).toBe("clean");
+  });
 });
 
 describe("APPLIES_NOTES", () => {

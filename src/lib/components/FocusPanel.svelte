@@ -17,7 +17,7 @@
     primaryAction,
   } from "../status";
   import type { BarSegment, ExtractAction, PrimaryAction, Speeds } from "../status";
-  import { completionStage, gameCompleted } from "../motion";
+  import { completionStage, gameCompleted, prefersReducedMotion } from "../motion";
   import { originLine, originTooltip } from "../origin";
   import { windowLabel } from "../window";
   import type { RemoveRequest, Run } from "../ui";
@@ -107,7 +107,7 @@
   let previousStage: number | null = null;
   $effect(() => {
     const next = completionStage(game);
-    if (gameCompleted(previousStage, next)) flashing = true;
+    if (gameCompleted(previousStage, next) && !prefersReducedMotion()) flashing = true;
     previousStage = next;
   });
 
@@ -190,7 +190,7 @@
       </div>
 
       {#if extraction && extraction.word !== "done"}
-        <div class="extraction">
+        <div class="extraction" style="--status: var(--st-{extraction.key})">
           <p class="state" style="color: var(--st-{extraction.key}-text)">{extraction.word}</p>
           {#if failureMessage}
             <p class="hint failure" title={failureMessage}>{failureMessage}</p>
@@ -538,6 +538,8 @@
     display: flex;
     flex-direction: column;
     gap: var(--sp-1);
+    padding-left: var(--sp-3);
+    border-left: 2px solid var(--status);
   }
 
   .state {

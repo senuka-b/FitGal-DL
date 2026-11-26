@@ -49,7 +49,7 @@ export interface SaveState {
 /** Save state by priority: saving, failed, dirty, saved, clean. */
 export function saveState(flags: SaveFlags): SaveState {
   if (flags.saving) return { key: "saving", text: "Saving…", canSave: false };
-  if (flags.failed) return { key: "failed", text: "Not saved", canSave: true };
+  if (flags.failed && flags.dirty) return { key: "failed", text: "Not saved", canSave: true };
   if (flags.dirty) return { key: "dirty", text: "Unsaved changes", canSave: true };
   if (flags.saved) return { key: "saved", text: "Saved", canSave: false };
   return { key: "clean", text: "No changes", canSave: false };

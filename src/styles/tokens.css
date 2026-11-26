@@ -73,6 +73,7 @@
   --dur-fast: 150ms;
   --dur-mid: 220ms;
   --dur-slow: 300ms;
+  --dur-fade: 180ms;
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
 }
 
@@ -96,5 +97,6 @@
     --dur-fast: 0ms;
     --dur-mid: 0ms;
     --dur-slow: 0ms;
+    --dur-fade: 0ms;
   }
 }

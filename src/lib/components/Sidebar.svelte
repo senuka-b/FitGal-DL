@@ -3,7 +3,7 @@
   import type { GameId, GameView } from "../api";
   import { gameAccent } from "../color";
   import { untrack } from "svelte";
-  import { completionStage, gameCompleted, staggerDelayMs } from "../motion";
+  import { completionStage, gameCompleted, prefersReducedMotion, staggerDelayMs } from "../motion";
   import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
   import Cover from "./Cover.svelte";
   import ProgressBar from "./ProgressBar.svelte";
@@ -34,7 +34,9 @@
       present.add(game.id);
     }
     for (const id of stages.keys()) if (!present.has(id)) stages.delete(id);
-    if (finished.length > 0) untrack(() => (flashing = new Set([...flashing, ...finished])));
+    if (finished.length > 0 && !prefersReducedMotion()) {
+      untrack(() => (flashing = new Set([...flashing, ...finished])));
+    }
   });
 
   /** Clears an entry's flash class once its animation has played. */
@@ -56,7 +58,7 @@
     {#each games as game, index (game.id)}
       {@const line = gameSidebarLine(game, speeds, opensAt)}
       {@const accent = gameAccent(game)}
-      <li class="item" style="--delay: {staggerDelayMs(index)}ms">
+      <li class="fade-up" style="--delay: {staggerDelayMs(index)}ms">
         <button
           type="button"
           class="entry"
@@ -129,14 +131,9 @@
     flex: 1;
     min-height: 0;
     margin: 0;
-    padding: 0;
+    padding: 6px;
     list-style: none;
     overflow-y: auto;
-  }
-
-  .item {
-    animation: fade-up 180ms var(--ease-out) backwards;
-    animation-delay: var(--delay);
   }
 
   /* The frame and glow are one box-shadow list, so selecting fades both in. */
@@ -146,7 +143,7 @@
     align-items: center;
     gap: var(--sp-3);
     width: 100%;
-    padding: var(--sp-2) var(--sp-4);
+    padding: var(--sp-2) calc(var(--sp-4) - 6px);
     box-shadow:
       inset 0 0 0 1px transparent,
       0 0 18px -4px transparent;

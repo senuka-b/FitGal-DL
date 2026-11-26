@@ -44,3 +44,8 @@ export function completionStage(game: GameView): 0 | 1 | 2 {
 export function gameCompleted(previous: number | null, next: number): boolean {
   return previous !== null && next > previous;
 }
+
+/** True when the user asked for reduced motion; the CSS block already stops the animations, this keeps the flash state from sticking. */
+export function prefersReducedMotion(): boolean {
+  return typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+}

@@ -4,7 +4,7 @@
 <script lang="ts">
   import * as api from "../api";
   import type { FileStatus, FileView } from "../api";
-  import { becameDone, staggerDelayMs } from "../motion";
+  import { becameDone, prefersReducedMotion, staggerDelayMs } from "../motion";
   import { fileActions, fileStatusKey, fileStatusText } from "../status";
   import type { FileAction } from "../status";
   import type { RemoveRequest, Run } from "../ui";
@@ -31,7 +31,7 @@
   let previous: FileStatus | null = null;
   $effect(() => {
     const next = file.status;
-    if (becameDone(previous, next)) flashing = true;
+    if (becameDone(previous, next) && !prefersReducedMotion()) flashing = true;
     previous = next;
   });
 
@@ -90,7 +90,7 @@
 </script>
 
 <li
-  class="row"
+  class="row fade-up"
   class:failed={key === "failed"}
   class:waiting={key === "waiting"}
   class:flash={flashing}
@@ -124,8 +124,6 @@
     border-top: 1px solid var(--rule);
     border-left: 2px solid var(--status);
     font-size: var(--fs-body);
-    animation: fade-up 180ms var(--ease-out) backwards;
-    animation-delay: var(--delay);
   }
 
   /* Completion flash: an overlay in the done green that fades out once. */
@@ -177,6 +175,8 @@
   }
 
   .actions {
+    position: relative;
+    z-index: 1;
     display: flex;
     align-self: stretch;
     align-items: center;

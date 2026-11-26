@@ -140,6 +140,12 @@ input[type="checkbox"] {
   }
 }
 
+/* Staggered entry: fades up when it mounts, after `--delay` (from staggerDelayMs). */
+.fade-up {
+  animation: fade-up var(--dur-fade) var(--ease-out) backwards;
+  animation-delay: var(--delay, 0ms);
+}
+
 @keyframes panel-in {
   from {
     opacity: 0;
