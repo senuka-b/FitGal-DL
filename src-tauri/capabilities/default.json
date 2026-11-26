@@ -37,6 +37,8 @@
     "allow-library-set-executable",
     "allow-library-clear-executable",
     "allow-library-play",
+    "allow-library-set-launch",
+    "allow-library-runners",
     "allow-library-set-cover",
     "allow-library-clear-cover",
     "allow-library-cover"

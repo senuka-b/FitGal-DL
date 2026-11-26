@@ -1,6 +1,8 @@
 <!-- Cover: the game's own image (a data URL) when it has one, otherwise a
      generated one: diagonal stripes in two tones of the game colour. The
-     "backdrop" variant also fades into the page background at the bottom. -->
+     "backdrop" variant also fades into the page background at the bottom;
+     the "card" variant fills its parent with no fade (the card draws its own
+     name strip). -->
 <script lang="ts" module>
   /** Counter that gives every cover its own SVG pattern id. */
   let nextId = 0;
@@ -11,7 +13,7 @@
 
   interface Props {
     name: string;
-    variant: "tile" | "backdrop";
+    variant: "tile" | "backdrop" | "card";
     /** The cover image as a data URL; none draws the generated cover. */
     src?: string | null;
   }
@@ -67,9 +69,13 @@
     border-radius: var(--radius);
   }
 
-  .backdrop {
+  .backdrop,
+  .card {
     width: 100%;
     height: 100%;
+  }
+
+  .backdrop {
     opacity: 0.35;
   }
 

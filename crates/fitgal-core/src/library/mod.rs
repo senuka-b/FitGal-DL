@@ -13,10 +13,13 @@ pub mod installdirs;
 pub mod layout;
 pub mod manager;
 pub mod md5;
+pub mod page_cover;
+pub mod proton;
 pub mod runner;
 pub mod store;
 
 pub use manager::{LibraryConfig, LibraryHandle, LibraryOptions, spawn_library};
+pub use proton::{ProtonInstall, RunnerReport};
 
 use std::path::PathBuf;
 
@@ -102,6 +105,15 @@ pub struct LibraryEntry {
     pub play_seconds: u64,
     /// When the game was last played, in Unix seconds.
     pub last_played: Option<u64>,
+    /// How the game is started: runner, prefix, arguments, environment.
+    ///
+    /// Settings this build cannot read load as the defaults (see [`lenient_launch`]).
+    #[serde(
+        default,
+        skip_serializing_if = "LaunchSettings::is_default",
+        deserialize_with = "lenient_launch"
+    )]
+    pub launch: LaunchSettings,
 }
 
 /// For `skip_serializing_if`: keeps the default out of `library.json`.
@@ -126,6 +138,75 @@ where
         Err(_) => {
             tracing::warn!("unknown install state; loading the game as not checked");
             Ok(Install::NotChecked)
+        }
+    }
+}
+
+/// Which runner starts one game's Windows program.
+///
+/// Written to `library.json` as `{"kind":"auto"}`, `{"kind":"wine"}` or
+/// `{"kind":"proton","folder":"..."}`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum RunnerPick {
+    /// Use what the app-wide settings say.
+    #[default]
+    Auto,
+    /// Use Wine, whatever the app-wide Proton setting is.
+    Wine,
+    /// Use this Proton folder (the one holding the `proton` script).
+    Proton {
+        /// The Proton folder.
+        folder: PathBuf,
+    },
+}
+
+/// One environment variable set for a game.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct EnvVar {
+    /// The variable name.
+    pub name: String,
+    /// The variable value.
+    pub value: String,
+}
+
+/// Per-game launch settings.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct LaunchSettings {
+    /// Which runner starts the game.
+    pub runner: RunnerPick,
+    /// True: the game gets its own Wine/Proton prefix instead of the shared one.
+    pub own_prefix: bool,
+    /// Extra command-line arguments, as typed (see [`runner::split_args`]).
+    pub args: String,
+    /// Extra environment variables.
+    pub env: Vec<EnvVar>,
+}
+
+impl LaunchSettings {
+    /// True when nothing differs from the defaults (then it is not saved).
+    pub fn is_default(&self) -> bool {
+        *self == LaunchSettings::default()
+    }
+}
+
+/// Reads launch settings without ever failing the whole file: settings this
+/// build cannot read (an unknown runner kind, wrong types) are logged and
+/// load as the defaults.
+fn lenient_launch<'de, D>(deserializer: D) -> Result<LaunchSettings, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(LaunchSettings::default());
+    };
+    match serde_json::from_value::<LaunchSettings>(value) {
+        Ok(launch) => Ok(launch),
+        Err(_) => {
+            tracing::warn!("unreadable launch settings; loading the defaults");
+            Ok(LaunchSettings::default())
         }
     }
 }
@@ -166,10 +247,15 @@ pub struct LibraryView {
     pub candidates: Vec<PathBuf>,
     /// Why the last Play (or similar action) did not work. Shown to the user, never saved.
     pub last_error: Option<String>,
+    /// How the game is started.
+    pub launch: LaunchSettings,
 }
 
 /// Something that happened in the library.
 #[derive(Debug, Clone, PartialEq, Serialize)]
+// Events are broadcast and cloned, never stored in bulk; boxing the view would
+// change every consumer for no gain.
+#[allow(clippy::large_enum_variant)]
 pub enum LibraryEvent {
     /// A game's view changed (or appeared).
     Changed(LibraryView),
@@ -237,5 +323,54 @@ mod tests {
         assert_eq!(json, r#"{"state":"ready","checked":true}"#);
         let json: String = serde_json::to_string(&Install::NotChecked).unwrap();
         assert_eq!(json, r#"{"state":"not_checked"}"#);
+    }
+
+    #[test]
+    fn default_launch_is_not_written() {
+        let json = serde_json::to_string(&LibraryEntry::default()).unwrap();
+        assert!(!json.contains("launch"), "{json}");
+    }
+
+    #[test]
+    fn entry_without_launch_loads_default() {
+        let entry: LibraryEntry = serde_json::from_str(r#"{"play_seconds":5}"#).unwrap();
+        assert_eq!(entry.launch, LaunchSettings::default());
+        assert!(entry.launch.is_default());
+    }
+
+    #[test]
+    fn unknown_runner_kind_loads_default_launch_and_keeps_the_rest() {
+        let entry: LibraryEntry = serde_json::from_str(
+            r#"{"play_seconds":5,"launch":{"runner":{"kind":"future_thing"}}}"#,
+        )
+        .unwrap();
+        assert_eq!(entry.launch, LaunchSettings::default());
+        assert_eq!(entry.play_seconds, 5);
+        let entry: LibraryEntry =
+            serde_json::from_str(r#"{"play_seconds":6,"launch":{"args":7}}"#).unwrap();
+        assert_eq!(entry.launch, LaunchSettings::default());
+        assert_eq!(entry.play_seconds, 6);
+    }
+
+    #[test]
+    fn non_default_launch_round_trips() {
+        let entry = LibraryEntry {
+            launch: LaunchSettings {
+                runner: RunnerPick::Proton {
+                    folder: "/opt/proton".into(),
+                },
+                own_prefix: true,
+                args: "-windowed".into(),
+                env: vec![EnvVar {
+                    name: "A".into(),
+                    value: "b".into(),
+                }],
+            },
+            ..Default::default()
+        };
+        let json = serde_json::to_string(&entry).unwrap();
+        assert!(json.contains(r#""kind":"proton""#), "{json}");
+        let back: LibraryEntry = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, entry);
     }
 }

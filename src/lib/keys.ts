@@ -14,7 +14,7 @@ export interface KeyPress {
   alt: boolean;
   place: FocusPlace;
   dialogOpen: boolean;
-  view: "library" | "settings";
+  view: "library" | "dashboard" | "settings";
 }
 
 /** Returns the shortcut a key press triggers, or `null` when it is not ours. */

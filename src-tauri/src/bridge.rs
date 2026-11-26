@@ -577,6 +577,7 @@ mod tests {
             repack: None,
             candidates: Vec::new(),
             last_error: None,
+            launch: Default::default(),
         }
     }
 

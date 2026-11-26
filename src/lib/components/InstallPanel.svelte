@@ -12,6 +12,7 @@
   import type { ActionId } from "../library";
   import { libraryStore, loadCover } from "../library.svelte";
   import type { Run } from "../ui";
+  import LaunchSettings from "./LaunchSettings.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
@@ -342,6 +343,10 @@
           </button>
         {/each}
       </div>
+    {/if}
+
+    {#if view}
+      <LaunchSettings {view} {run} />
     {/if}
   </section>
 {/if}

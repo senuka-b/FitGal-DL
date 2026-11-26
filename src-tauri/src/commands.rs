@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use fitgal_core::extract::{DeleteMode, Extraction};
 use fitgal_core::import::fetcher::{PageKind, page_kind};
-use fitgal_core::library::LibraryView;
+use fitgal_core::library::{LaunchSettings, LibraryView, RunnerReport};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
@@ -191,6 +191,11 @@ pub async fn add_game(
     let id: GameId = state.queue.add_game(name, folder, links, origin).await?;
     if scheduled {
         state.queue.set_game_scheduled(id, true).await?;
+    }
+    // The cover is a nicety: a game that cannot be found again just has none.
+    // It is requested before the start so a failed start does not skip it.
+    if let Ok(game) = find_game(&state, id).await {
+        request_page_cover(&state, &game);
     }
     state.queue.start(Target::Game(id)).await?;
     Ok(id)
@@ -413,13 +418,43 @@ fn require_full_path(path: &Path) -> Result<(), AppError> {
 /// A copy of every game's library state.
 #[tauri::command]
 pub async fn library_snapshot(state: State<'_, AppState>) -> Result<Vec<LibraryView>, AppError> {
-    Ok(state.library.snapshot().await?)
+    let views: Vec<LibraryView> = state.library.snapshot().await?;
+    request_page_covers(&state, &views).await;
+    Ok(views)
+}
+
+/// Asks, in the background, for the page cover of every game that has no
+/// cover and was added from a FitGirl page, whether or not the library has
+/// looked at it yet. A game is tried once per run, and the fetch never runs
+/// on the library actor.
+async fn request_page_covers(state: &AppState, views: &[LibraryView]) {
+    let Ok(queue) = state.queue.snapshot().await else {
+        return;
+    };
+    for game in queue.games {
+        let has_cover: bool = views
+            .iter()
+            .any(|view: &LibraryView| view.game == game.id && view.has_cover);
+        if !has_cover {
+            request_page_cover(state, &game);
+        }
+    }
+}
+
+/// Starts the page-cover fetch for `game` when it came from a FitGirl page.
+fn request_page_cover(state: &AppState, game: &GameView) {
+    if let Some(Origin::Page { url }) = &game.origin {
+        state
+            .page_covers
+            .request(&state.pages, &state.library, game.id, url.clone());
+    }
 }
 
 /// Looks at the game's folder for a repack, executables and a cover. Starts nothing.
 #[tauri::command]
 pub async fn library_probe(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
     let game: GameView = find_game(&state, game_id).await?;
+    request_page_cover(&state, &game);
     Ok(state.library.probe(game_id, game.folder, game.name).await?)
 }
 
@@ -517,6 +552,23 @@ pub async fn library_clear_executable(
 pub async fn library_play(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
     find_game(&state, game_id).await?;
     Ok(state.library.play(game_id).await?)
+}
+
+/// Saves how the game is started: runner, own prefix, arguments and environment.
+#[tauri::command]
+pub async fn library_set_launch(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    launch: LaunchSettings,
+) -> Result<(), AppError> {
+    find_game(&state, game_id).await?;
+    Ok(state.library.set_launch(game_id, launch).await?)
+}
+
+/// The runners found on this computer.
+#[tauri::command]
+pub async fn library_runners(state: State<'_, AppState>) -> Result<RunnerReport, AppError> {
+    Ok(state.library.runners().await?)
 }
 
 /// Uses the picked image as the game's cover.

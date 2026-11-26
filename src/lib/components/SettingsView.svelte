@@ -3,7 +3,7 @@
 <script lang="ts">
   import { onMount } from "svelte";
   import * as api from "../api";
-  import type { Schedule, Settings } from "../api";
+  import type { RunnerReport, Schedule, Settings } from "../api";
   import { APPLIES_NOTES, blankToNull, saveState, settingsDirty } from "../settingsForm";
   import {
     DAY_NAMES,
@@ -37,6 +37,11 @@
   const dirty = $derived(settings !== null && baseline !== null && settingsDirty(settings, baseline));
   const saveLine = $derived(saveState({ dirty, saving, saved, failed }));
 
+  /** The detected-Proton select's value for its "Browse..." entry. */
+  const BROWSE = "::browse::";
+
+  let report: RunnerReport | null = $state(null);
+
   onMount(() => {
     api.getSettings().then(
       (loaded) => {
@@ -45,7 +50,20 @@
       },
       (error) => (errorText = api.errorMessage(error)),
     );
+    // A failed scan only leaves the list of detected folders empty.
+    if (onLinux) api.libraryRunners().then((found) => (report = found), () => {});
   });
+
+  /** Applies a choice of the detected-Proton select: None, a detected folder, or the dialog. */
+  function chooseProton(value: string): void {
+    if (!settings) return;
+    if (value === BROWSE) {
+      void pickPath("proton_path");
+    } else {
+      settings.proton_path = value === "" ? null : value;
+      touched();
+    }
+  }
 
   /** Any edit hides the old "Saved" line. */
   function touched(): void {
@@ -356,6 +374,30 @@
               <span class="note">{APPLIES_NOTES.proton_path}</span>
             </div>
             <div class="row">
+              <select
+                id="proton-detected"
+                class="tall"
+                aria-label="Detected Proton"
+                value={settings.proton_path ?? ""}
+                onchange={(event) => {
+                  chooseProton(event.currentTarget.value);
+                  // Browse leaves the shown choice on the current value until a folder is picked.
+                  event.currentTarget.value = settings?.proton_path ?? "";
+                }}
+              >
+                <option value="">None</option>
+                {#each report?.protons ?? [] as install (install.folder)}
+                  <option value={install.folder}>
+                    {install.name} ({install.source === "steam" ? "Steam" : "custom"})
+                  </option>
+                {/each}
+                {#if settings.proton_path !== null && !(report?.protons ?? []).some((p) => p.folder === settings?.proton_path)}
+                  <option value={settings.proton_path}>{settings.proton_path}</option>
+                {/if}
+                <option value={BROWSE}>Browse...</option>
+              </select>
+            </div>
+            <div class="row">
               <input
                 id="proton-path"
                 type="text"
@@ -500,6 +542,22 @@
   .row input {
     flex: 1;
     min-width: 0;
+  }
+
+  select {
+    flex: 1;
+    min-width: 0;
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--text-faint);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--text);
+    font-size: var(--fs-body);
+  }
+
+  select:focus-visible {
+    outline: 2px solid var(--game);
+    outline-offset: 2px;
   }
 
   /* Field borders reach 3:1 on the page background (WCAG 1.4.11). */
