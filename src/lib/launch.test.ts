@@ -2,7 +2,9 @@ import { describe, it, expect } from "vitest";
 import type { RunnerPick, RunnerReport } from "./api";
 import {
   defaultLaunch,
+  describeLaunch,
   formatEnvText,
+  launchChanged,
   parseEnvText,
   pickFromKey,
   runnerKey,
@@ -119,5 +121,48 @@ describe("defaultLaunch", () => {
   it("returns a fresh object each time", () => {
     expect(defaultLaunch()).not.toBe(defaultLaunch());
     expect(defaultLaunch().env).not.toBe(defaultLaunch().env);
+  });
+});
+
+describe("describeLaunch", () => {
+  it("is empty for default settings", () => {
+    expect(describeLaunch(defaultLaunch())).toBe("");
+  });
+  it("lists runner, own prefix and option count", () => {
+    expect(
+      describeLaunch({
+        runner: { kind: "wine" },
+        own_prefix: true,
+        args: "-windowed",
+        env: [{ name: "A", value: "1" }],
+      }),
+    ).toBe("Wine, own prefix, 2 options");
+  });
+  it("names a Proton by its folder and counts one option singular", () => {
+    expect(
+      describeLaunch({
+        runner: { kind: "proton", folder: "/x/GE-Proton9" },
+        own_prefix: false,
+        args: "  ",
+        env: [{ name: "A", value: "1" }],
+      }),
+    ).toBe("GE-Proton9, 1 option");
+  });
+});
+
+describe("launchChanged", () => {
+  it("is false for equal settings and true for any field difference", () => {
+    const a = defaultLaunch();
+    expect(launchChanged(a, defaultLaunch())).toBe(false);
+    expect(launchChanged(a, { ...a, own_prefix: true })).toBe(true);
+    expect(launchChanged(a, { ...a, args: "x" })).toBe(true);
+    expect(launchChanged(a, { ...a, runner: { kind: "wine" } })).toBe(true);
+    expect(launchChanged(a, { ...a, env: [{ name: "A", value: "" }] })).toBe(true);
+    expect(
+      launchChanged(
+        { ...a, runner: { kind: "proton", folder: "/a" } },
+        { ...a, runner: { kind: "proton", folder: "/b" } },
+      ),
+    ).toBe(true);
   });
 });

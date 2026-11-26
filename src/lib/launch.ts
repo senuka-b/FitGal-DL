@@ -70,3 +70,26 @@ export function runnerOptions(
 export function defaultLaunch(): LaunchSettings {
   return { runner: { kind: "auto" }, own_prefix: false, args: "", env: [] };
 }
+
+/** A short summary of what is set, such as "Wine, own prefix, 2 options"; empty when nothing is. */
+export function describeLaunch(launch: LaunchSettings): string {
+  const parts: string[] = [];
+  if (launch.runner.kind === "wine") parts.push("Wine");
+  if (launch.runner.kind === "proton") {
+    parts.push(launch.runner.folder.split(/[\\/]/).filter(Boolean).pop() ?? launch.runner.folder);
+  }
+  if (launch.own_prefix) parts.push("own prefix");
+  const options = launch.env.length + (launch.args.trim() === "" ? 0 : 1);
+  if (options > 0) parts.push(`${options} ${options === 1 ? "option" : "options"}`);
+  return parts.join(", ");
+}
+
+/** True when the two settings differ in any field. */
+export function launchChanged(saved: LaunchSettings, edited: LaunchSettings): boolean {
+  return (
+    runnerKey(saved.runner) !== runnerKey(edited.runner) ||
+    saved.own_prefix !== edited.own_prefix ||
+    saved.args !== edited.args ||
+    formatEnvText(saved.env) !== formatEnvText(edited.env)
+  );
+}
