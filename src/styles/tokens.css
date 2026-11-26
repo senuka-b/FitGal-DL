@@ -66,6 +66,7 @@
   --sp-6: 40px;
   --radius: 2px;
   --sidebar-width: 280px;
+  --sidebar-rail: 64px;
 
   /* Motion: functional fades up to 150 ms, game-feel up to 300 ms (the one
      sheen loop on active bars excepted). All durations are 0ms under

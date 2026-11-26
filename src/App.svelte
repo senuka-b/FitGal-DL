@@ -10,6 +10,7 @@
   import { Queue } from "./lib/queue.svelte";
   import { libraryStore, startLibrary, syncCovers } from "./lib/library.svelte";
   import { pickSelection } from "./lib/selection";
+  import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
   import { activeFileCount, primaryAction, totalSpeed } from "./lib/status";
   import type { RemoveRequest, Run } from "./lib/ui";
   import { opensAtText } from "./lib/window";
@@ -25,7 +26,13 @@
   let errorText = $state("");
   let pasteOpen = $state(false);
   let pasteDialog: PasteDialog | undefined = $state();
-  let view: "library" | "dashboard" | "settings" = $state("library");
+  let view = $state<"library" | "dashboard" | "settings">("library");
+  /** The sidebar's collapsed choice; the Dashboard view collapses it until the user leaves. */
+  let sidebar = $state(INITIAL_SIDEBAR);
+  const sidebarCollapsed = $derived(isCollapsed(sidebar, view === "dashboard"));
+  $effect(() => {
+    if (view !== "dashboard") untrack(() => (sidebar = leftDashboard(sidebar)));
+  });
   /** The download window setting; kept here because the sidebar, focus panel and add dialog read it. */
   let schedule: Schedule = $state({
     enabled: false,
@@ -183,6 +190,10 @@
       {opensAt}
       onSelect={select}
       onPaste={() => (pasteOpen = true)}
+      dashboardOpen={view === "dashboard"}
+      onDashboard={() => (view = view === "dashboard" ? "library" : "dashboard")}
+      collapsed={sidebarCollapsed}
+      onToggleCollapsed={() => (sidebar = toggled(sidebar, view === "dashboard"))}
     />
 
     <main style={glow ? `--glow: ${glow}` : undefined} class:glowing={glow !== null}>
@@ -190,8 +201,6 @@
         speed={totalSpeed(queue.speeds)}
         activeFiles={activeFileCount(queue.games)}
         {run}
-        dashboardOpen={view === "dashboard"}
-        onToggleDashboard={() => (view = view === "dashboard" ? "library" : "dashboard")}
         settingsOpen={view === "settings"}
         onToggleSettings={() => (view = view === "settings" ? "library" : "settings")}
       />
@@ -245,7 +254,7 @@
 
   .layout {
     display: grid;
-    grid-template-columns: var(--sidebar-width) 1fr;
+    grid-template-columns: auto 1fr;
     height: 100vh;
   }
 
