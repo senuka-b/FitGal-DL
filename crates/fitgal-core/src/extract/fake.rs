@@ -29,6 +29,8 @@ struct Script {
     free_space: Option<u64>,
     unpacked_size: Option<u64>,
     listing_failure: Option<ExtractFailure>,
+    hold_listing: bool,
+    listing_passwords: Vec<Option<Password>>,
     fail_from_call: usize,
     writes: Vec<String>,
     hold: bool,
@@ -58,6 +60,16 @@ impl FakeExtractor {
     /// Makes every `extract` fail with `reason`.
     pub fn fail_with(&self, reason: ExtractFailure) {
         self.lock().failure = Some(reason);
+    }
+
+    /// Makes every `unpacked_size` listing wait forever.
+    pub fn hold_listing(&self) {
+        self.lock().hold_listing = true;
+    }
+
+    /// The password of every `unpacked_size` call so far, in order.
+    pub fn listing_passwords(&self) -> Vec<Option<Password>> {
+        self.lock().listing_passwords.clone()
     }
 
     /// Makes `extract` fail only from the call with this zero-based index on.
@@ -115,13 +127,21 @@ impl Extractor for FakeExtractor {
         &'a self,
         _tool: &'a ToolRef,
         _first_volume: &'a Path,
-        _password: Option<&'a Password>,
+        password: Option<&'a Password>,
     ) -> BoxFuture<'a, Result<Option<u64>, ExtractError>> {
-        let (size, failure) = {
-            let script = self.lock();
-            (script.unpacked_size, script.listing_failure)
+        let (size, failure, hold) = {
+            let mut script = self.lock();
+            script.listing_passwords.push(password.cloned());
+            (
+                script.unpacked_size,
+                script.listing_failure,
+                script.hold_listing,
+            )
         };
         async move {
+            if hold {
+                std::future::pending::<()>().await;
+            }
             match failure {
                 Some(reason) => Err(ExtractError {
                     reason,

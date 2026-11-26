@@ -5,7 +5,7 @@
 //! (staging, or the new top-level entries in place mode) and never an archive.
 
 use std::io;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
@@ -19,6 +19,19 @@ use super::{
 
 /// Room kept free on top of the unpacked size.
 const SPACE_MARGIN: u64 = 64 * 1024 * 1024;
+
+/// Whether `name` is one plain path component: not empty, `.`, `..`, absolute
+/// or holding `/`, `\` or NUL.
+fn is_plain_name(name: &str) -> bool {
+    if name.contains(['/', '\\', '\0']) {
+        return false;
+    }
+    let mut parts = Path::new(name).components();
+    matches!(
+        (parts.next(), parts.next()),
+        (Some(Component::Normal(_)), None)
+    )
+}
 
 /// One file the queue tracks for a game.
 #[derive(Debug, Clone)]
@@ -52,23 +65,27 @@ pub enum RunOutcome {
         /// Whether the archives were deleted afterwards.
         archives_removed: bool,
     },
-    /// Stopped by an error; nothing half-done is left behind.
+    /// Stopped by an error; cleanup was attempted (failures are logged).
     Failed {
         /// Machine-readable reason.
         reason: ExtractFailure,
         /// Plain-words text for the UI.
         message: String,
     },
-    /// The user cancelled; nothing half-done is left behind.
+    /// The user cancelled; cleanup was attempted (failures are logged).
     Cancelled,
 }
 
 /// Why a run stopped early.
 enum Stop {
+    /// An error, with the reason and text the UI shows.
     Failed {
+        /// Machine-readable reason.
         reason: ExtractFailure,
+        /// Plain-words text.
         message: String,
     },
+    /// The token was cancelled.
     Cancelled,
 }
 
@@ -77,7 +94,11 @@ impl Stop {
         Stop::Failed { reason, message }
     }
 
-    fn io(err: &io::Error) -> Stop {
+    /// A file-system error, or `Cancelled` when the token is cancelled.
+    fn from_io(err: &io::Error, cancel: &CancellationToken) -> Stop {
+        if cancel.is_cancelled() {
+            return Stop::Cancelled;
+        }
         Stop::failed(
             ExtractFailure::Io,
             failure_message(ExtractFailure::Io, &err.to_string()),
@@ -95,13 +116,17 @@ impl Stop {
 
 /// An archive set with the program that unpacks it.
 struct Planned {
+    /// The set of volumes.
     set: ArchiveSet,
+    /// The program chosen for the set.
     tool: ToolRef,
 }
 
 /// Sends monotonic overall percentages.
 struct Progress {
+    /// Where percentages go.
     tx: mpsc::UnboundedSender<u8>,
+    /// The last percentage sent; only larger values are sent.
     last: u8,
 }
 
@@ -158,21 +183,22 @@ pub async fn run_extraction(
     }
 }
 
-/// Removes what a stopped run created. Best effort: the run's own outcome
-/// matters more than a cleanup error, and nothing here touches an archive.
+/// Removes what a stopped run created. Best effort: a cleanup error is logged
+/// and never replaces the run's own outcome; nothing here touches an archive.
 async fn cleanup_after_stop(request: &RunRequest, snapshot: Option<Snapshot>) {
     let folder = request.folder.clone();
-    match request.target {
-        ExtractTarget::Subfolder => {
-            let _ = blocking(move || fs_ops::discard_staging(&folder)).await;
-        }
-        ExtractTarget::InPlace => {
-            if let Some(before) = snapshot {
+    let result = match request.target {
+        ExtractTarget::Subfolder => blocking(move || fs_ops::discard_staging(&folder)).await,
+        ExtractTarget::InPlace => match snapshot {
+            Some(before) => {
                 let keep: Vec<String> = request.files.iter().map(|f| f.name.clone()).collect();
-                let _ =
-                    blocking(move || fs_ops::discard_new_entries(&folder, &before, &keep)).await;
+                blocking(move || fs_ops::discard_new_entries(&folder, &before, &keep)).await
             }
-        }
+            None => Ok(()),
+        },
+    };
+    if let Err(err) = result {
+        tracing::warn!("cleanup after a stopped extraction failed: {err}");
     }
 }
 
@@ -185,7 +211,7 @@ async fn execute(
     snapshot: &mut Option<Snapshot>,
 ) -> Result<bool, Stop> {
     let plan = plan_sets(extractor, request)?;
-    check_parts(request, &plan).await?;
+    check_parts(request, &plan, cancel).await?;
     if cancel.is_cancelled() {
         return Err(Stop::Cancelled);
     }
@@ -195,13 +221,13 @@ async fn execute(
         ExtractTarget::Subfolder => {
             blocking(move || fs_ops::prepare_staging(&folder).map(drop))
                 .await
-                .map_err(|e| Stop::io(&e))?;
+                .map_err(|e| Stop::from_io(&e, cancel))?;
         }
         ExtractTarget::InPlace => {
             *snapshot = Some(
                 blocking(move || fs_ops::snapshot(&folder))
                     .await
-                    .map_err(|e| Stop::io(&e))?,
+                    .map_err(|e| Stop::from_io(&e, cancel))?,
             );
         }
     }
@@ -247,7 +273,7 @@ async fn execute(
         let folder = request.folder.clone();
         blocking(move || fs_ops::publish_staging(&folder))
             .await
-            .map_err(|e| Stop::io(&e))?;
+            .map_err(|e| Stop::from_io(&e, cancel))?;
     }
     reporter.report(count.saturating_sub(1), count, 100);
 
@@ -259,9 +285,10 @@ async fn execute(
             .flat_map(|p| p.set.files.iter().cloned())
             .collect();
         let folder = request.folder.clone();
-        archives_removed = blocking(move || fs_ops::delete_archives(&folder, &names))
-            .await
-            .is_ok();
+        match blocking(move || fs_ops::delete_archives(&folder, &names)).await {
+            Ok(_) => archives_removed = true,
+            Err(err) => tracing::warn!("could not delete the unpacked archives: {err}"),
+        }
     }
     Ok(archives_removed)
 }
@@ -269,6 +296,12 @@ async fn execute(
 /// Steps 1 and 2 (names only): groups the files into sets and picks a tool
 /// for each. A set missing a volume number fails before any tool runs.
 fn plan_sets(extractor: &dyn Extractor, request: &RunRequest) -> Result<Vec<Planned>, Stop> {
+    if request.files.iter().any(|f| !is_plain_name(&f.name)) {
+        return Err(Stop::failed(
+            ExtractFailure::Other,
+            "A tracked file has an unsafe file name; nothing was unpacked.".to_string(),
+        ));
+    }
     let names: Vec<String> = request.files.iter().map(|f| f.name.clone()).collect();
     let sets = archive_sets(&names);
     if sets.is_empty() {
@@ -299,7 +332,11 @@ fn plan_sets(extractor: &dyn Extractor, request: &RunRequest) -> Result<Vec<Plan
 
 /// Step 2 (disk): every volume exists and, when the queue knows its size, has
 /// exactly that many bytes.
-async fn check_parts(request: &RunRequest, plan: &[Planned]) -> Result<(), Stop> {
+async fn check_parts(
+    request: &RunRequest,
+    plan: &[Planned],
+    cancel: &CancellationToken,
+) -> Result<(), Stop> {
     let mut expected: Vec<(PathBuf, Option<u64>)> = Vec::new();
     for planned in plan {
         for name in &planned.set.files {
@@ -319,7 +356,7 @@ async fn check_parts(request: &RunRequest, plan: &[Planned]) -> Result<(), Stop>
         }))
     })
     .await
-    .map_err(|e| Stop::io(&e))?;
+    .map_err(|e| Stop::from_io(&e, cancel))?;
     if complete {
         Ok(())
     } else {
@@ -333,6 +370,9 @@ async fn check_parts(request: &RunRequest, plan: &[Planned]) -> Result<(), Stop>
 /// Step 4: the free space covers every set's unpacked size plus 5% and 64 MiB.
 /// Skipped when any size is unknown; a listing that asks for a password stops
 /// the run, any other listing error is left for the extract call to report.
+/// The listing is raced against `cancel` (dropping it kills the child). A
+/// failure to read the free space is logged and also skips the check, since
+/// the extract call then reports any real disk problem.
 async fn check_space(
     extractor: &dyn Extractor,
     request: &RunRequest,
@@ -342,9 +382,10 @@ async fn check_space(
     let mut total: Option<u64> = Some(0);
     for planned in plan {
         let first = request.folder.join(&planned.set.first);
-        let listing = extractor
-            .unpacked_size(&planned.tool, &first, request.password.as_ref())
-            .await;
+        let listing = tokio::select! {
+            listing = extractor.unpacked_size(&planned.tool, &first, request.password.as_ref()) => listing,
+            () = cancel.cancelled() => return Err(Stop::Cancelled),
+        };
         if cancel.is_cancelled() {
             return Err(Stop::Cancelled);
         }
@@ -376,7 +417,11 @@ async fn check_space(
                 human(free)
             ),
         )),
-        _ => Ok(()),
+        Ok(_) => Ok(()),
+        Err(err) => {
+            tracing::warn!("could not read the free disk space, skipping the check: {err}");
+            Ok(())
+        }
     }
 }
 
@@ -690,5 +735,115 @@ mod tests {
             }
         );
         assert!(tmp.path().join("a.7z").exists());
+    }
+
+    #[tokio::test]
+    async fn cancel_during_the_size_listing_is_cancelled_and_cleans_up() {
+        let tmp = TempDir::new().unwrap();
+        let req = setup(tmp.path(), &[("a.7z", 4)]);
+        let fake = fake();
+        fake.hold_listing();
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c2 = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            c2.cancel();
+        });
+        let out = run_extraction(&fake, req, tx, cancel).await;
+        assert_eq!(out, RunOutcome::Cancelled);
+        assert_eq!(entries(tmp.path()), vec!["a.7z"]);
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn unsafe_tracked_names_fail_before_anything_runs() {
+        for bad in ["", ".", "..", "/x.7z", "a/b.7z", "a\\b.7z", "a\0b.7z"] {
+            let tmp = TempDir::new().unwrap();
+            let mut req = setup(tmp.path(), &[("a.7z", 4)]);
+            req.files.push(TrackedFile {
+                name: bad.to_string(),
+                size: None,
+            });
+            let fake = fake();
+            match run(&fake, req).await {
+                RunOutcome::Failed { reason, message } => {
+                    assert_eq!(reason, F::Other, "{bad:?}");
+                    assert!(message.contains("unsafe file name"), "{message}");
+                }
+                other => panic!("{bad:?}: {other:?}"),
+            }
+            assert!(fake.calls().is_empty());
+            assert_eq!(entries(tmp.path()), vec!["a.7z"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn free_space_exactly_needed_passes_and_one_byte_less_fails() {
+        let needed = 100 * MIB * 105 / 100 + 64 * MIB;
+        for (free, ok) in [(needed, true), (needed - 1, false)] {
+            let tmp = TempDir::new().unwrap();
+            let req = setup(tmp.path(), &[("a.7z", 4)]);
+            let fake = fake();
+            fake.set_unpacked_size(Some(100 * MIB));
+            fake.set_free_space(free);
+            let out = run(&fake, req).await;
+            if ok {
+                assert!(matches!(out, RunOutcome::Done { .. }), "{out:?}");
+            } else {
+                assert_eq!(reason(&out), F::NotEnoughSpace);
+                assert!(fake.calls().is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_in_place_removes_only_new_entries() {
+        let tmp = TempDir::new().unwrap();
+        let mut req = setup(tmp.path(), &[("a.7z", 4)]);
+        req.target = ExtractTarget::InPlace;
+        fs::write(tmp.path().join("before.txt"), b"x").unwrap();
+        let fake = fake();
+        fake.hold_until_cancelled();
+        fake.write_file_on_extract("part.bin");
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c2 = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            c2.cancel();
+        });
+        let out = run_extraction(&fake, req, tx, cancel).await;
+        assert_eq!(out, RunOutcome::Cancelled);
+        assert_eq!(entries(tmp.path()), vec!["a.7z", "before.txt"]);
+    }
+
+    #[tokio::test]
+    async fn the_password_reaches_the_listing_and_the_extract_job() {
+        let tmp = TempDir::new().unwrap();
+        let mut req = setup(tmp.path(), &[("a.7z", 4)]);
+        req.password = Some(Password::new("pw".into()));
+        let fake = fake();
+        fake.set_unpacked_size(Some(1));
+        assert!(matches!(run(&fake, req).await, RunOutcome::Done { .. }));
+        assert_eq!(fake.calls()[0].password, Some(Password::new("pw".into())));
+        assert_eq!(
+            fake.listing_passwords(),
+            vec![Some(Password::new("pw".into()))]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_successful_publish_replaces_an_old_extracted_folder() {
+        let tmp = TempDir::new().unwrap();
+        let req = setup(tmp.path(), &[("a.7z", 4)]);
+        let old = tmp.path().join(OUTPUT_DIR);
+        fs::create_dir(&old).unwrap();
+        fs::write(old.join("old.bin"), b"x").unwrap();
+        let fake = fake();
+        fake.write_file_on_extract("new.bin");
+        assert!(matches!(run(&fake, req).await, RunOutcome::Done { .. }));
+        assert!(old.join("new.bin").exists());
+        assert!(!old.join("old.bin").exists());
     }
 }
