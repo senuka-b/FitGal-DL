@@ -27,6 +27,50 @@ export function applyLibraryEvent(
 /** The views by game id. Filled by `startLibrary()`. */
 export const libraryStore: { views: Record<GameId, LibraryView> } = $state({ views: {} });
 
+/** Cover data URLs by game id, fetched once per cover; absent while a game has none. */
+export const coverCache: Record<GameId, string> = $state({});
+const loadingCovers = new Set<GameId>();
+const staleCovers = new Set<GameId>();
+
+/**
+ * Fetches a game's cover into the cache. A failed fetch leaves the cache as it
+ * was. A request that arrives during a fetch (the cover was replaced) runs again after it.
+ */
+export async function loadCover(id: GameId): Promise<void> {
+  if (loadingCovers.has(id)) {
+    staleCovers.add(id);
+    return;
+  }
+  loadingCovers.add(id);
+  try {
+    do {
+      staleCovers.delete(id);
+      try {
+        const url = await api.libraryCover(id);
+        if (url === null) delete coverCache[id];
+        else coverCache[id] = url;
+      } catch {
+        // The tile falls back to the generated cover.
+      }
+    } while (staleCovers.has(id));
+  } finally {
+    loadingCovers.delete(id);
+  }
+}
+
+/**
+ * Brings the cache in line with the views: fetches the cover of a game that
+ * has one and no cached copy, and drops the copy of a game that lost it.
+ */
+export function syncCovers(views: Record<GameId, LibraryView>): void {
+  for (const [id, view] of Object.entries(views)) {
+    if (view.has_cover && !(id in coverCache)) void loadCover(id);
+  }
+  for (const id of Object.keys(coverCache)) {
+    if (!views[id]?.has_cover) delete coverCache[id];
+  }
+}
+
 let started: Promise<() => void> | null = null;
 
 /**

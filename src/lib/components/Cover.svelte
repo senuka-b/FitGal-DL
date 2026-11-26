@@ -1,4 +1,5 @@
-<!-- Generated cover: diagonal stripes in two tones of the game colour. The
+<!-- Cover: the game's own image (a data URL) when it has one, otherwise a
+     generated one: diagonal stripes in two tones of the game colour. The
      "backdrop" variant also fades into the page background at the bottom. -->
 <script lang="ts" module>
   /** Counter that gives every cover its own SVG pattern id. */
@@ -11,15 +12,20 @@
   interface Props {
     name: string;
     variant: "tile" | "backdrop";
+    /** The cover image as a data URL; none draws the generated cover. */
+    src?: string | null;
   }
 
-  let { name, variant }: Props = $props();
+  let { name, variant, src = null }: Props = $props();
 
   const patternId = `cover-${nextId++}`;
   const pattern = $derived(coverPattern(name));
 </script>
 
 <div class="cover {variant}" aria-hidden="true">
+  {#if src}
+    <img {src} alt="" draggable="false" />
+  {:else}
   <svg width="100%" height="100%">
     <defs>
       <pattern
@@ -35,6 +41,7 @@
     </defs>
     <rect width="100%" height="100%" fill="url(#{patternId})" />
   </svg>
+  {/if}
 </div>
 
 <style>
@@ -43,8 +50,15 @@
     overflow: hidden;
   }
 
-  svg {
+  svg,
+  img {
     display: block;
+  }
+
+  img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
   }
 
   .tile {
