@@ -4,7 +4,7 @@
   import { onMount } from "svelte";
   import * as api from "../api";
   import type { Schedule, Settings } from "../api";
-  import { APPLIES_NOTES, saveState, settingsDirty } from "../settingsForm";
+  import { APPLIES_NOTES, blankToNull, saveState, settingsDirty } from "../settingsForm";
   import {
     DAY_NAMES,
     isEmptyWindow,
@@ -43,11 +43,6 @@
       (error) => (errorText = api.errorMessage(error)),
     );
   });
-
-  /** An empty text box means "not set". */
-  function blankToNull(text: string): string | null {
-    return text.trim() === "" ? null : text;
-  }
 
   /** Any edit hides the old "Saved" line. */
   function touched(): void {
