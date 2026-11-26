@@ -27,8 +27,8 @@ use super::{Manager, Target, game_view};
 use crate::download::HttpFetcher;
 use crate::extract::fs_ops::{self, OUTPUT_DIR, STAGING_DIR};
 use crate::extract::{
-    ExtractFailure, ExtractTarget, Extraction, Extractor, Password, RunOutcome, RunRequest,
-    TrackedFile, archive_sets, run_extraction,
+    DeleteMode, ExtractFailure, ExtractTarget, Extraction, Extractor, Password, RunOutcome,
+    RunRequest, TrackedFile, archive_sets, run_extraction,
 };
 use crate::queue::api::QueueEvent;
 use crate::queue::{FileId, Game, GameId};
@@ -245,6 +245,7 @@ where
                 .collect(),
             target,
             delete_archives: game.delete_archives,
+            delete_mode: game.delete_mode,
             password,
         };
         game.extraction = Extraction::Extracting { percent: 0 };
@@ -500,6 +501,20 @@ where
             return;
         }
         game.delete_archives = delete_archives;
+        let view = game_view(game);
+        self.dirty = true;
+        self.emit(QueueEvent::GameChanged(view));
+    }
+
+    /// `Command::SetGameDeleteMode`.
+    pub(super) fn set_game_delete_mode(&mut self, game_id: GameId, mode: DeleteMode) {
+        let Some(game) = self.games.iter_mut().find(|game| game.id == game_id) else {
+            return;
+        };
+        if game.delete_mode == mode {
+            return;
+        }
+        game.delete_mode = mode;
         let view = game_view(game);
         self.dirty = true;
         self.emit(QueueEvent::GameChanged(view));

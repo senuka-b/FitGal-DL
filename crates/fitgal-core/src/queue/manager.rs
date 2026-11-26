@@ -36,7 +36,7 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
-use crate::extract::{ExtractTarget, Extraction, Extractor};
+use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor};
 use extraction::{ExtractFinished, RunningExtraction};
 
 use super::api::{
@@ -348,6 +348,7 @@ where
                 game,
                 delete_archives,
             } => self.set_game_delete_archives(game, delete_archives),
+            Command::SetGameDeleteMode { game, mode } => self.set_game_delete_mode(game, mode),
             Command::SetMaxConcurrent(limit) => self.set_max_concurrent(limit),
             Command::SetSchedule(schedule) => self.window = schedule.clamped(),
             Command::SetGameScheduled { game, scheduled } => {
@@ -416,6 +417,7 @@ where
             scheduled: false,
             extraction: Extraction::NotStarted,
             delete_archives: false,
+            delete_mode: DeleteMode::default(),
             files,
         };
         let id: GameId = game.id;
@@ -1240,6 +1242,7 @@ fn game_view(game: &Game) -> GameView {
         scheduled: game.scheduled,
         extraction: game.extraction.clone(),
         delete_archives: game.delete_archives,
+        delete_mode: game.delete_mode,
         files: game
             .files
             .iter()
@@ -1329,6 +1332,16 @@ mod tests {
         assert!(view.delete_archives);
     }
 
+    #[test]
+    fn game_view_carries_delete_mode() {
+        let mut game = crate::queue::test_support::game(Vec::new());
+        assert_eq!(game_view(&game).delete_mode, DeleteMode::AfterAll);
+
+        game.delete_mode = DeleteMode::AfterEachSet;
+
+        assert_eq!(game_view(&game).delete_mode, DeleteMode::AfterEachSet);
+    }
+
     /// One file with this status, whose task has `stop` recorded and whose
     /// progress was last seen as `last_seen`.
     fn fixture(status: FileStatus, stop: Option<StopIntent>, last_seen: Progress) -> Fixture {
@@ -1351,6 +1364,7 @@ mod tests {
             scheduled: false,
             extraction: Extraction::NotStarted,
             delete_archives: false,
+            delete_mode: DeleteMode::default(),
             files: vec![file],
         };
         let (event_sender, _worker_events) = mpsc::unbounded_channel();

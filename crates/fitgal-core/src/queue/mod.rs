@@ -32,7 +32,7 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::extract::Extraction;
+use crate::extract::{DeleteMode, Extraction};
 use url::Url;
 use uuid::Uuid;
 
@@ -118,6 +118,8 @@ pub struct Game {
     pub extraction: Extraction,
     /// True if the archives are deleted after a successful extraction.
     pub delete_archives: bool,
+    /// When the archives are deleted; only used while `delete_archives` is on.
+    pub delete_mode: DeleteMode,
     /// The files, in the order they were pasted.
     pub files: Vec<File>,
 }
@@ -276,6 +278,7 @@ pub(crate) mod test_support {
             scheduled: false,
             extraction: Extraction::NotStarted,
             delete_archives: false,
+            delete_mode: DeleteMode::default(),
             files,
         }
     }

@@ -21,7 +21,7 @@ use url::Url;
 use super::{SCHEMA_VERSION, read_schema_version, refuse_newer};
 use crate::download::Destination;
 use crate::error::StoreError;
-use crate::extract::Extraction;
+use crate::extract::{DeleteMode, Extraction};
 use crate::links::{ParsedLink, parse_link};
 use crate::queue::state::status_after_restart;
 use crate::queue::{FailReason, File, FileId, FileStatus, Game, GameId, Origin};
@@ -73,6 +73,14 @@ struct StoredGame {
     /// in older files and omitted when false.
     #[serde(default, skip_serializing_if = "is_false")]
     delete_archives: bool,
+    /// When the archives are deleted. Omitted for the default `after_all`; an
+    /// unreadable value loads as `after_all` (see [`lenient_delete_mode`]).
+    #[serde(
+        default,
+        skip_serializing_if = "is_default_mode",
+        deserialize_with = "lenient_delete_mode"
+    )]
+    delete_mode: DeleteMode,
     files: Vec<StoredFile>,
 }
 
@@ -178,6 +186,31 @@ where
     }
 }
 
+/// Serde helper: leave the default `after_all` out of the file.
+fn is_default_mode(mode: &DeleteMode) -> bool {
+    *mode == DeleteMode::AfterAll
+}
+
+/// Reads a game's delete mode without ever failing the whole file: a value
+/// this build cannot read is logged and loads as `after_all`, the mode that
+/// deletes nothing until every set has unpacked.
+fn lenient_delete_mode<'de, D>(deserializer: D) -> Result<DeleteMode, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    let value: Option<serde_json::Value> = Option::deserialize(deserializer)?;
+    let Some(value) = value else {
+        return Ok(DeleteMode::AfterAll);
+    };
+    match serde_json::from_value::<DeleteMode>(value) {
+        Ok(mode) => Ok(mode),
+        Err(_) => {
+            tracing::warn!("unknown delete mode; loading the game as after_all");
+            Ok(DeleteMode::AfterAll)
+        }
+    }
+}
+
 /// One file. `link` is the page link as text; the status is flattened in, so
 /// the JSON reads `"status": "paused"` next to the other fields.
 #[derive(Serialize, Deserialize)]
@@ -275,6 +308,7 @@ fn store_game(game: &Game) -> StoredGame {
         scheduled: game.scheduled,
         extraction: game.extraction.for_saving(),
         delete_archives: game.delete_archives,
+        delete_mode: game.delete_mode,
         files: game
             .files
             .iter()
@@ -368,6 +402,7 @@ fn restore_game(stored: StoredGame) -> Game {
         scheduled,
         extraction: stored.extraction,
         delete_archives: stored.delete_archives,
+        delete_mode: stored.delete_mode,
         files,
     }
 }
@@ -1232,6 +1267,40 @@ mod tests {
         let loaded = load_state(dir.path()).unwrap();
 
         assert!(loaded[0].delete_archives);
+    }
+
+    #[test]
+    fn delete_mode_round_trips_and_is_omitted_for_after_all() {
+        let dir = TempDir::new().unwrap();
+        let mut game = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        assert!(saved_game_json(&game).get("delete_mode").is_none());
+
+        game.delete_mode = DeleteMode::AfterEachSet;
+        assert_eq!(saved_game_json(&game)["delete_mode"], "after_each_set");
+        write_state(dir.path(), std::slice::from_ref(&game));
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded[0].delete_mode, DeleteMode::AfterEachSet);
+    }
+
+    #[test]
+    fn unknown_delete_mode_loads_as_after_all() {
+        let mut game = game_with_file(Path::new("/g"), FileStatus::Done, 9, Some(9));
+        game.delete_mode = DeleteMode::AfterEachSet;
+        for bad in [
+            serde_json::json!("after_the_flood"),
+            serde_json::json!(7),
+            serde_json::json!({"mode": "x"}),
+            serde_json::Value::Null,
+        ] {
+            let loaded = load_edited(&game, |value| {
+                value["delete_mode"] = bad.clone();
+            });
+
+            assert_eq!(loaded[0].delete_mode, DeleteMode::AfterAll, "{bad}");
+            assert_eq!(loaded[0].files.len(), 1);
+        }
     }
 
     #[test]

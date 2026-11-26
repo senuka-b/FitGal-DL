@@ -124,6 +124,7 @@ pub fn spawn_bridge(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fitgal_core::extract::DeleteMode;
     use fitgal_core::queue::FileId;
 
     #[test]
@@ -160,6 +161,7 @@ mod tests {
             scheduled: false,
             extraction,
             delete_archives: false,
+            delete_mode: DeleteMode::default(),
         }
     }
 

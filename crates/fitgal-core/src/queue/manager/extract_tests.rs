@@ -127,6 +127,7 @@ fn make_game(root: &Path, tag: &str, files: &[(&str, FileStatus)], extraction: E
         scheduled: false,
         extraction,
         delete_archives: false,
+        delete_mode: DeleteMode::default(),
         files,
     }
 }
@@ -1066,6 +1067,50 @@ async fn cleanup_switch_deletes_archives_after_success_and_marks_archives_remove
     );
     assert!(!folder.join("g.part1.rar").exists());
     assert!(!folder.join("g.part2.rar").exists());
+    stop(&queue).await;
+}
+
+#[tokio::test]
+async fn set_game_delete_mode_changes_the_mode_used_by_the_next_run() {
+    let games = TempDir::new().unwrap();
+    let state = TempDir::new().unwrap();
+    let game = make_game(games.path(), "a", &ARCHIVES, Extraction::NotStarted);
+    let id = game.id;
+    let folder = game.folder.clone();
+    let fake = fake_with_7z();
+    let queue = start(
+        state.path(),
+        &[game],
+        Arc::new(fake.clone()),
+        false,
+        ExtractTarget::Subfolder,
+    )
+    .await;
+
+    queue.set_game_delete_archives(id, true).await.unwrap();
+    queue
+        .set_game_delete_mode(id, DeleteMode::AfterEachSet)
+        .await
+        .unwrap();
+    assert_eq!(
+        queue.snapshot().await.unwrap().games[0].delete_mode,
+        DeleteMode::AfterEachSet
+    );
+    queue.extract(id, None).await.unwrap();
+
+    let done = wait_for(&queue, id, "done", |e| matches!(e, Extraction::Done { .. })).await;
+    assert_eq!(
+        done,
+        Extraction::Done {
+            archives_removed: true
+        }
+    );
+    assert_eq!(
+        fake.calls()[0].output_dir,
+        folder.join(OUTPUT_DIR),
+        "each-set mode writes straight into extracted"
+    );
+    assert!(!folder.join("g.part1.rar").exists());
     stop(&queue).await;
 }
 

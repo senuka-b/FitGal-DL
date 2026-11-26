@@ -3,6 +3,12 @@
 //! an in-place snapshot), check free space, unpack each set, publish, and only
 //! then delete the archives. A failure or cancel removes what the run created
 //! (staging, or the new top-level entries in place mode) and never an archive.
+//!
+//! With the switch on and the mode `after_each_set` the run takes the path in
+//! the `each_set` module instead: no staging, and each set's files are deleted
+//! as soon as that set has unpacked.
+
+mod each_set;
 
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -14,7 +20,8 @@ use super::fs_ops::{self, Snapshot};
 use super::output::failure_message;
 use super::sets::{ArchiveSet, archive_sets};
 use super::{
-    ExtractError, ExtractFailure, ExtractJob, ExtractTarget, Extractor, Password, ToolRef,
+    DeleteMode, ExtractError, ExtractFailure, ExtractJob, ExtractTarget, Extractor, Password,
+    ToolRef,
 };
 
 /// Room kept free on top of the unpacked size.
@@ -53,8 +60,18 @@ pub struct RunRequest {
     pub target: ExtractTarget,
     /// Delete the archives once every set unpacked.
     pub delete_archives: bool,
+    /// When the archives are deleted; only used with `delete_archives` on.
+    pub delete_mode: DeleteMode,
     /// Password, if the user gave one.
     pub password: Option<Password>,
+}
+
+impl RunRequest {
+    /// Whether this run deletes each set's files right after it unpacks: only
+    /// when the switch is on and the mode asks for it.
+    fn deletes_each_set(&self) -> bool {
+        self.delete_archives && self.delete_mode == DeleteMode::AfterEachSet
+    }
 }
 
 /// How a run ended.
@@ -115,6 +132,7 @@ impl Stop {
 }
 
 /// An archive set with the program that unpacks it.
+#[derive(Clone)]
 struct Planned {
     /// The set of volumes.
     set: ArchiveSet,
@@ -128,12 +146,14 @@ struct Progress {
     tx: mpsc::UnboundedSender<u8>,
     /// The last percentage sent; only larger values are sent.
     last: u8,
+    /// How many sets the run has, skipped ones included.
+    count: usize,
 }
 
 impl Progress {
-    /// Reports `percent` (0 to 100) of set `index` out of `count`.
-    fn report(&mut self, index: usize, count: usize, percent: u8) {
-        let overall = (index * 100 + usize::from(percent.min(100))) / count.max(1);
+    /// Reports `percent` (0 to 100) of set `index`.
+    fn report(&mut self, index: usize, percent: u8) {
+        let overall = (index * 100 + usize::from(percent.min(100))) / self.count.max(1);
         let overall = u8::try_from(overall.min(100)).unwrap_or(100);
         if overall > self.last {
             self.last = overall;
@@ -170,11 +190,19 @@ pub async fn run_extraction(
     cancel: CancellationToken,
 ) -> RunOutcome {
     let mut snapshot = None;
-    let result = execute(extractor, &request, progress, &cancel, &mut snapshot).await;
+    let each_set = request.deletes_each_set();
+    let result = if each_set {
+        each_set::execute(extractor, &request, progress, &cancel).await
+    } else {
+        execute(extractor, &request, progress, &cancel, &mut snapshot).await
+    };
     match result {
         Ok(archives_removed) => RunOutcome::Done { archives_removed },
         Err(stop) => {
-            cleanup_after_stop(&request, snapshot).await;
+            // The after-each-set path cleans up after the set that stopped.
+            if !each_set {
+                cleanup_after_stop(&request, snapshot).await;
+            }
             match stop {
                 Stop::Failed { reason, message } => RunOutcome::Failed { reason, message },
                 Stop::Cancelled => RunOutcome::Cancelled,
@@ -191,7 +219,7 @@ async fn cleanup_after_stop(request: &RunRequest, snapshot: Option<Snapshot>) {
         ExtractTarget::Subfolder => blocking(move || fs_ops::discard_staging(&folder)).await,
         ExtractTarget::InPlace => match snapshot {
             Some(before) => {
-                let keep: Vec<String> = request.files.iter().map(|f| f.name.clone()).collect();
+                let keep = tracked_names(request);
                 blocking(move || fs_ops::discard_new_entries(&folder, &before, &keep)).await
             }
             None => Ok(()),
@@ -200,6 +228,11 @@ async fn cleanup_after_stop(request: &RunRequest, snapshot: Option<Snapshot>) {
     if let Err(err) = result {
         tracing::warn!("cleanup after a stopped extraction failed: {err}");
     }
+}
+
+/// The names of every file the queue tracks, which no cleanup may remove.
+fn tracked_names(request: &RunRequest) -> Vec<String> {
+    request.files.iter().map(|f| f.name.clone()).collect()
 }
 
 /// Steps 1 to 7; returns whether the archives were deleted.
@@ -239,34 +272,22 @@ async fn execute(
     let mut reporter = Progress {
         tx: progress,
         last: 0,
+        count,
     };
     for (index, planned) in plan.iter().enumerate() {
         if cancel.is_cancelled() {
             return Err(Stop::Cancelled);
         }
-        let job = ExtractJob {
-            tool: planned.tool.clone(),
-            first_volume: request.folder.join(&planned.set.first),
-            output_dir: output_dir.clone(),
-            password: request.password.clone(),
-        };
-        let (ptx, mut prx) = mpsc::unbounded_channel();
-        let fut = extractor.extract(job, ptx, cancel.clone());
-        tokio::pin!(fut);
-        let result = loop {
-            tokio::select! {
-                result = &mut fut => break result,
-                Some(percent) = prx.recv() => reporter.report(index, count, percent),
-            }
-        };
-        while let Ok(percent) = prx.try_recv() {
-            reporter.report(index, count, percent);
-        }
-        result.map_err(|e| Stop::from_error(e, cancel))?;
-        if cancel.is_cancelled() {
-            return Err(Stop::Cancelled);
-        }
-        reporter.report(index, count, 100);
+        extract_set(
+            extractor,
+            request,
+            planned,
+            &output_dir,
+            index,
+            &mut reporter,
+            cancel,
+        )
+        .await?;
     }
 
     if request.target == ExtractTarget::Subfolder {
@@ -275,7 +296,7 @@ async fn execute(
             .await
             .map_err(|e| Stop::from_io(&e, cancel))?;
     }
-    reporter.report(count.saturating_sub(1), count, 100);
+    reporter.report(count.saturating_sub(1), 100);
 
     // Only now, with every set unpacked and published, may archives go.
     let mut archives_removed = false;
@@ -291,6 +312,44 @@ async fn execute(
         }
     }
     Ok(archives_removed)
+}
+
+/// Unpacks one set into `output_dir`, relaying the tool's percentages as the
+/// overall progress of set `index`. A cancel that arrives while the set was
+/// unpacking wins over its result.
+async fn extract_set(
+    extractor: &dyn Extractor,
+    request: &RunRequest,
+    planned: &Planned,
+    output_dir: &Path,
+    index: usize,
+    reporter: &mut Progress,
+    cancel: &CancellationToken,
+) -> Result<(), Stop> {
+    let job = ExtractJob {
+        tool: planned.tool.clone(),
+        first_volume: request.folder.join(&planned.set.first),
+        output_dir: output_dir.to_path_buf(),
+        password: request.password.clone(),
+    };
+    let (ptx, mut prx) = mpsc::unbounded_channel();
+    let fut = extractor.extract(job, ptx, cancel.clone());
+    tokio::pin!(fut);
+    let result = loop {
+        tokio::select! {
+            result = &mut fut => break result,
+            Some(percent) = prx.recv() => reporter.report(index, percent),
+        }
+    };
+    while let Ok(percent) = prx.try_recv() {
+        reporter.report(index, percent);
+    }
+    result.map_err(|e| Stop::from_error(e, cancel))?;
+    if cancel.is_cancelled() {
+        return Err(Stop::Cancelled);
+    }
+    reporter.report(index, 100);
+    Ok(())
 }
 
 /// Steps 1 and 2 (names only): groups the files into sets and picks a tool
@@ -330,6 +389,23 @@ fn plan_sets(extractor: &dyn Extractor, request: &RunRequest) -> Result<Vec<Plan
     Ok(plan)
 }
 
+/// The volumes of `planned` with the size the queue expects for each.
+fn expected_parts(request: &RunRequest, planned: &Planned) -> Vec<(PathBuf, Option<u64>)> {
+    planned
+        .set
+        .files
+        .iter()
+        .map(|name| {
+            let size = request
+                .files
+                .iter()
+                .find(|f| &f.name == name)
+                .and_then(|f| f.size);
+            (request.folder.join(name), size)
+        })
+        .collect()
+}
+
 /// Step 2 (disk): every volume exists and, when the queue knows its size, has
 /// exactly that many bytes.
 async fn check_parts(
@@ -337,17 +413,10 @@ async fn check_parts(
     plan: &[Planned],
     cancel: &CancellationToken,
 ) -> Result<(), Stop> {
-    let mut expected: Vec<(PathBuf, Option<u64>)> = Vec::new();
-    for planned in plan {
-        for name in &planned.set.files {
-            let size = request
-                .files
-                .iter()
-                .find(|f| &f.name == name)
-                .and_then(|f| f.size);
-            expected.push((request.folder.join(name), size));
-        }
-    }
+    let expected: Vec<(PathBuf, Option<u64>)> = plan
+        .iter()
+        .flat_map(|planned| expected_parts(request, planned))
+        .collect();
     let complete = blocking(move || {
         Ok(expected.iter().all(|(path, size)| {
             std::fs::metadata(path)
@@ -459,6 +528,7 @@ mod tests {
             files: tracked,
             target: ExtractTarget::Subfolder,
             delete_archives: false,
+            delete_mode: DeleteMode::default(),
             password: None,
         }
     }
@@ -845,5 +915,297 @@ mod tests {
         assert!(matches!(run(&fake, req).await, RunOutcome::Done { .. }));
         assert!(old.join("new.bin").exists());
         assert!(!old.join("old.bin").exists());
+    }
+
+    // ----- cleanup after each set (spec 4.8) -----
+
+    /// A request with the switch on and the mode "after each set".
+    fn each_set(dir: &Path, files: &[(&str, usize)]) -> RunRequest {
+        let mut req = setup(dir, files);
+        req.delete_archives = true;
+        req.delete_mode = DeleteMode::AfterEachSet;
+        req
+    }
+
+    const REMOVED: RunOutcome = RunOutcome::Done {
+        archives_removed: true,
+    };
+
+    #[tokio::test]
+    async fn each_set_mode_deletes_a_sets_files_right_after_it_extracts() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+        let fake = fake();
+        fake.watch_paths(vec![tmp.path().join("a.7z"), tmp.path().join("b.7z")]);
+
+        assert_eq!(run(&fake, req).await, REMOVED);
+
+        // Set 1 still exists during its own extract; it is gone during set 2's.
+        assert_eq!(fake.observed(), vec![vec![true, true], vec![false, true]]);
+        assert_eq!(entries(tmp.path()), vec!["extracted"]);
+    }
+
+    #[tokio::test]
+    async fn each_set_mode_keeps_earlier_output_and_deletes_nothing_for_the_failed_set() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+        let out = tmp.path().join(OUTPUT_DIR);
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("old.bin"), b"x").unwrap();
+        let fake = fake();
+        fake.write_file_on_call(0, "one.bin");
+        fake.write_file_on_call(1, "partial.bin");
+        fake.fail_with(F::Corrupt);
+        fake.fail_from_call(1);
+
+        assert_eq!(reason(&run(&fake, req).await), F::Corrupt);
+
+        assert_eq!(entries(tmp.path()), vec!["b.7z", "extracted"]);
+        assert_eq!(entries(&out), vec!["old.bin", "one.bin"]);
+    }
+
+    #[tokio::test]
+    async fn each_set_mode_writes_into_extracted_directly_without_staging() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("a.7z", 4)]);
+        let out = tmp.path().join(OUTPUT_DIR);
+        fs::create_dir(&out).unwrap();
+        fs::write(out.join("old.bin"), b"x").unwrap();
+        let fake = fake();
+        fake.write_file_on_extract("new.bin");
+
+        assert_eq!(run(&fake, req).await, REMOVED);
+
+        assert_eq!(fake.calls()[0].output_dir, out);
+        assert_eq!(entries(tmp.path()), vec!["extracted"]);
+        assert_eq!(entries(&out), vec!["new.bin", "old.bin"], "never replaced");
+    }
+
+    #[tokio::test]
+    async fn each_set_mode_creates_extracted_when_it_is_missing() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("a.7z", 4)]);
+        let fake = fake();
+        fake.write_file_on_extract("new.bin");
+
+        assert_eq!(run(&fake, req).await, REMOVED);
+
+        assert_eq!(
+            entries(&tmp.path().join(OUTPUT_DIR)),
+            vec!["new.bin"],
+            "created on demand"
+        );
+    }
+
+    #[tokio::test]
+    async fn each_set_mode_in_place_uses_the_game_folder() {
+        let tmp = TempDir::new().unwrap();
+        let mut req = each_set(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+        req.target = ExtractTarget::InPlace;
+        fs::write(tmp.path().join("before.txt"), b"x").unwrap();
+        let fake = fake();
+        fake.write_file_on_call(0, "one.bin");
+        fake.write_file_on_call(1, "two.bin");
+
+        assert_eq!(run(&fake, req).await, REMOVED);
+
+        assert_eq!(fake.calls()[0].output_dir, tmp.path());
+        assert_eq!(
+            entries(tmp.path()),
+            vec!["before.txt", "one.bin", "two.bin"]
+        );
+    }
+
+    #[tokio::test]
+    async fn each_set_mode_in_place_failure_removes_only_the_failed_sets_new_entries() {
+        let tmp = TempDir::new().unwrap();
+        let mut req = each_set(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+        req.target = ExtractTarget::InPlace;
+        fs::write(tmp.path().join("before.txt"), b"x").unwrap();
+        let fake = fake();
+        fake.write_file_on_call(0, "one.bin");
+        fake.write_file_on_call(1, "partial.bin");
+        fake.fail_with(F::Corrupt);
+        fake.fail_from_call(1);
+
+        assert_eq!(reason(&run(&fake, req).await), F::Corrupt);
+
+        assert_eq!(entries(tmp.path()), vec!["b.7z", "before.txt", "one.bin"]);
+    }
+
+    #[tokio::test]
+    async fn retry_skips_a_set_whose_files_are_all_gone_and_extracts_the_rest() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+        fs::remove_file(tmp.path().join("a.7z")).unwrap();
+        let fake = fake();
+
+        assert_eq!(run(&fake, req).await, REMOVED);
+
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].first_volume, tmp.path().join("b.7z"));
+        assert_eq!(entries(tmp.path()), vec!["extracted"]);
+    }
+
+    #[tokio::test]
+    async fn retry_where_every_set_is_gone_extracts_nothing_and_is_done() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("a.7z", 4)]);
+        fs::remove_file(tmp.path().join("a.7z")).unwrap();
+        let fake = fake();
+
+        assert_eq!(run(&fake, req).await, REMOVED);
+
+        assert!(fake.calls().is_empty());
+    }
+
+    #[tokio::test]
+    async fn retry_with_some_files_of_a_set_missing_is_missing_parts() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("g.7z.001", 4), ("g.7z.002", 4)]);
+        fs::remove_file(tmp.path().join("g.7z.002")).unwrap();
+        let fake = fake();
+
+        assert_eq!(reason(&run(&fake, req).await), F::MissingParts);
+
+        assert!(fake.calls().is_empty());
+        assert_eq!(entries(tmp.path()), vec!["g.7z.001"]);
+    }
+
+    #[tokio::test]
+    async fn skip_of_missing_sets_does_not_apply_when_delete_archives_is_off() {
+        for (delete_archives, mode) in [
+            (false, DeleteMode::AfterEachSet),
+            (true, DeleteMode::AfterAll),
+            (false, DeleteMode::AfterAll),
+        ] {
+            let tmp = TempDir::new().unwrap();
+            let mut req = setup(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+            req.delete_archives = delete_archives;
+            req.delete_mode = mode;
+            fs::remove_file(tmp.path().join("a.7z")).unwrap();
+            let fake = fake();
+
+            let out = run(&fake, req).await;
+
+            assert_eq!(reason(&out), F::MissingParts, "{delete_archives} {mode:?}");
+            assert!(fake.calls().is_empty());
+            assert_eq!(entries(tmp.path()), vec!["b.7z"]);
+        }
+    }
+
+    #[tokio::test]
+    async fn each_set_mode_is_ignored_while_delete_archives_is_off() {
+        let tmp = TempDir::new().unwrap();
+        let mut req = each_set(tmp.path(), &[("a.7z", 4)]);
+        req.delete_archives = false;
+        let fake = fake();
+
+        let out = run(&fake, req).await;
+
+        assert_eq!(
+            out,
+            RunOutcome::Done {
+                archives_removed: false
+            }
+        );
+        assert_eq!(fake.calls()[0].output_dir, tmp.path().join(STAGING_DIR));
+        assert_eq!(entries(tmp.path()), vec!["a.7z", "extracted"]);
+    }
+
+    #[tokio::test]
+    async fn after_all_mode_still_deletes_nothing_when_a_later_set_fails() {
+        let tmp = TempDir::new().unwrap();
+        let mut req = setup(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+        req.delete_archives = true;
+        req.delete_mode = DeleteMode::AfterAll;
+        let fake = fake();
+        fake.write_file_on_call(1, "partial.bin");
+        fake.fail_with(F::Corrupt);
+        fake.fail_from_call(1);
+        fake.watch_paths(vec![tmp.path().join("a.7z")]);
+
+        assert_eq!(reason(&run(&fake, req).await), F::Corrupt);
+
+        assert_eq!(fake.observed(), vec![vec![true], vec![true]]);
+        assert_eq!(entries(tmp.path()), vec!["a.7z", "b.7z"]);
+    }
+
+    #[tokio::test]
+    async fn output_is_never_deleted_by_cleanup() {
+        for mode in [DeleteMode::AfterAll, DeleteMode::AfterEachSet] {
+            for target in [ExtractTarget::Subfolder, ExtractTarget::InPlace] {
+                let tmp = TempDir::new().unwrap();
+                let mut req = setup(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+                req.delete_archives = true;
+                req.delete_mode = mode;
+                req.target = target;
+                let out = match target {
+                    ExtractTarget::Subfolder => tmp.path().join(OUTPUT_DIR),
+                    ExtractTarget::InPlace => tmp.path().to_path_buf(),
+                };
+                if mode == DeleteMode::AfterEachSet {
+                    fs::create_dir_all(out.join("MD5")).unwrap();
+                    fs::write(out.join("MD5").join("sums.txt"), b"x").unwrap();
+                }
+                let fake = fake();
+                fake.write_file_on_extract("setup.exe");
+                fake.write_file_on_call(0, "fg-01.bin");
+                fake.write_file_on_call(1, "fg-02.bin");
+
+                assert_eq!(run(&fake, req).await, REMOVED, "{mode:?} {target:?}");
+
+                for kept in ["setup.exe", "fg-01.bin", "fg-02.bin"] {
+                    assert!(out.join(kept).exists(), "{kept} {mode:?} {target:?}");
+                }
+                if mode == DeleteMode::AfterEachSet {
+                    assert!(out.join("MD5").join("sums.txt").exists(), "{target:?}");
+                }
+                assert!(!tmp.path().join("a.7z").exists());
+                assert!(!tmp.path().join("b.7z").exists());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancel_during_set_two_keeps_set_one_output_and_deletion() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("a.7z", 4), ("b.7z", 4)]);
+        let fake = fake();
+        fake.write_file_on_call(0, "one.bin");
+        fake.write_file_on_call(1, "part.bin");
+        fake.hold_from_call(1);
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c2 = cancel.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+            c2.cancel();
+        });
+
+        let out = run_extraction(&fake, req, tx, cancel).await;
+
+        assert_eq!(out, RunOutcome::Cancelled);
+        assert_eq!(entries(tmp.path()), vec!["b.7z", "extracted"]);
+        assert_eq!(entries(&tmp.path().join(OUTPUT_DIR)), vec!["one.bin"]);
+    }
+
+    #[tokio::test]
+    async fn percent_counts_skipped_sets_as_done() {
+        let tmp = TempDir::new().unwrap();
+        let req = each_set(tmp.path(), &[("a.7z", 4), ("b.7z", 4), ("c.7z", 4)]);
+        fs::remove_file(tmp.path().join("a.7z")).unwrap();
+        let fake = fake();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+
+        let out = run_extraction(&fake, req, tx, CancellationToken::new()).await;
+
+        assert_eq!(out, REMOVED);
+        let mut got = Vec::new();
+        while let Ok(p) = rx.try_recv() {
+            got.push(p);
+        }
+        assert_eq!(got, vec![33, 66, 100]);
     }
 }

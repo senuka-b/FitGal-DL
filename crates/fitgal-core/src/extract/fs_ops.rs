@@ -110,6 +110,29 @@ pub fn output_dir(folder: &Path, target: ExtractTarget) -> PathBuf {
     }
 }
 
+/// The folder an after-each-set run unpacks into directly, with no staging:
+/// the game folder itself, or `extracted` inside it, created when missing and
+/// never replaced. Nothing is deleted here; a name that exists but is not a
+/// directory is an error.
+pub fn prepare_direct_output(folder: &Path, target: ExtractTarget) -> io::Result<PathBuf> {
+    match target {
+        ExtractTarget::InPlace => {
+            check_folder(folder)?;
+            Ok(folder.to_path_buf())
+        }
+        ExtractTarget::Subfolder => {
+            let output = child_of(folder, OsStr::new(OUTPUT_DIR))?;
+            match fs::symlink_metadata(&output) {
+                Ok(meta) if meta.file_type().is_dir() => {}
+                Ok(_) => return Err(invalid("output folder name is taken by a file")),
+                Err(err) if err.kind() == io::ErrorKind::NotFound => fs::create_dir(&output)?,
+                Err(err) => return Err(err),
+            }
+            Ok(output)
+        }
+    }
+}
+
 /// Removes a stale staging folder and creates an empty one.
 pub fn prepare_staging(folder: &Path) -> io::Result<PathBuf> {
     remove_child(folder, OsStr::new(STAGING_DIR), true)?;
@@ -291,6 +314,30 @@ mod tests {
         let abs = outside.path().join("victim").to_string_lossy().into_owned();
         assert!(delete_archives(tmp.path(), &[abs]).is_err());
         assert!(outside.path().join("victim").exists());
+    }
+
+    #[test]
+    fn prepare_direct_output_creates_extracted_but_never_replaces_it() {
+        let tmp = TempDir::new().unwrap();
+        let made = prepare_direct_output(tmp.path(), ExtractTarget::Subfolder).unwrap();
+        assert_eq!(made, tmp.path().join(OUTPUT_DIR));
+        touch(&made, "kept.bin");
+        let again = prepare_direct_output(tmp.path(), ExtractTarget::Subfolder).unwrap();
+        assert_eq!(again, made);
+        assert!(made.join("kept.bin").exists());
+        assert_eq!(
+            prepare_direct_output(tmp.path(), ExtractTarget::InPlace).unwrap(),
+            tmp.path()
+        );
+    }
+
+    #[test]
+    fn prepare_direct_output_refuses_a_file_called_extracted() {
+        let tmp = TempDir::new().unwrap();
+        touch(tmp.path(), OUTPUT_DIR);
+        let err = prepare_direct_output(tmp.path(), ExtractTarget::Subfolder).unwrap_err();
+        assert_eq!(err.kind(), ErrorKind::InvalidInput);
+        assert!(tmp.path().join(OUTPUT_DIR).is_file());
     }
 
     #[cfg(unix)]

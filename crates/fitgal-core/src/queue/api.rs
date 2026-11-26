@@ -17,7 +17,7 @@ use super::state::GameStatus;
 use super::worker::{ResolverClient, WorkerEvent};
 use super::{FileId, FileStatus, GameId, Origin};
 use crate::download::RetryPolicy;
-use crate::extract::{ExtractTarget, Extraction, Extractor, Password};
+use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor, Password};
 use crate::links::ParsedLink;
 use crate::window::{Clock, Schedule};
 
@@ -104,6 +104,14 @@ pub enum Command {
         game: GameId,
         /// The new value, used by the next run.
         delete_archives: bool,
+    },
+    /// Choose when a game's archives are deleted (only used while its
+    /// `delete_archives` switch is on).
+    SetGameDeleteMode {
+        /// The game.
+        game: GameId,
+        /// The new mode, used by the next run.
+        mode: DeleteMode,
     },
     /// Ask for a copy of everything.
     Snapshot(oneshot::Sender<QueueSnapshot>),
@@ -223,6 +231,8 @@ pub struct GameView {
     pub extraction: Extraction,
     /// True if the archives are deleted after a successful extraction.
     pub delete_archives: bool,
+    /// When the archives are deleted; only used while `delete_archives` is on.
+    pub delete_mode: DeleteMode,
 }
 
 /// The numbers that change while a file downloads.
@@ -411,6 +421,16 @@ impl QueueHandle {
             delete_archives,
         })
         .await
+    }
+
+    /// Chooses when a game's archives are deleted (see
+    /// [`Command::SetGameDeleteMode`]).
+    pub async fn set_game_delete_mode(
+        &self,
+        game: GameId,
+        mode: DeleteMode,
+    ) -> Result<(), QueueError> {
+        self.send(Command::SetGameDeleteMode { game, mode }).await
     }
 
     /// A copy of everything, taken after every command sent before this one.

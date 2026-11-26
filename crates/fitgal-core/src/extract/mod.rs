@@ -58,6 +58,19 @@ pub enum ExtractTarget {
     InPlace,
 }
 
+/// When a game's archives are deleted, once its switch `delete_archives` is on.
+/// Saved as snake_case text; ignored while the switch is off.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeleteMode {
+    /// Once, after every set unpacked and the output was published.
+    #[default]
+    AfterAll,
+    /// Right after each set unpacks, before the next set starts. The output is
+    /// then written straight into the target folder.
+    AfterEachSet,
+}
+
 /// The extraction layer of a game, shown once its downloads are done.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]

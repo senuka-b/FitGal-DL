@@ -33,7 +33,10 @@ struct Script {
     listing_passwords: Vec<Option<Password>>,
     fail_from_call: usize,
     writes: Vec<String>,
-    hold: bool,
+    call_writes: Vec<(usize, String)>,
+    watched: Vec<PathBuf>,
+    observed: Vec<Vec<bool>>,
+    hold_from: Option<usize>,
     panic_on_extract: bool,
     failure_message: Option<String>,
     percents: Vec<u8>,
@@ -89,6 +92,23 @@ impl FakeExtractor {
         self.lock().writes.push(name.to_string());
     }
 
+    /// Makes only the `extract` call with this zero-based index write a file
+    /// called `name` into its output folder.
+    pub fn write_file_on_call(&self, index: usize, name: &str) {
+        self.lock().call_writes.push((index, name.to_string()));
+    }
+
+    /// Makes every `extract` note which of `paths` exist when it is called.
+    pub fn watch_paths(&self, paths: Vec<PathBuf>) {
+        self.lock().watched = paths;
+    }
+
+    /// For every `extract` call so far, whether each watched path existed at
+    /// the moment of the call.
+    pub fn observed(&self) -> Vec<Vec<bool>> {
+        self.lock().observed.clone()
+    }
+
     /// Sets what `free_space` reports.
     pub fn set_free_space(&self, bytes: u64) {
         self.lock().free_space = Some(bytes);
@@ -116,7 +136,13 @@ impl FakeExtractor {
 
     /// Makes `extract` wait for its token, then fail with `cancelled`.
     pub fn hold_until_cancelled(&self) {
-        self.lock().hold = true;
+        self.lock().hold_from = Some(0);
+    }
+
+    /// Makes `extract` wait for its token only from the call with this
+    /// zero-based index on; earlier calls succeed.
+    pub fn hold_from_call(&self, index: usize) {
+        self.lock().hold_from = Some(index);
     }
 
     /// The percentages every `extract` sends before it finishes.
@@ -180,12 +206,22 @@ impl Extractor for FakeExtractor {
                 output_dir: job.output_dir.clone(),
                 password: job.password.clone(),
             });
+            let present: Vec<bool> = script.watched.iter().map(|path| path.exists()).collect();
+            script.observed.push(present);
             let failure = script.failure.filter(|_| index >= script.fail_from_call);
+            let mut writes = script.writes.clone();
+            writes.extend(
+                script
+                    .call_writes
+                    .iter()
+                    .filter(|(call, _)| *call == index)
+                    .map(|(_, name)| name.clone()),
+            );
             (
                 script.percents.clone(),
-                script.hold,
+                script.hold_from.is_some_and(|from| index >= from),
                 failure,
-                script.writes.clone(),
+                writes,
                 script.panic_on_extract,
                 script.failure_message.clone(),
             )
