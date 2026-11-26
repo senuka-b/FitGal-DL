@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 
+/// Image file extensions accepted for a game cover (lowercase, no dot).
 pub const COVER_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bmp"];
 const COVER_STEMS: &[&str] = &["cover", "folder", "poster", "boxart"];
 const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;

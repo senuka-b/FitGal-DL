@@ -17,17 +17,24 @@ pub struct RunnerOptions {
     pub proton_path: Option<PathBuf>,
 }
 
+/// How a Windows program is started.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Runner {
+    /// Run the program itself (Windows).
     Direct,
+    /// Run through `wine`, with its prefix folder.
     Wine { wine: PathBuf, prefix: PathBuf },
+    /// Run through a Proton folder's `proton` script, with its compat folder.
     Proton { proton: PathBuf, prefix: PathBuf },
 }
 
+/// Why no runner could be chosen.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum RunnerError {
+    /// Neither Proton nor Wine is available.
     #[error("To run Windows programs on Linux, install Wine, or set a Proton folder in Settings.")]
     NoRunner,
+    /// The Proton folder in Settings has no `proton` file.
     #[error(
         "The Proton folder in Settings has no \"proton\" file. Pick the folder that contains it."
     )]
@@ -64,9 +71,13 @@ pub fn choose_runner(
 /// Everything needed to start one process. Arguments are a list, never a shell.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RunSpec {
+    /// The program to start.
     pub program: PathBuf,
+    /// Arguments, one list entry each (never split by a shell).
     pub args: Vec<OsString>,
+    /// Extra environment variables.
     pub env: Vec<(String, OsString)>,
+    /// Working directory.
     pub cwd: PathBuf,
     /// A directory to create before starting (the Wine/Proton prefix).
     pub prepare: Option<PathBuf>,
@@ -158,6 +169,8 @@ pub struct ExitInfo {
 
 /// The seam the manager tests replace with a fake.
 pub trait ProcessRunner: Send + Sync {
+    /// Start the process and resolve with how it ended; an `Err` means it
+    /// could not be started or waited on.
     fn run(&self, spec: RunSpec) -> BoxFuture<'static, io::Result<ExitInfo>>;
 }
 
