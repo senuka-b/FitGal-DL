@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use fitgal_core::extract::{DeleteMode, Extraction};
 use fitgal_core::import::fetcher::{PageKind, page_kind};
-use fitgal_core::library::LibraryView;
+use fitgal_core::library::{LaunchSettings, LibraryView, RunnerReport};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
@@ -517,6 +517,23 @@ pub async fn library_clear_executable(
 pub async fn library_play(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
     find_game(&state, game_id).await?;
     Ok(state.library.play(game_id).await?)
+}
+
+/// Saves how the game is started: runner, own prefix, arguments and environment.
+#[tauri::command]
+pub async fn library_set_launch(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    launch: LaunchSettings,
+) -> Result<(), AppError> {
+    find_game(&state, game_id).await?;
+    Ok(state.library.set_launch(game_id, launch).await?)
+}
+
+/// The runners found on this computer.
+#[tauri::command]
+pub async fn library_runners(state: State<'_, AppState>) -> Result<RunnerReport, AppError> {
+    Ok(state.library.runners().await?)
 }
 
 /// Uses the picked image as the game's cover.

@@ -109,6 +109,8 @@ fn main() {
             commands::library_set_executable,
             commands::library_clear_executable,
             commands::library_play,
+            commands::library_set_launch,
+            commands::library_runners,
             commands::library_set_cover,
             commands::library_clear_cover,
             commands::library_cover,
