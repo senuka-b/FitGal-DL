@@ -89,7 +89,13 @@ fn first_entry_image(html: &str) -> Option<String> {
         let start: usize = from + found;
         let end: usize = start + lowered[start..].find('>')?;
         let tag: &str = &html[start..=end];
-        if let Some(src) = tag_attr(tag, "src").filter(|s| !s.trim().is_empty()) {
+        let resolves_to_web: Option<String> = tag_attr(tag, "src").filter(|src: &String| {
+            Url::parse("https://base.invalid/")
+                .and_then(|base: Url| base.join(&decode_entities(src.trim())))
+                .is_ok_and(|url: Url| matches!(url.scheme(), "http" | "https"))
+                && !src.trim().is_empty()
+        });
+        if let Some(src) = resolves_to_web {
             return Some(src);
         }
         from = end;
@@ -232,9 +238,28 @@ mod tests {
     #[test]
     fn a_page_without_a_picture_gives_none() {
         assert_eq!(post_image_url("<p>no picture</p>", &page()), None);
-        if let Some(url) = post_image_url(FIXTURE, &page()) {
-            assert!(matches!(url.scheme(), "http" | "https"));
-        }
+    }
+
+    #[test]
+    fn a_data_placeholder_is_skipped_for_the_next_image() {
+        let html: &str = concat!(
+            r#"<div class="entry-content">"#,
+            r#"<img src="data:image/gif;base64,R0lGODlhAQABAAAAACw=">"#,
+            r#"<img src="/wp-content/real.jpg"></div>"#,
+        );
+        assert_eq!(
+            post_image_url(html, &page()).unwrap().as_str(),
+            "https://fitgirl-repacks.site/wp-content/real.jpg"
+        );
+    }
+
+    #[test]
+    fn a_real_post_gives_its_og_image() {
+        let html: &str = include_str!("../../tests/fixtures/post-cover.html");
+        assert_eq!(
+            post_image_url(html, &page()).unwrap().as_str(),
+            "https://fitgirl-repacks.site/wp-content/uploads/2024/05/Example-Game-box.jpg"
+        );
     }
 
     #[test]

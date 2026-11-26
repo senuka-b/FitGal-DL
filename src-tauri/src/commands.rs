@@ -192,6 +192,11 @@ pub async fn add_game(
     if scheduled {
         state.queue.set_game_scheduled(id, true).await?;
     }
+    // The cover is a nicety: a game that cannot be found again just has none.
+    // It is requested before the start so a failed start does not skip it.
+    if let Ok(game) = find_game(&state, id).await {
+        request_page_cover(&state, &game);
+    }
     state.queue.start(Target::Game(id)).await?;
     Ok(id)
 }
@@ -419,20 +424,18 @@ pub async fn library_snapshot(state: State<'_, AppState>) -> Result<Vec<LibraryV
 }
 
 /// Asks, in the background, for the page cover of every game that has no
-/// cover and was added from a FitGirl page. A game is tried once per run, and
-/// the fetch never runs on the library actor.
+/// cover and was added from a FitGirl page, whether or not the library has
+/// looked at it yet. A game is tried once per run, and the fetch never runs
+/// on the library actor.
 async fn request_page_covers(state: &AppState, views: &[LibraryView]) {
-    if views.iter().all(|view: &LibraryView| view.has_cover) {
-        return;
-    }
     let Ok(queue) = state.queue.snapshot().await else {
         return;
     };
     for game in queue.games {
-        let without_cover: bool = views
+        let has_cover: bool = views
             .iter()
-            .any(|view: &LibraryView| view.game == game.id && !view.has_cover);
-        if without_cover {
+            .any(|view: &LibraryView| view.game == game.id && view.has_cover);
+        if !has_cover {
             request_page_cover(state, &game);
         }
     }

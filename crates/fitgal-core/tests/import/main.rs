@@ -385,6 +385,79 @@ async fn an_http_cover_address_is_refused_by_the_real_image_rule() {
 }
 
 #[tokio::test]
+async fn an_image_redirect_to_another_host_is_never_requested() {
+    let untouched = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG))
+        .expect(0)
+        .mount(&untouched)
+        .await;
+    // `localhost` is not `127.0.0.1`, so `loopback_only` refuses this hop.
+    let target: String = format!("http://localhost:{}/img/x.png", untouched.address().port());
+
+    let server = MockServer::start().await;
+    mount_post(
+        &server,
+        r#"<meta property="og:image" content="/img/box.png">"#,
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/img/box.png"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", target.as_str()))
+        .mount(&server)
+        .await;
+    let error = cover_fetcher()
+        .fetch_cover(&url_on(&server, "/game/"))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        ImportError::Untrusted {
+            host: "localhost".to_owned()
+        }
+    );
+    // `untouched` verifies `.expect(0)` when it is dropped.
+}
+
+/// Like `loopback_only`, but refuses every path under `/img2/`.
+fn loopback_but_not_img2(url: &Url) -> Result<(), Untrusted> {
+    loopback_only(url)?;
+    if url.path().starts_with("/img2/") {
+        return Err(Untrusted {
+            host: "img2".to_owned(),
+        });
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn image_redirect_hops_follow_the_image_check_not_the_page_check() {
+    let server = MockServer::start().await;
+    mount_post(
+        &server,
+        r#"<meta property="og:image" content="/img/box.png">"#,
+    )
+    .await;
+    Mock::given(method("GET"))
+        .and(path("/img/box.png"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/img2/box.png"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/img2/box.png"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(PNG))
+        .mount(&server)
+        .await;
+    // The page check would refuse `/img2/`; only the image check governs the hops.
+    let cover = PageFetcher::with_checks(loopback_but_not_img2, loopback_only)
+        .unwrap()
+        .fetch_cover(&url_on(&server, "/game/"))
+        .await
+        .unwrap();
+    assert_eq!(cover.bytes, PNG);
+}
+
+#[tokio::test]
 async fn a_cover_from_a_non_page_host_is_never_fetched() {
     let error = PageFetcher::new()
         .unwrap()

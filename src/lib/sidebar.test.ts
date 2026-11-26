@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./sidebar";
+import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, railLabel, toggled } from "./sidebar";
 
 describe("sidebar collapse state", () => {
   it("starts expanded in the library", () => {
@@ -41,5 +41,16 @@ describe("sidebar collapse state", () => {
 
   it("returns the same object when there is no override to drop", () => {
     expect(leftDashboard(INITIAL_SIDEBAR)).toBe(INITIAL_SIDEBAR);
+  });
+});
+
+describe("rail label", () => {
+  it("names the game and its status", () => {
+    expect(railLabel("Doom", "downloading")).toBe("Doom, downloading");
+  });
+
+  it("adds the failed note when there is one", () => {
+    expect(railLabel("Doom", "downloading", "2 failed")).toBe("Doom, downloading, 2 failed");
+    expect(railLabel("Doom", "downloading", null)).toBe("Doom, downloading");
   });
 });

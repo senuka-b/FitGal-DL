@@ -6,6 +6,7 @@
   import { untrack } from "svelte";
   import { completionStage, gameCompleted, prefersReducedMotion, staggerDelayMs } from "../motion";
   import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
+  import { railLabel } from "../sidebar";
   import Cover from "./Cover.svelte";
   import { libraryLine } from "../library";
   import { coverCache, libraryStore } from "../library.svelte";
@@ -59,6 +60,7 @@
 </script>
 
 <aside aria-label="Library" class:collapsed>
+  <div class="inner">
   <div class="brand">
     {#if !collapsed}
       <span class="id">
@@ -111,7 +113,7 @@
           class:flash={flashing.has(game.id)}
           aria-current={game.id === selectedId ? "true" : undefined}
           data-game-id={game.id}
-          aria-label={collapsed ? `${game.name}, ${lib?.text ?? line.text}` : undefined}
+          aria-label={collapsed ? railLabel(game.name, lib?.text ?? line.text, line.failedNote) : undefined}
           title={collapsed ? game.name : undefined}
           style="--game: {accent}; --flash: {accent}; --tile-edge: var({lib?.tone === 'amber' ? '--st-waiting' : `--st-${line.key}`})"
           onclick={() => onSelect(game.id)}
@@ -159,6 +161,7 @@
     <span>{collapsed ? "+" : "+ Paste links"}</span>
     {#if !collapsed}<kbd>Ctrl V</kbd>{/if}
   </button>
+  </div>
 </aside>
 
 <style>
@@ -175,6 +178,19 @@
   }
 
   aside.collapsed {
+    width: var(--sidebar-rail);
+  }
+
+  /* Fixed at the open width, so the text does not reflow while the aside animates and clips it. */
+  .inner {
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+    min-height: 0;
+    width: var(--sidebar-width);
+  }
+
+  .collapsed .inner {
     width: var(--sidebar-rail);
   }
 

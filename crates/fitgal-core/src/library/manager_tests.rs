@@ -1026,6 +1026,41 @@ async fn a_page_cover_is_taken_only_while_the_game_has_none() {
 }
 
 #[tokio::test]
+async fn a_downloading_game_gets_its_page_cover_and_a_removed_one_does_not() {
+    let mut fx = fixture().await;
+    // No probe: the game is still downloading and the library has no entry for it.
+    assert!(fx.handle.cover_wanted(fx.game).await.unwrap());
+    assert!(
+        fx.handle
+            .set_page_cover(fx.game, "png", b"page".to_vec())
+            .await
+            .unwrap()
+    );
+    let view = fx.view_where(|view| view.has_cover).await;
+    assert_eq!(view.game, fx.game);
+
+    // Removing the game drops the entry, and a late cover cannot bring it back.
+    fx.handle.forget(fx.game).await.unwrap();
+    assert!(!fx.handle.cover_wanted(fx.game).await.unwrap());
+    assert_eq!(
+        fx.handle
+            .set_page_cover(fx.game, "png", b"late".to_vec())
+            .await,
+        Err(LibraryError::UnknownGame)
+    );
+    assert!(fx.handle.snapshot().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_cover_try_is_claimed_once_per_game() {
+    let fx = fixture().await;
+    let other = GameId::new();
+    assert!(fx.handle.claim_cover_try(fx.game).await.unwrap());
+    assert!(!fx.handle.claim_cover_try(fx.game).await.unwrap());
+    assert!(fx.handle.claim_cover_try(other).await.unwrap());
+}
+
+#[tokio::test]
 async fn a_removed_cover_is_not_replaced_by_a_page_cover() {
     let fx = fixture().await;
     fx.probe().await;
@@ -1178,6 +1213,8 @@ fn bare_manager() -> Bare {
             program_files: Vec::new(),
         },
         slots: HashMap::new(),
+        cover_tried: std::collections::HashSet::new(),
+        forgotten: std::collections::HashSet::new(),
         events,
         finished_sender,
         next_run: 0,

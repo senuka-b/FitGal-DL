@@ -31,3 +31,8 @@ export function toggled(state: SidebarState, onDashboard: boolean): SidebarState
 export function leftDashboard(state: SidebarState): SidebarState {
   return state.override === null ? state : { ...state, override: null };
 }
+
+/** The accessible name of a game's rail tile: name, status, and the failed note when there is one. */
+export function railLabel(name: string, status: string, failedNote?: string | null): string {
+  return failedNote ? `${name}, ${status}, ${failedNote}` : `${name}, ${status}`;
+}

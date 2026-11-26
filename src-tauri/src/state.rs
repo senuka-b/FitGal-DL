@@ -24,7 +24,7 @@ pub struct AppState {
     pub library: LibraryHandle,
     /// Fetches FitGirl posts and pastes for the page import.
     pub pages: PageFetcher,
-    /// The games whose page cover was already tried in this run.
+    /// Limits how many page covers are fetched at once.
     pub page_covers: PageCovers,
     /// Reads and changes the settings.
     pub settings: SettingsHandle,

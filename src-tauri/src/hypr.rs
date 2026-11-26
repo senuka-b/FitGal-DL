@@ -65,6 +65,14 @@ pub fn focused_area(monitors_json: &str) -> Option<Area> {
         .find(|monitor| monitor["focused"].as_bool() == Some(true))
         .or_else(|| monitors.first())?;
     let scale = monitor["scale"].as_f64().filter(|scale| *scale > 0.0)?;
+    // `width` and `height` are the panel's own; an odd transform (90 or 270
+    // degrees, flipped or not) turns the panel on its side.
+    let turned: bool = monitor["transform"].as_i64().unwrap_or(0) % 2 != 0;
+    let (width_key, height_key) = if turned {
+        ("height", "width")
+    } else {
+        ("width", "height")
+    };
     // Rounded to whole pixels on purpose.
     let logical =
         |key: &str| -> Option<i64> { Some((monitor[key].as_f64()? / scale).round() as i64) };
@@ -73,8 +81,8 @@ pub fn focused_area(monitors_json: &str) -> Option<Area> {
     Some(Area {
         x: monitor["x"].as_i64()? + left,
         y: monitor["y"].as_i64()? + top,
-        width: logical("width")? - left - right,
-        height: logical("height")? - top - bottom,
+        width: logical(width_key)? - left - right,
+        height: logical(height_key)? - top - bottom,
     })
 }
 
@@ -258,6 +266,27 @@ mod tests {
         );
         assert_eq!(focused_area("[]"), None);
         assert_eq!(focused_area("oops"), None);
+    }
+
+    #[test]
+    fn a_turned_monitor_swaps_its_width_and_height() {
+        for transform in [1, 3, 5, 7] {
+            let json = format!(
+                r#"[{{"x":0,"y":0,"width":1920,"height":1080,"scale":1.0,"transform":{transform},"reserved":[0,0,0,0]}}]"#
+            );
+            assert_eq!(
+                focused_area(&json),
+                Some(Area {
+                    x: 0,
+                    y: 0,
+                    width: 1080,
+                    height: 1920
+                }),
+                "transform {transform}"
+            );
+        }
+        let flipped = r#"[{"x":0,"y":0,"width":1920,"height":1080,"scale":1.0,"transform":4,"reserved":[0,0,0,0]}]"#;
+        assert_eq!(focused_area(flipped).unwrap().width, 1920);
     }
 
     #[test]

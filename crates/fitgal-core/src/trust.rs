@@ -60,7 +60,10 @@ pub fn check_image_trusted(url: &Url) -> Result<(), Untrusted> {
             host: format!("{host} (not https)"),
         });
     }
-    if host.contains('.') && !host.ends_with('.') {
+    let local: bool = host.eq_ignore_ascii_case("localhost")
+        || host.ends_with(".localhost")
+        || host.ends_with(".local");
+    if !local && host.contains('.') && !host.ends_with('.') {
         Ok(())
     } else {
         Err(Untrusted {
@@ -241,6 +244,9 @@ mod tests {
             "https://127.0.0.1/a.png",
             "https://[::1]/a.png",
             "https://localhost/a.png",
+            "https://app.localhost/a.png",
+            "https://printer.local/a.png",
+            "https://LOCALHOST/a.png",
             "data:image/png;base64,AAAA",
         ] {
             assert!(check_image_trusted(&url(text)).is_err(), "{text}");

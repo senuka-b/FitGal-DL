@@ -27,7 +27,7 @@
 #[path = "manager_tests.rs"]
 mod manager_tests;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -138,6 +138,8 @@ pub async fn spawn_library(config: LibraryConfig) -> Result<LibraryHandle, Store
             program_files: config.program_files,
         },
         slots,
+        cover_tried: HashSet::new(),
+        forgotten: HashSet::new(),
         events: events.clone(),
         finished_sender,
         next_run: 0,
@@ -209,6 +211,10 @@ enum Command {
     CoverName {
         game: GameId,
         reply: oneshot::Sender<Option<String>>,
+    },
+    ClaimCoverTry {
+        game: GameId,
+        reply: oneshot::Sender<bool>,
     },
     CoverWanted {
         game: GameId,
@@ -362,6 +368,13 @@ impl LibraryHandle {
     /// cover taken from its FitGirl page would be welcome.
     pub async fn cover_wanted(&self, game: GameId) -> Result<bool, LibraryError> {
         self.ask(|reply| Command::CoverWanted { game, reply }).await
+    }
+
+    /// True the first time it is asked about `game` in this run, false
+    /// afterwards. Used to try a page cover at most once per run; not saved.
+    pub async fn claim_cover_try(&self, game: GameId) -> Result<bool, LibraryError> {
+        self.ask(|reply| Command::ClaimCoverTry { game, reply })
+            .await
     }
 
     /// Stores a picture fetched from the game's page as its cover, but only
@@ -536,6 +549,10 @@ struct InstallSearch {
 struct Manager {
     env: Env,
     slots: HashMap<GameId, Slot>,
+    /// Games removed during this run: a late page cover must not bring them back.
+    forgotten: HashSet<GameId>,
+    /// Games whose page cover was tried in this run (not saved).
+    cover_tried: HashSet<GameId>,
     events: broadcast::Sender<LibraryEvent>,
     finished_sender: mpsc::UnboundedSender<Finished>,
     next_run: u64,
@@ -608,11 +625,15 @@ impl Manager {
                     self.slots.get(&game).and_then(|s| s.entry.cover.clone());
                 let _ = reply.send(name);
             }
+            Command::ClaimCoverTry { game, reply } => {
+                let _ = reply.send(self.cover_tried.insert(game));
+            }
             Command::CoverWanted { game, reply } => {
-                let wanted: bool = self
-                    .slots
-                    .get(&game)
-                    .is_some_and(|s| s.entry.cover.is_none() && !s.entry.cover_cleared);
+                // A game the library has not looked at yet wants a cover too.
+                let wanted: bool = match self.slots.get(&game) {
+                    Some(slot) => slot.entry.cover.is_none() && !slot.entry.cover_cleared,
+                    None => !self.forgotten.contains(&game),
+                };
                 let _ = reply.send(wanted);
             }
             Command::SetPageCover {
@@ -1023,16 +1044,18 @@ impl Manager {
     }
 
     /// Takes a cover fetched from the game's page, unless the game got one
-    /// (or the user removed one) in the meantime.
+    /// (or the user removed one) in the meantime. A game still downloading has
+    /// no entry yet; it gets one here, so its cover shows while it downloads.
     fn set_page_cover(
         &mut self,
         game: GameId,
         ext: &str,
         bytes: &[u8],
     ) -> Result<bool, LibraryError> {
-        let Some(slot) = self.slots.get_mut(&game) else {
+        if self.forgotten.contains(&game) {
             return Err(LibraryError::UnknownGame);
-        };
+        }
+        let slot: &mut Slot = self.slots.entry(game).or_default();
         if slot.entry.cover.is_some() || slot.entry.cover_cleared {
             return Ok(false);
         }
@@ -1063,6 +1086,7 @@ impl Manager {
     // ----- forget and shutdown -----
 
     fn forget(&mut self, game: GameId) {
+        self.forgotten.insert(game);
         let Some(mut slot) = self.slots.remove(&game) else {
             return;
         };
