@@ -43,11 +43,13 @@ use super::installdirs::{new_install_dirs, pick_install_folder};
 use super::layout::{Repack, find_repack};
 use super::md5::{CheckReason, VerifyOutcome, failure_message, plan_checks, verify};
 use super::runner::{
-    ExitInfo, ProcessRunner, RunSpec, Runner, RunnerError, RunnerOptions, choose_runner,
-    install_roots,
+    ExitInfo, ProcessRunner, RunArgs, RunSpec, Runner, RunnerError, RunnerOptions, choose_runner,
+    install_roots, prefix_for,
 };
 use super::store::{load_library, save_library};
-use super::{Install, LibraryEntry, LibraryError, LibraryEvent, LibraryView, RepackView};
+use super::{
+    Install, LibraryEntry, LibraryError, LibraryEvent, LibraryView, RepackView, RunnerPick,
+};
 use crate::error::StoreError;
 use crate::queue::GameId;
 
@@ -741,7 +743,12 @@ impl Manager {
         slot.entry.install = Install::SettingUp { checked };
         slot.setup = Some(run);
 
-        let spec = RunSpec::for_program(&runner, &repack.setup, self.env.home.as_deref());
+        let spec = RunSpec::for_program(
+            &runner,
+            &repack.setup,
+            self.env.home.as_deref(),
+            &RunArgs::default(),
+        );
         let search = InstallSearch {
             roots: install_roots(&runner, &self.env.program_files),
             since: SystemTime::now(),
@@ -866,7 +873,8 @@ impl Manager {
             run,
             started: Instant::now(),
         });
-        let spec = RunSpec::for_program(&runner, &exe, self.env.home.as_deref());
+        let spec =
+            RunSpec::for_program(&runner, &exe, self.env.home.as_deref(), &RunArgs::default());
         let process = self.env.process.clone();
         let sender = self.finished_sender.clone();
         tokio::spawn(async move {
@@ -1081,8 +1089,14 @@ fn choose(env: &Env) -> Result<Runner, RunnerError> {
         wine_prefix: env.options.wine_prefix.clone(),
         proton_path: env.options.proton_path.clone(),
     };
-    let default_prefix: PathBuf = env.data_dir.join("wine-prefix");
-    choose_runner(&options, env.is_windows, &*env.lookup, &default_prefix)
+    let prefix = prefix_for(&options, false, &env.data_dir, "");
+    choose_runner(
+        &options,
+        &RunnerPick::Auto,
+        env.is_windows,
+        &*env.lookup,
+        &prefix,
+    )
 }
 
 /// The folders to look for a repack in: `<game>/extracted`, then the game folder.
@@ -1231,6 +1245,7 @@ fn view_of(game: GameId, slot: &Slot) -> LibraryView {
         repack,
         candidates: slot.candidates.clone(),
         last_error: slot.last_error.clone(),
+        launch: slot.entry.launch.clone(),
     }
 }
 
