@@ -146,6 +146,17 @@ After a cleanup the files no longer exist, but the game still lists them as `Don
 
 `fs_ops.rs` is the only code that deletes. Rules in code and tests: it only removes `<game folder>/extracted.partial`, `<game folder>/extracted`, the archive parts of the sets, and (in-place mode) top-level entries that the run created; every path must be `starts_with(game folder)` and must not be the game folder itself; a symlink is removed as a link, never followed. In-place cleanup never removes a file that existed before the run, and never an archive part or a file the queue tracks. Every task touching `tool.rs`, `run.rs` or `fs_ops.rs` gets a dedicated review for process spawning and deletion safety.
 
+### 4.8 Cleanup mode: after each set (owner, 2026-11-26)
+
+`Game` gains `delete_mode: DeleteMode` (`after_all`, default, or `after_each_set`, snake_case, omitted when default); it matters only while `delete_archives` is on. The extracted output (`setup.exe`, `.bin` files, the MD5 folder) is never deleted.
+
+- `after_all`: steps 1 to 8 above, unchanged (archives are deleted once, after every set succeeded and the output is published).
+- `after_each_set`: right after a set extracts successfully its files are deleted through `fs_ops::delete_archives`, before the next set starts. This frees disk space early, but it means an earlier set's archives are gone when a later set fails, so the staging design cannot discard the earlier output. Therefore in this mode **the output is written directly into the target folder** (`extracted` in subfolder mode, created if missing, never replaced; the game folder in in-place mode), with `-aoa` overwrite and no staging rename. A snapshot of the output folder's top-level names is taken **before each set**; when that set fails or is cancelled, only entries that appeared since that snapshot and are not tracked archive names are removed, so earlier sets' output survives.
+- Retry after a failure in this mode: a set whose files are **all** missing on disk is treated as already extracted and skipped (it counts as done in the percent); a set with only some files missing is `MissingParts`, as before. The skip applies only when the game's `delete_archives` is on with `after_each_set`.
+- `Done { archives_removed: true }` is set when every set's files were deleted. A failed run keeps whatever was already deleted; `Failed` is shown and the next Extract continues with the sets that remain.
+- A restart or crash in this mode leaves the interrupted set's partial output in the target folder; the next Extract overwrites it (same as in-place, D5). The start-up cleanup of `extracted.partial` stays harmless.
+- Command `SetGameDeleteMode { game, mode }`; UI: when the per-game switch is on, a two-choice control **After all extraction** / **After each archive set**.
+
 ## 5. Manager integration
 
 New manager fields: `extractor: Arc<dyn Extractor>`, `extracting: HashMap<GameId, RunningExtraction { cancel, progress: watch, ... }>`, `auto_extract`, `extract_target`, a `extract_finished` channel. `Game` gains `delete_archives: bool`.

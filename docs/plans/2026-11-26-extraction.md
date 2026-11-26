@@ -213,3 +213,30 @@ Behaviour: spec 5 verbatim. Ruling: several games may extract at the same time (
 **Files:** Modify `src/lib/components/Sidebar.svelte` (status word/colour mark follows `gameExtraction` when present), `FocusPanel.svelte` (Extract / Cancel / Retry button; per-game switch **Delete archives after extracting** next to the schedule switch with one-line warning; bar in `--st-extracting` while extracting), `SettingsView.svelte` (switch **Extract automatically when downloads finish**; choice **Extract into**: *A subfolder (extracted)* / *The game folder itself*, with the crash note), `Header.svelte` only if it lists statuses; Create `PasswordDialog.svelte` (uses `Modal.svelte`; password `<input type="password">`, no echo; submit calls `extract(game, password)`; clears its value on close).
 
 - [ ] **Step 1:** Add the components per spec 6; follow existing component patterns, tokens and fonts; no new libraries; no emoji, no purple gradients. **Step 2:** `pnpm check && pnpm test` → PASS. **Step 3:** Run the impeccable critique (skill if available, else the AGENTS.md "UI" checklist) on the diff and fix issues it finds. **Step 4:** Commit `feat(ui): show and control extraction`.
+
+## Task 11: Cleanup mode in the core (owner addition, spec 4.8)
+
+**Review:** per-task — destructive operation and persisted format
+
+**Files:** Modify `crates/fitgal-core/src/extract/mod.rs` (`DeleteMode`), `extract/run.rs` (`RunRequest.delete_mode`, the after-each-set path), `extract/fs_ops.rs` only if a helper is needed (no new delete path outside `child_of`/`remove_child`), `extract/fake.rs` if a knob is needed, `queue/mod.rs` (`Game.delete_mode`), `queue/api.rs` (`GameView.delete_mode`, `Command::SetGameDeleteMode { game, mode }`, `QueueHandle::set_game_delete_mode(game, mode)`), `queue/manager/*` (handle the command; pass the mode into `RunRequest`), `store/state_file.rs` (`delete_mode` saved as snake_case, omitted when `after_all`; an unknown value loads as `after_all` with a warning).
+
+**Interfaces — Produces:**
+```rust
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)] #[serde(rename_all="snake_case")]
+pub enum DeleteMode { #[default] AfterAll, AfterEachSet }          // extract::mod
+// RunRequest gains: pub delete_mode: DeleteMode
+// Command::SetGameDeleteMode { game: GameId, mode: DeleteMode };  QueueHandle::set_game_delete_mode(&self, GameId, DeleteMode) -> Result<(), QueueError>
+// Game / GameView gain: delete_mode: DeleteMode
+```
+Behaviour is spec 4.8 verbatim. `AfterEachSet` applies only when `delete_archives` is true; with it off the mode is ignored. In the after-each-set path: output dir is the target folder itself (`extracted` created if missing in Subfolder mode, never replaced; game folder in InPlace mode); snapshot before each set; on failure or cancel of a set discard only that set's new untracked top-level entries (`discard_new_entries` with `keep` = all tracked names); after a set succeeds delete its files with `delete_archives` and continue; a set whose files are ALL missing on disk is skipped as already extracted when (`delete_archives` && `AfterEachSet`), a set with some files missing is `MissingParts`; percent counts skipped sets as done; final outcome `Done { archives_removed: true }` when every set's files were deleted (skipped sets count as removed). `AfterAll` keeps today's behaviour byte for byte (regression tests stay green). The manager reads `game.delete_mode` when the run starts.
+
+- [ ] **Step 1: Failing tests** (run.rs, `FakeExtractor`): `each_set_mode_deletes_a_sets_files_right_after_it_extracts` (the fake observes that set 1's files are gone when set 2's extract is called), `each_set_mode_keeps_earlier_output_and_deletes_nothing_for_the_failed_set` (set 2 fails: set 1's output and deletion stand, set 2's files and old output untouched, set 2's partial new entries removed), `each_set_mode_writes_into_extracted_directly_without_staging`, `each_set_mode_in_place_uses_the_game_folder`, `retry_skips_a_set_whose_files_are_all_gone_and_extracts_the_rest`, `retry_with_some_files_of_a_set_missing_is_missing_parts`, `skip_of_missing_sets_does_not_apply_when_delete_archives_is_off`, `after_all_mode_still_deletes_nothing_when_a_later_set_fails`, `output_is_never_deleted_by_cleanup` (setup.exe, a .bin and an `MD5` folder survive both modes), `cancel_during_set_two_keeps_set_one_output_and_deletion`, `percent_counts_skipped_sets_as_done`; state file: `delete_mode_round_trips_and_is_omitted_for_after_all`, `unknown_delete_mode_loads_as_after_all`; queue: `set_game_delete_mode_changes_the_mode_used_by_the_next_run`, `game_view_carries_delete_mode`.
+- [ ] **Step 2:** FAIL. **Step 3:** implement. **Step 4:** `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt` → PASS. **Step 5:** Commit `feat(extract): delete archives after each set when asked`.
+
+## Task 12: Cleanup mode in the shell and UI
+
+**Files:** Modify `src-tauri/src/commands.rs` + `main.rs` (command `set_game_delete_mode(game_id, mode)`), `src/lib/api.ts` (`DeleteMode = "after_all" | "after_each_set"`, `GameView.delete_mode`, `setGameDeleteMode(gameId, mode)`), `src/lib/components/FocusPanel.svelte` (when the per-game switch is on, a two-choice control **After all extraction** / **After each archive set**, default after all), tests in `src/lib/*.test.ts` where logic exists, `src-tauri` unit test if a pure helper exists.
+
+**Interfaces — Consumes:** `QueueHandle::set_game_delete_mode`. **Produces:** IPC command `set_game_delete_mode { gameId, mode }`.
+
+- [ ] **Step 1:** Failing tests where logic is pure. **Step 2–3:** implement following the existing delete-archives switch pattern. **Step 4:** `cargo test --workspace`, clippy, fmt, `pnpm check && pnpm test && pnpm build` → PASS. **Step 5:** Commit `feat(ui): choose when archives are deleted`.
