@@ -17,11 +17,22 @@ use super::*;
 
 // ----- fakes and fixtures -----
 
+/// How the fake process goes wrong, if it does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Fault {
+    None,
+    /// `run` resolves with an `Err`, as when the program cannot be started.
+    CannotStart,
+    /// `run` panics.
+    Panics,
+}
+
 /// A process runner that records what it was asked to start.
 struct FakeRunner {
     specs: Mutex<Vec<RunSpec>>,
     code: Option<i32>,
     delay: Duration,
+    fault: Fault,
     /// A folder (with `game.exe`) to create when the process runs, like an installer.
     install_into: Option<PathBuf>,
 }
@@ -32,7 +43,15 @@ impl FakeRunner {
             specs: Mutex::new(Vec::new()),
             code: Some(code),
             delay: Duration::ZERO,
+            fault: Fault::None,
             install_into: None,
+        }
+    }
+
+    fn faulty(fault: Fault) -> FakeRunner {
+        FakeRunner {
+            fault,
+            ..FakeRunner::exits_with(0)
         }
     }
 
@@ -56,10 +75,16 @@ impl ProcessRunner for FakeRunner {
         self.specs.lock().unwrap().push(spec);
         let delay: Duration = self.delay;
         let code: Option<i32> = self.code;
+        let fault: Fault = self.fault;
         let install_into: Option<PathBuf> = self.install_into.clone();
         Box::pin(async move {
             if !delay.is_zero() {
                 tokio::time::sleep(delay).await;
+            }
+            match fault {
+                Fault::None => {}
+                Fault::CannotStart => return Err(io::Error::other("no such program")),
+                Fault::Panics => panic!("the fake runner panics on purpose"),
             }
             if let Some(folder) = install_into {
                 std::fs::create_dir_all(&folder)?;
@@ -773,11 +798,11 @@ async fn running_states_come_back_as_their_stable_forms() {
     let setting_up = GameId::new();
     let mut games = serde_json::Map::new();
     games.insert(
-        game_key(verifying),
+        game_key(verifying).unwrap(),
         serde_json::json!({ "install": { "state": "verifying", "percent": 40 } }),
     );
     games.insert(
-        game_key(setting_up),
+        game_key(setting_up).unwrap(),
         serde_json::json!({ "install": { "state": "setting_up", "checked": true } }),
     );
     let json = serde_json::json!({
@@ -797,4 +822,447 @@ async fn running_states_come_back_as_their_stable_forms() {
     };
     assert_eq!(state_of(verifying), Install::NotChecked);
     assert_eq!(state_of(setting_up), Install::Ready { checked: true });
+}
+
+// ----- guards: stale reports and the cancel flag (the actor's own methods, no loop) -----
+
+/// A manager that is driven by calling its methods directly.
+struct Bare {
+    manager: Manager,
+    /// Keeps the app data folder alive.
+    data: TempDir,
+}
+
+fn bare_manager() -> Bare {
+    let data = TempDir::new().unwrap();
+    let (events, _receiver) = broadcast::channel(64);
+    let (finished_sender, _finished) = mpsc::unbounded_channel();
+    let manager = Manager {
+        env: Env {
+            data_dir: data.path().to_path_buf(),
+            covers_dir: data.path().join("covers"),
+            process: Arc::new(FakeRunner::exits_with(0)),
+            options: LibraryOptions::default(),
+            is_windows: false,
+            lookup: Arc::new(|_| None),
+            home: None,
+            program_files: Vec::new(),
+        },
+        slots: HashMap::new(),
+        events,
+        finished_sender,
+        next_run: 0,
+    };
+    Bare { manager, data }
+}
+
+/// A running check as the slot holds it, and the cancel flag it was given.
+fn running_verify(run: u64) -> (RunningVerify, Arc<AtomicBool>) {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let running = RunningVerify {
+        run,
+        cancel: cancel.clone(),
+        percent: Arc::new(AtomicU8::new(10)),
+    };
+    (running, cancel)
+}
+
+/// A result that would change the state if it were let through.
+fn decoy_check() -> Result<CheckResult, LibraryError> {
+    Ok(CheckResult::Done(VerifyOutcome {
+        checked: 1,
+        bad: vec![(PathBuf::from("decoy.bin"), CheckReason::Mismatch)],
+        cancelled: false,
+    }))
+}
+
+fn slot_of(bare: &Bare, game: GameId) -> &Slot {
+    &bare.manager.slots[&game]
+}
+
+#[tokio::test]
+async fn a_check_report_after_cancel_is_dropped() {
+    let mut bare = bare_manager();
+    let game = GameId::new();
+    let (running, cancel) = running_verify(1);
+    let slot = bare.manager.slots.entry(game).or_default();
+    slot.verify = Some(running);
+    slot.entry.install = Install::Verifying { percent: 10 };
+
+    bare.manager.cancel_verify(game);
+    assert!(cancel.load(Ordering::Relaxed));
+    assert_eq!(slot_of(&bare, game).entry.install, Install::NotChecked);
+
+    bare.manager.handle_finished(Finished::Verify {
+        game,
+        run: 1,
+        result: decoy_check(),
+    });
+    assert_eq!(slot_of(&bare, game).entry.install, Install::NotChecked);
+}
+
+#[tokio::test]
+async fn an_old_check_report_does_not_touch_a_newer_run() {
+    let mut bare = bare_manager();
+    let game = GameId::new();
+    let (running, cancel) = running_verify(2);
+    let slot = bare.manager.slots.entry(game).or_default();
+    slot.verify = Some(running);
+    slot.entry.install = Install::Verifying { percent: 10 };
+
+    bare.manager.handle_finished(Finished::Verify {
+        game,
+        run: 1,
+        result: decoy_check(),
+    });
+    let slot = slot_of(&bare, game);
+    assert_eq!(slot.entry.install, Install::Verifying { percent: 10 });
+    assert_eq!(slot.verify.as_ref().map(|v| v.run), Some(2));
+    assert!(!cancel.load(Ordering::Relaxed));
+
+    // The matching report is accepted.
+    bare.manager.handle_finished(Finished::Verify {
+        game,
+        run: 2,
+        result: decoy_check(),
+    });
+    assert!(matches!(
+        slot_of(&bare, game).entry.install,
+        Install::VerifyFailed { bad: 1, .. }
+    ));
+}
+
+fn setup_report(game: GameId, run: u64, code: i32, folder: Option<PathBuf>) -> Finished {
+    Finished::Setup {
+        game,
+        run,
+        result: Ok(ExitInfo { code: Some(code) }),
+        found: Detected {
+            folder,
+            candidates: Vec::new(),
+        },
+    }
+}
+
+#[tokio::test]
+async fn an_old_setup_report_does_not_touch_a_newer_run() {
+    let mut bare = bare_manager();
+    let game = GameId::new();
+    let slot = bare.manager.slots.entry(game).or_default();
+    slot.setup = Some(2);
+    slot.entry.install = Install::SettingUp { checked: false };
+
+    let folder: PathBuf = bare.data.path().to_path_buf();
+    bare.manager
+        .handle_finished(setup_report(game, 1, 0, Some(folder)));
+    let slot = slot_of(&bare, game);
+    assert_eq!(slot.entry.install, Install::SettingUp { checked: false });
+    assert_eq!(slot.entry.install_folder, None);
+    assert_eq!(slot.setup, Some(2));
+}
+
+#[tokio::test]
+async fn the_report_of_an_abandoned_setup_is_dropped_and_clears_the_orphan() {
+    let mut bare = bare_manager();
+    let game = GameId::new();
+    let slot = bare.manager.slots.entry(game).or_default();
+    slot.setup = Some(2);
+    slot.entry.install = Install::SettingUp { checked: false };
+
+    bare.manager.mark_installed(game);
+    assert_eq!(slot_of(&bare, game).orphan_setup, Some(2));
+    assert_eq!(slot_of(&bare, game).setup, None);
+
+    bare.manager.handle_finished(setup_report(game, 2, 3, None));
+    let slot = slot_of(&bare, game);
+    assert_eq!(slot.entry.install, Install::Installed);
+    assert_eq!(slot.orphan_setup, None);
+}
+
+#[tokio::test]
+async fn an_old_play_report_does_not_end_a_newer_session() {
+    let mut bare = bare_manager();
+    let game = GameId::new();
+    let slot = bare.manager.slots.entry(game).or_default();
+    slot.entry.install = Install::Installed;
+    slot.play = Some(Playing {
+        run: 2,
+        started: Instant::now(),
+    });
+
+    bare.manager.handle_finished(Finished::Play {
+        game,
+        run: 1,
+        result: Ok(ExitInfo { code: Some(0) }),
+    });
+    let slot = slot_of(&bare, game);
+    assert_eq!(slot.entry.play_seconds, 0);
+    assert_eq!(slot.play.as_ref().map(|p| p.run), Some(2));
+}
+
+/// Every way a running check is given up sets the flag the hashing thread polls.
+#[tokio::test]
+async fn every_way_of_giving_up_a_check_sets_the_cancel_flag() {
+    type Action = Box<dyn Fn(&mut Manager, GameId, &Path)>;
+    let actions: Vec<(&str, Action)> = vec![
+        ("cancel", Box::new(|m, g, _| m.cancel_verify(g))),
+        ("forget", Box::new(|m, g, _| m.forget(g))),
+        ("shutdown", Box::new(|m, _, _| m.shut_down())),
+        ("mark installed", Box::new(|m, g, _| m.mark_installed(g))),
+        (
+            "install folder",
+            Box::new(|m, g, dir| {
+                m.set_install_folder(g, dir.to_path_buf(), NAME.into())
+                    .unwrap();
+            }),
+        ),
+    ];
+    for (what, action) in actions {
+        let mut bare = bare_manager();
+        let game = GameId::new();
+        let (running, cancel) = running_verify(1);
+        bare.manager.slots.entry(game).or_default().verify = Some(running);
+        let dir: PathBuf = bare.data.path().to_path_buf();
+        action(&mut bare.manager, game, &dir);
+        assert!(
+            cancel.load(Ordering::Relaxed),
+            "{what} did not set the flag"
+        );
+    }
+}
+
+// ----- the loop: runner failures, forget during a run, refused starts -----
+
+/// A repack whose one file is big enough that hashing it takes a while.
+/// (A sparse file: no disk space is used.)
+fn write_big_repack(dir: &Path, mib: u64) {
+    let line = format!("{}  big.bin", "0".repeat(32));
+    write_repack(dir, &[], Some(vec![line]));
+    let file = std::fs::File::create(dir.join("big.bin")).unwrap();
+    file.set_len(mib << 20).unwrap();
+}
+
+#[tokio::test]
+async fn a_cancel_that_arrives_mid_run_stops_the_check() {
+    let mut fx = fixture().await;
+    write_big_repack(fx.game_dir.path(), 512);
+    fx.verify().await;
+    // A progress event means the hashing thread is really reading.
+    loop {
+        match tokio::time::timeout(Duration::from_secs(30), fx.events.recv())
+            .await
+            .unwrap()
+            .unwrap()
+        {
+            LibraryEvent::VerifyProgress { .. } => break,
+            LibraryEvent::Changed(v) if matches!(v.install, Install::Ready { .. }) => {
+                panic!("the check ended before it could be cancelled: make the file bigger")
+            }
+            _ => {}
+        }
+    }
+    fx.handle.cancel_verify(fx.game).await.unwrap();
+    let view = fx.view_where(|v| v.install == Install::NotChecked).await;
+    assert_eq!(view.install, Install::NotChecked);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fx.view().await.install, Install::NotChecked);
+}
+
+#[tokio::test]
+async fn a_setup_program_that_cannot_start_is_a_failure() {
+    let mut fx = fixture_with(FakeRunner::faulty(Fault::CannotStart), true).await;
+    write_good_repack(fx.game_dir.path());
+    fx.launch_setup().await;
+    let view = fx
+        .view_where(|v| matches!(v.install, Install::SetupFailed { .. }))
+        .await;
+    match view.install {
+        Install::SetupFailed { message } => {
+            assert!(
+                message.starts_with("Setup could not be started"),
+                "{message}"
+            );
+        }
+        other => panic!("unexpected state {other:?}"),
+    }
+}
+
+#[tokio::test]
+async fn a_runner_that_panics_does_not_leave_setup_running() {
+    let mut fx = fixture_with(FakeRunner::faulty(Fault::Panics), true).await;
+    write_good_repack(fx.game_dir.path());
+    fx.launch_setup().await;
+    let view = fx
+        .view_where(|v| matches!(v.install, Install::SetupFailed { .. }))
+        .await;
+    assert!(matches!(view.install, Install::SetupFailed { .. }));
+}
+
+#[tokio::test]
+async fn a_game_that_cannot_start_shows_an_error_and_counts_no_time() {
+    let mut fx = fixture_with(FakeRunner::faulty(Fault::CannotStart), true).await;
+    fx.install_by_hand().await;
+    fx.handle.play(fx.game).await.unwrap();
+    let view = fx
+        .view_where(|v| !v.playing && v.last_error.is_some())
+        .await;
+    let message = view.last_error.unwrap();
+    assert!(
+        message.starts_with("The game could not be started"),
+        "{message}"
+    );
+    assert_eq!(view.play_seconds, 0);
+}
+
+#[tokio::test]
+async fn a_runner_that_panics_does_not_leave_the_game_playing() {
+    let mut fx = fixture_with(FakeRunner::faulty(Fault::Panics), true).await;
+    fx.install_by_hand().await;
+    fx.handle.play(fx.game).await.unwrap();
+    let view = fx
+        .view_where(|v| !v.playing && v.last_error.is_some())
+        .await;
+    assert_eq!(view.play_seconds, 0);
+    // And it can be played again.
+    fx.handle.play(fx.game).await.unwrap();
+    fx.view_where(|v| v.last_error.is_none() && v.playing).await;
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_during_play_drops_the_entry_and_the_late_report() {
+    let mut fx = fixture_with(
+        FakeRunner::exits_with(0).after(Duration::from_secs(10)),
+        true,
+    )
+    .await;
+    fx.install_by_hand().await;
+    fx.handle.play(fx.game).await.unwrap();
+    fx.view_where(|v| v.playing).await;
+    fx.handle.forget(fx.game).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(fx.handle.snapshot().await.unwrap().is_empty());
+    let later = drain(&mut fx.events);
+    assert!(
+        later.iter().any(|e| matches!(e, LibraryEvent::Removed(_))),
+        "{later:?}"
+    );
+    assert!(load_library(fx.data.path()).unwrap().is_empty());
+}
+
+#[tokio::test(start_paused = true)]
+async fn forgetting_during_setup_drops_the_entry_and_the_late_report() {
+    let mut fx = fixture_with(
+        FakeRunner::exits_with(3).after(Duration::from_secs(10)),
+        true,
+    )
+    .await;
+    write_good_repack(fx.game_dir.path());
+    fx.launch_setup().await;
+    fx.view_where(|v| matches!(v.install, Install::SettingUp { .. }))
+        .await;
+    fx.handle.forget(fx.game).await.unwrap();
+    tokio::time::sleep(Duration::from_secs(30)).await;
+    assert!(fx.handle.snapshot().await.unwrap().is_empty());
+    let later = drain(&mut fx.events);
+    assert!(
+        later.iter().all(|e| !matches!(
+            e,
+            LibraryEvent::Changed(v) if matches!(v.install, Install::SetupFailed { .. })
+        )),
+        "{later:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_new_setup_waits_for_the_abandoned_installer() {
+    let mut fx = fixture_with(
+        FakeRunner::exits_with(3).after(Duration::from_secs(10)),
+        true,
+    )
+    .await;
+    write_good_repack(fx.game_dir.path());
+    fx.launch_setup().await;
+    fx.view_where(|v| matches!(v.install, Install::SettingUp { .. }))
+        .await;
+    fx.handle.mark_installed(fx.game).await.unwrap();
+    fx.launch_setup().await;
+    assert_eq!(fx.view().await.install, Install::Installed);
+    assert_eq!(fx.runner.specs().len(), 1);
+
+    // Once the old installer has ended, a reinstall may start.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(fx.view().await.install, Install::Installed);
+    fx.launch_setup().await;
+    fx.view_where(|v| matches!(v.install, Install::SettingUp { .. }))
+        .await;
+    assert_eq!(fx.runner.specs().len(), 2);
+}
+
+#[tokio::test]
+async fn mark_installed_during_a_check_wins() {
+    let fx = fixture().await;
+    write_big_repack(fx.game_dir.path(), 64);
+    fx.verify().await;
+    fx.handle.mark_installed(fx.game).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fx.view().await.install, Install::Installed);
+}
+
+#[tokio::test]
+async fn setting_the_install_folder_during_a_check_wins() {
+    let fx = fixture().await;
+    write_big_repack(fx.game_dir.path(), 64);
+    fx.verify().await;
+    fx.install_by_hand().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(fx.view().await.install, Install::Installed);
+}
+
+#[tokio::test]
+async fn play_while_a_check_runs_is_refused_with_a_message() {
+    let mut fx = fixture().await;
+    write_big_repack(fx.game_dir.path(), 64);
+    fx.verify().await;
+    fx.handle.play(fx.game).await.unwrap();
+    let view = fx.view_where(|v| v.last_error.is_some()).await;
+    assert_eq!(
+        view.last_error,
+        Some(LibraryError::NotInstalled.to_string())
+    );
+    assert!(!view.playing);
+    assert!(fx.runner.specs().is_empty());
+}
+
+#[tokio::test]
+async fn verify_is_refused_for_an_installed_game() {
+    let mut fx = fixture().await;
+    write_good_repack(fx.game_dir.path());
+    fx.install_by_hand().await;
+    fx.verify().await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fx.view().await.install, Install::Installed);
+    let seen = drain(&mut fx.events);
+    assert!(
+        seen.iter().all(|e| !matches!(
+            e,
+            LibraryEvent::Changed(v) if matches!(v.install, Install::Verifying { .. })
+        )),
+        "{seen:?}"
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn verify_is_refused_while_the_game_runs() {
+    let mut fx = fixture_with(
+        FakeRunner::exits_with(0).after(Duration::from_secs(5)),
+        true,
+    )
+    .await;
+    write_good_repack(fx.game_dir.path());
+    fx.install_by_hand().await;
+    fx.handle.play(fx.game).await.unwrap();
+    fx.view_where(|v| v.playing).await;
+    fx.verify().await;
+    let done = fx.view_where(|v| !v.playing).await;
+    assert_eq!(done.install, Install::Installed);
 }

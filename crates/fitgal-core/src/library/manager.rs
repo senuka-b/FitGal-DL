@@ -16,9 +16,12 @@
 //! the game forgotten, "I installed it myself" was clicked) is dropped. This
 //! is why a quick CHECK, CANCEL, CHECK never leaves a state stuck.
 //!
-//! The file system calls made in the actor (scans, the small `library.json`)
-//! are short and bounded. The hashing is not: it runs in `spawn_blocking`
-//! with a cancel flag.
+//! The actor does a few short file-system calls itself: a scan of the game's
+//! folders (the repack, at most 5000 entries for executables, a cover file of
+//! at most 8 MiB) and the small `library.json`. On a slow disk or a network
+//! share these can stall the loop briefly; that is accepted for now. The
+//! unbounded work, hashing, runs in `spawn_blocking` with a cancel flag, and
+//! the installer's folder search runs there too.
 
 #[cfg(test)]
 #[path = "manager_tests.rs"]
@@ -413,6 +416,10 @@ struct Slot {
     verify: Option<RunningVerify>,
     /// The run number of the running setup, if any.
     setup: Option<u64>,
+    /// The run number of a setup the user gave up waiting for (the installer
+    /// itself may still be alive). Cleared when its report arrives; no new
+    /// setup starts until then.
+    orphan_setup: Option<u64>,
     play: Option<Playing>,
     /// The last percent sent as a `VerifyProgress` event.
     announced_percent: Option<u8>,
@@ -599,8 +606,15 @@ impl Manager {
         let run: u64 = self.next_run();
         let slot: &mut Slot = self.slots.entry(game).or_default();
         slot.folder = Some(folder);
-        if slot.verify.is_some() || matches!(slot.entry.install, Install::SettingUp { .. }) {
-            tracing::debug!("verify ignored: a check or a setup is already running");
+        // A game that is installed or running keeps its Install and Play controls.
+        let refused: bool = slot.verify.is_some()
+            || slot.play.is_some()
+            || matches!(
+                slot.entry.install,
+                Install::SettingUp { .. } | Install::Installed
+            );
+        if refused {
+            tracing::debug!("verify ignored: a check, a setup or a game is running, or installed");
             return;
         }
         let changed: bool = rescan(slot, game, &self.env.covers_dir);
@@ -691,7 +705,10 @@ impl Manager {
         slot.folder = Some(folder);
         slot.name = name;
 
-        let busy: bool = slot.verify.is_some() || slot.setup.is_some() || slot.play.is_some();
+        let busy: bool = slot.verify.is_some()
+            || slot.setup.is_some()
+            || slot.orphan_setup.is_some()
+            || slot.play.is_some();
         let allowed: bool = matches!(
             slot.entry.install,
             Install::Ready { .. }
@@ -853,7 +870,7 @@ impl Manager {
         let process = self.env.process.clone();
         let sender = self.finished_sender.clone();
         tokio::spawn(async move {
-            let result: io::Result<ExitInfo> = process.run(spec).await;
+            let result: io::Result<ExitInfo> = run_guarded(process, spec).await;
             let _ = sender.send(Finished::Play { game, run, result });
         });
         // Not saved: `playing` is never written.
@@ -866,8 +883,9 @@ impl Manager {
         let Some(slot) = self.slots.get_mut(&game) else {
             return Err(LibraryError::UnknownGame);
         };
-        let name: String = cover::import_cover(path, &self.env.covers_dir, &game_key(game))
-            .map_err(cover_error)?;
+        let key: String = game_key(game)?;
+        let name: String =
+            cover::import_cover(path, &self.env.covers_dir, &key).map_err(cover_error)?;
         slot.entry.cover = Some(name);
         self.commit(game);
         Ok(())
@@ -989,6 +1007,11 @@ impl Manager {
         let Some(slot) = self.slots.get_mut(&game) else {
             return;
         };
+        if slot.orphan_setup == Some(run) {
+            // The installer of an abandoned run ended: its result is no longer wanted.
+            slot.orphan_setup = None;
+            return;
+        }
         if slot.setup != Some(run) {
             return;
         }
@@ -1075,7 +1098,9 @@ fn rescan(slot: &mut Slot, game: GameId, covers_dir: &Path) -> bool {
         dirs.extend(slot.repack.as_ref().map(|repack| repack.root.clone()));
         dirs.extend(slot.folder.clone());
         if let Some(found) = cover::find_cover(&dirs) {
-            match cover::import_cover(&found, covers_dir, &game_key(game)) {
+            let imported: Result<String, LibraryError> = game_key(game)
+                .and_then(|key| cover::import_cover(&found, covers_dir, &key).map_err(cover_error));
+            match imported {
                 Ok(name) => slot.entry.cover = Some(name),
                 Err(error) => tracing::debug!("a cover image was found but not used: {error}"),
             }
@@ -1132,7 +1157,10 @@ fn abandon_runs(slot: &mut Slot) {
     if let Some(running) = slot.verify.take() {
         running.cancel.store(true, Ordering::Relaxed);
     }
-    slot.setup = None;
+    if let Some(run) = slot.setup.take() {
+        // The installer is still alive; remember it until its report arrives.
+        slot.orphan_setup = Some(run);
+    }
     slot.announced_percent = None;
 }
 
@@ -1148,11 +1176,12 @@ fn unix_now() -> u64 {
         .map_or(0, |since| since.as_secs())
 }
 
-/// The game id as text (its JSON form), for file names.
-fn game_key(game: GameId) -> String {
+/// The game id as text (its JSON form), for file names. An id that does not
+/// serialise to text is refused, so no cover is ever stored under a bare extension.
+fn game_key(game: GameId) -> Result<String, LibraryError> {
     match serde_json::to_value(game) {
-        Ok(serde_json::Value::String(text)) => text,
-        _ => String::new(),
+        Ok(serde_json::Value::String(text)) if !text.is_empty() => Ok(text),
+        _ => Err(LibraryError::Io("invalid game id".into())),
     }
 }
 
@@ -1229,7 +1258,7 @@ async fn run_setup(
     game: GameId,
     run: u64,
 ) {
-    let result: io::Result<ExitInfo> = process.run(spec).await;
+    let result: io::Result<ExitInfo> = run_guarded(process, spec).await;
     let succeeded: bool = matches!(&result, Ok(ExitInfo { code: Some(0) }));
     let found: Detected = if succeeded {
         tokio::task::spawn_blocking(move || detect_install(&search))
@@ -1244,6 +1273,16 @@ async fn run_setup(
         result,
         found,
     });
+}
+
+/// Starts the process on its own task, so a panic inside the runner becomes an
+/// error here instead of a report that never comes (the game would stay
+/// "playing", the setup "running", forever).
+async fn run_guarded(process: Arc<dyn ProcessRunner>, spec: RunSpec) -> io::Result<ExitInfo> {
+    match tokio::spawn(async move { process.run(spec).await }).await {
+        Ok(result) => result,
+        Err(join_error) => Err(io::Error::other(join_error.to_string())),
+    }
 }
 
 /// The new install folder (if exactly one stands out) and its executables.
