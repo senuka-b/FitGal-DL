@@ -8,6 +8,7 @@
   import { gameAccent } from "./lib/color";
   import { focusPlace, shortcutFor } from "./lib/keys";
   import { Queue } from "./lib/queue.svelte";
+  import { libraryStore, startLibrary, syncCovers } from "./lib/library.svelte";
   import { pickSelection } from "./lib/selection";
   import { activeFileCount, primaryAction, totalSpeed } from "./lib/status";
   import type { RemoveRequest, Run } from "./lib/ui";
@@ -69,6 +70,8 @@
   };
 
   onMount(() => {
+    let stopLibrary = () => {};
+    void startLibrary(showError).then((stop) => (stopLibrary = stop));
     void queue.connect();
     api.getSettings().then(
       (loaded) => (schedule = loaded.schedule),
@@ -78,6 +81,7 @@
     const clock = setInterval(() => (now = new Date()), 30_000);
     return () => {
       clearInterval(clock);
+      stopLibrary();
       queue.disconnect();
     };
   });
@@ -91,6 +95,11 @@
       if (next !== null) lastIndex = ids.indexOf(next);
       if (next === pendingId) pendingId = null;
     });
+  });
+
+  // Fetch a cover when a game gains one; drop it when a game loses it.
+  $effect(() => {
+    syncCovers(libraryStore.views);
   });
 
   const selectedGame = $derived(queue.games.find((game) => game.id === selectedId) ?? null);
