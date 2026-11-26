@@ -88,6 +88,8 @@ Border and outline colours (game-colour edges on controls and frames, status-col
 
 Brand row ("FITGAL", game count), then one entry per game in queue order: tile (36×46), name, status line, 2px bar. Status line by game status: active → `62% · 27 min`; waiting → `waiting for you` (amber, entry tinted amber); failed → `n failed`; paused → `paused · 62%`; done → `done · 18.4 GB`; queued → `queued`. The selected entry has the selection stripe. A dashed "+ Paste links" button with the `Ctrl V` hint sits at the bottom. Empty library: the sidebar shows only the brand and the button; the main area shows one line and the same button.
 
+Phase 3 note: once a game is extracted, the sidebar status line and the focus panel also follow the library state (`ready to install`, `installing`, `installed`, `playing`; an install panel under the extraction line). See `docs/specs/2026-11-26-library-install.md` section 7.
+
 ### Header (top right of main)
 
 Global speed (sum of every file's current speed) and active count, Pause all / Resume all, Settings.
