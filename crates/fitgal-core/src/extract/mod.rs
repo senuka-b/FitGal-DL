@@ -22,6 +22,7 @@ use tokio_util::sync::CancellationToken;
 pub use tool::ToolExtractor;
 
 pub use detect::{Tools, find_tools, find_tools_on_system};
+pub use run::{RunOutcome, RunRequest, TrackedFile, run_extraction};
 pub use sets::{ArchiveKind, ArchiveSet, archive_sets};
 
 /// Why an extraction failed. Saved as snake_case text.

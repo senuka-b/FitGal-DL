@@ -28,6 +28,9 @@ struct Script {
     failure: Option<ExtractFailure>,
     free_space: Option<u64>,
     unpacked_size: Option<u64>,
+    listing_failure: Option<ExtractFailure>,
+    fail_from_call: usize,
+    writes: Vec<String>,
     hold: bool,
     percents: Vec<u8>,
     calls: Vec<ExtractJobRecord>,
@@ -55,6 +58,21 @@ impl FakeExtractor {
     /// Makes every `extract` fail with `reason`.
     pub fn fail_with(&self, reason: ExtractFailure) {
         self.lock().failure = Some(reason);
+    }
+
+    /// Makes `extract` fail only from the call with this zero-based index on.
+    pub fn fail_from_call(&self, index: usize) {
+        self.lock().fail_from_call = index;
+    }
+
+    /// Makes every `unpacked_size` listing fail with `reason`.
+    pub fn fail_listing(&self, reason: ExtractFailure) {
+        self.lock().listing_failure = Some(reason);
+    }
+
+    /// Makes every `extract` write a file called `name` into its output folder.
+    pub fn write_file_on_extract(&self, name: &str) {
+        self.lock().writes.push(name.to_string());
     }
 
     /// Sets what `free_space` reports.
@@ -99,8 +117,20 @@ impl Extractor for FakeExtractor {
         _first_volume: &'a Path,
         _password: Option<&'a Password>,
     ) -> BoxFuture<'a, Result<Option<u64>, ExtractError>> {
-        let size = self.lock().unpacked_size;
-        async move { Ok(size) }.boxed()
+        let (size, failure) = {
+            let script = self.lock();
+            (script.unpacked_size, script.listing_failure)
+        };
+        async move {
+            match failure {
+                Some(reason) => Err(ExtractError {
+                    reason,
+                    message: failure_message(reason, ""),
+                }),
+                None => Ok(size),
+            }
+        }
+        .boxed()
     }
 
     fn extract(
@@ -109,17 +139,28 @@ impl Extractor for FakeExtractor {
         progress: mpsc::UnboundedSender<u8>,
         cancel: CancellationToken,
     ) -> BoxFuture<'_, Result<(), ExtractError>> {
-        let (percents, hold, failure) = {
+        let (percents, hold, failure, writes) = {
             let mut script = self.lock();
+            let index = script.calls.len();
             script.calls.push(ExtractJobRecord {
-                tool: job.tool,
-                first_volume: job.first_volume,
-                output_dir: job.output_dir,
-                password: job.password,
+                tool: job.tool.clone(),
+                first_volume: job.first_volume.clone(),
+                output_dir: job.output_dir.clone(),
+                password: job.password.clone(),
             });
-            (script.percents.clone(), script.hold, script.failure)
+            let failure = script.failure.filter(|_| index >= script.fail_from_call);
+            (
+                script.percents.clone(),
+                script.hold,
+                failure,
+                script.writes.clone(),
+            )
         };
+        let output_dir = job.output_dir;
         async move {
+            for name in &writes {
+                let _ = std::fs::write(output_dir.join(name), b"x");
+            }
             for p in percents {
                 let _ = progress.send(p);
             }
