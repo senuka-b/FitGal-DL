@@ -16,6 +16,8 @@ pub mod md5;
 pub mod runner;
 pub mod store;
 
+pub use manager::{LibraryConfig, LibraryHandle, LibraryOptions, spawn_library};
+
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
@@ -154,6 +156,8 @@ pub struct LibraryView {
     pub repack: Option<RepackView>,
     /// Likely programs to start, best first. Empty until the install folder is known.
     pub candidates: Vec<PathBuf>,
+    /// Why the last Play (or similar action) did not work. Shown to the user, never saved.
+    pub last_error: Option<String>,
 }
 
 /// Something that happened in the library.
@@ -193,6 +197,9 @@ pub enum LibraryError {
     /// The library does not know this game.
     #[error("unknown game")]
     UnknownGame,
+    /// The library task has stopped, so the request was not delivered.
+    #[error("the library has stopped")]
+    Stopped,
 }
 
 #[cfg(test)]
