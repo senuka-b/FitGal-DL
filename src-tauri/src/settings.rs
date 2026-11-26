@@ -185,6 +185,9 @@ mod tests {
             save_counter: None,
             schedule: initial.schedule,
             clock: std::sync::Arc::new(fitgal_core::window::SystemClock),
+            extractor: std::sync::Arc::new(fitgal_core::extract::ToolExtractor::new()),
+            auto_extract: false,
+            extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
         })
         .await
         .unwrap();

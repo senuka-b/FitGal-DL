@@ -3,14 +3,15 @@
 //! Nothing else touches the data. Other code sends [`Command`]s and listens to
 //! [`QueueEvent`]s (see `api.rs`), so there is no lock anywhere.
 //!
-//! The manager loop waits for six things and handles one at a time:
+//! The manager loop waits for seven things and handles one at a time:
 //!
 //! 1. a command from a [`QueueHandle`];
 //! 2. a download task that ended (`TaskFinished`);
 //! 3. a "click needed" report from the resolver worker;
 //! 4. a 250 ms tick: copy each running file's progress into the state and publish it;
 //! 5. a 1 s tick: save the state if it changed (the debounce of FR-22);
-//! 6. a finished background delete (the files of a removed or redownloaded file).
+//! 6. a finished background delete (the files of a removed or redownloaded file);
+//! 7. an extraction task that ended (`ExtractFinished`, see `extraction.rs`).
 //!
 //! After each of them it runs the window sweep ([`Manager::apply_schedule`]),
 //! then the scheduler, which starts queued files while there are free slots.
@@ -18,6 +19,11 @@
 //! A running file has a [`Running`] entry. Stopping it only cancels its token
 //! and records *why* ([`StopIntent`]); the file gets its new status when the
 //! task has really ended, so a slot is never freed early.
+
+mod extraction;
+
+#[cfg(test)]
+mod extract_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -30,7 +36,8 @@ use tokio::sync::{broadcast, mpsc, oneshot, watch};
 use tokio::time::{Instant, MissedTickBehavior, interval_at};
 use tokio_util::sync::CancellationToken;
 
-use crate::extract::Extraction;
+use crate::extract::{ExtractTarget, Extraction, Extractor};
+use extraction::{ExtractFinished, RunningExtraction};
 
 use super::api::{
     AddError, Command, FileProgress, FileView, GameView, QueueConfig, QueueError, QueueEvent,
@@ -83,6 +90,9 @@ where
         save_counter,
         schedule,
         clock,
+        extractor,
+        auto_extract,
+        extract_target,
     } = config;
     let games: Vec<Game> = load_games(state_dir.clone()).await?;
 
@@ -90,8 +100,9 @@ where
     let (events, _first_listener) = broadcast::channel(EVENT_CAPACITY);
     let (finished_sender, finished) = mpsc::unbounded_channel();
     let (deleted_sender, deleted) = mpsc::unbounded_channel();
+    let (extract_finished_sender, extract_finished) = mpsc::unbounded_channel();
 
-    let manager = Manager {
+    let mut manager = Manager {
         games,
         max_concurrent: max_concurrent.clamp(MIN_CONCURRENT, MAX_CONCURRENT),
         state_dir,
@@ -111,8 +122,15 @@ where
         save_counter,
         window: schedule.clamped(),
         clock,
+        extractor,
+        extracting: HashMap::new(),
+        extract_finished_sender,
+        next_extract_run: 0,
+        auto_extract,
+        extract_target,
     };
-    tokio::spawn(manager.run(commands, finished, deleted, worker_events));
+    manager.discard_stale_staging();
+    tokio::spawn(manager.run(commands, finished, deleted, extract_finished, worker_events));
     Ok(QueueHandle::new(command_sender, events))
 }
 
@@ -202,8 +220,9 @@ struct Manager<F> {
     pending_game_removal: HashSet<GameId>,
     events: broadcast::Sender<QueueEvent>,
     finished_sender: mpsc::UnboundedSender<TaskFinished>,
-    /// Final-file paths whose files are being deleted in the background, with
-    /// how many deletes are in flight for each. The scheduler skips them.
+    /// Final-file paths (and extraction output folders) being deleted in the
+    /// background, with how many deletes are in flight for each. The
+    /// scheduler skips file paths that are listed here.
     deleting: HashMap<PathBuf, usize>,
     deleted_sender: mpsc::UnboundedSender<PathBuf>,
     /// True if the state changed since the last successful save.
@@ -215,6 +234,17 @@ struct Manager<F> {
     /// Where the window rules read the local time from.
     clock: Arc<dyn Clock>,
     save_counter: Option<Arc<AtomicUsize>>,
+    /// Unpacks archives.
+    extractor: Arc<dyn Extractor>,
+    /// Games that have an extraction task, until the task has reported back.
+    extracting: HashMap<GameId, RunningExtraction>,
+    extract_finished_sender: mpsc::UnboundedSender<ExtractFinished>,
+    /// The number of the last extraction run started; tells runs apart.
+    next_extract_run: u64,
+    /// Start unpacking by itself when a game's last file is done.
+    auto_extract: bool,
+    /// Where unpacked files go.
+    extract_target: ExtractTarget,
 }
 
 impl<F> Manager<F>
@@ -227,6 +257,7 @@ where
         mut commands: mpsc::Receiver<Command>,
         mut finished: mpsc::UnboundedReceiver<TaskFinished>,
         mut deleted: mpsc::UnboundedReceiver<PathBuf>,
+        mut extract_finished: mpsc::UnboundedReceiver<ExtractFinished>,
         mut worker_events: mpsc::UnboundedReceiver<WorkerEvent>,
     ) {
         let mut progress_tick = interval_at(Instant::now() + PROGRESS_TICK, PROGRESS_TICK);
@@ -249,6 +280,7 @@ where
                 },
                 Some(done) = finished.recv() => self.handle_finished(done),
                 Some(path) = deleted.recv() => self.delete_finished(&path),
+                Some(done) = extract_finished.recv() => self.handle_extract_finished(done),
                 event = worker_events.recv(), if worker_open => match event {
                     Some(event) => self.handle_worker_event(event),
                     None => {
@@ -263,7 +295,11 @@ where
             }
             self.apply_schedule();
             self.schedule();
-            if self.shutting_down && self.running.is_empty() && self.deleting.is_empty() {
+            if self.shutting_down
+                && self.running.is_empty()
+                && self.extracting.is_empty()
+                && self.deleting.is_empty()
+            {
                 self.finish_shutdown().await;
                 return;
             }
@@ -299,6 +335,19 @@ where
                 target,
                 delete_files,
             } => self.remove(target, delete_files),
+            Command::Extract { game, password } => self.extract(game, password),
+            Command::CancelExtract(game) => self.cancel_extract(game),
+            Command::SetExtractOptions {
+                auto_extract,
+                target,
+            } => {
+                self.auto_extract = auto_extract;
+                self.extract_target = target;
+            }
+            Command::SetGameDeleteArchives {
+                game,
+                delete_archives,
+            } => self.set_game_delete_archives(game, delete_archives),
             Command::SetMaxConcurrent(limit) => self.set_max_concurrent(limit),
             Command::SetSchedule(schedule) => self.window = schedule.clamped(),
             Command::SetGameScheduled { game, scheduled } => {
@@ -445,6 +494,7 @@ where
             if self.refuse_unreadable(id, "redownload") {
                 continue;
             }
+            self.reset_extraction_of_file(id);
             if !self.stop_running(id, StopIntent::Redownload) {
                 self.redownload_idle(id);
             }
@@ -470,6 +520,7 @@ where
     }
 
     fn remove(&mut self, target: Target, delete_files: bool) {
+        self.extractions_before_remove(target, delete_files);
         match target {
             Target::File(_) => {}
             Target::Game(game_id) => {
@@ -521,7 +572,11 @@ where
         let removable: Vec<GameId> = self
             .games
             .iter()
-            .filter(|game| self.pending_game_removal.contains(&game.id) && game.files.is_empty())
+            .filter(|game| {
+                self.pending_game_removal.contains(&game.id)
+                    && game.files.is_empty()
+                    && !self.extracting.contains_key(&game.id)
+            })
             .map(|game| game.id)
             .collect();
         for id in removable {
@@ -622,6 +677,7 @@ where
             return;
         }
         self.shutting_down = true;
+        self.cancel_all_extractions();
         for id in self.file_ids(Target::All) {
             let scheduled: bool = self.find_file(id).is_some_and(|(game, _)| game.scheduled);
             if scheduled {
@@ -679,7 +735,8 @@ where
         let stop: Option<StopIntent> = running.stop;
         let last: Progress = *running.progress.borrow();
         self.copy_numbers(id, &last);
-
+        let game_id: Option<GameId> = self.find_file(id).map(|(game, _)| game.id);
+        let mut completed: Option<GameId> = None;
         match done.result {
             Ok(DownloadOutcome::Done { total, .. }) => {
                 // A pause that came too late loses: the file is done.
@@ -689,6 +746,8 @@ where
                     Some(StopIntent::Remove { .. } | StopIntent::Redownload)
                 ) {
                     self.after_stop(id, stop);
+                } else {
+                    completed = game_id;
                 }
             }
             Ok(DownloadOutcome::Cancelled { bytes_done }) => {
@@ -703,6 +762,9 @@ where
             },
         }
         self.finish_game_removals();
+        if let Some(game) = completed {
+            self.maybe_auto_extract(game);
+        }
     }
 
     /// The new state of a file whose task stopped because of `stop`.
@@ -805,6 +867,7 @@ where
         if !batch.is_empty() {
             self.emit(QueueEvent::Progress(batch));
         }
+        self.poll_extract_progress();
     }
 
     /// Copies byte counts from a progress report into the file.
@@ -1325,6 +1388,12 @@ mod tests {
             save_counter: None,
             window: Schedule::default(),
             clock: Arc::new(SystemClock),
+            extractor: Arc::new(crate::extract::fake::FakeExtractor::new()),
+            extracting: HashMap::new(),
+            extract_finished_sender: mpsc::unbounded_channel().0,
+            next_extract_run: 0,
+            auto_extract: false,
+            extract_target: ExtractTarget::Subfolder,
         };
         Fixture {
             manager,

@@ -110,6 +110,10 @@ fn start_core(
             save_counter: None,
             schedule: settings.schedule,
             clock: Arc::new(SystemClock),
+            // Task 8 wires these from the settings file.
+            extractor: Arc::new(fitgal_core::extract::ToolExtractor::new()),
+            auto_extract: true,
+            extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
         })
         .await?;
         Ok(Core {

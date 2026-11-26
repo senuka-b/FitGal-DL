@@ -107,6 +107,9 @@ async fn main() {
         save_counter: None,
         schedule: settings.schedule,
         clock: Arc::new(SystemClock),
+        extractor: Arc::new(fitgal_core::extract::ToolExtractor::new()),
+        auto_extract: true,
+        extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
     })
     .await
     {
