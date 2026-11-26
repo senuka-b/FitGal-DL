@@ -1311,3 +1311,194 @@ async fn a_failure_message_with_the_password_is_scrubbed_before_it_is_stored() {
     };
     assert_eq!(message, "the tool said *** is wrong");
 }
+
+// ----- bulk and last-file removal -----
+
+impl Harness {
+    /// Makes the file `name` a running download that has not been stopped yet.
+    fn make_running(&mut self, name: &str) -> FileId {
+        let file = self.manager.games[0]
+            .files
+            .iter_mut()
+            .find(|f| f.link.filename() == name)
+            .unwrap();
+        file.status = FileStatus::Downloading;
+        let id = file.id;
+        let (_progress_sender, progress) = watch::channel(Progress::default());
+        self.manager.running.insert(
+            id,
+            Running {
+                cancel: CancellationToken::new(),
+                progress,
+                last_seen: Progress::default(),
+                stop: None,
+            },
+        );
+        id
+    }
+
+    /// Ends the download task of `id`, as a cancelled task reports.
+    fn download_cancelled(&mut self, id: FileId) {
+        self.manager.handle_finished(TaskFinished {
+            file: id,
+            result: Ok(DownloadOutcome::Cancelled { bytes_done: 0 }),
+        });
+    }
+
+    fn file_ids(&self) -> Vec<FileId> {
+        self.manager.games[0].files.iter().map(|f| f.id).collect()
+    }
+
+    /// How many `GameRemoved` events are waiting.
+    fn game_removed_events(&mut self) -> usize {
+        self.drain_events()
+            .iter()
+            .filter(|event| matches!(event, QueueEvent::GameRemoved(_)))
+            .count()
+    }
+}
+
+fn remove_all(delete_files: bool, files: Vec<FileId>) -> (BulkAction, Selection) {
+    (BulkAction::Remove { delete_files }, Selection::Files(files))
+}
+
+#[tokio::test]
+async fn removing_every_file_of_a_game_with_a_running_file_drops_it_after_the_task_stops() {
+    let mut h = harness(&ARCHIVES, false);
+    let running = h.make_running("g.part2.rar");
+    let (action, selection) = remove_all(false, h.file_ids());
+
+    h.manager.bulk(action, selection);
+
+    // The idle file is gone at once; the running one is told to stop and the
+    // game waits for its report.
+    assert_eq!(h.manager.games.len(), 1);
+    assert_eq!(h.manager.games[0].files.len(), 1);
+    assert!(h.manager.pending_game_removal.contains(&h.game));
+    let stop = h.manager.running[&running].stop;
+    assert_eq!(
+        stop,
+        Some(StopIntent::Remove {
+            delete_files: false
+        })
+    );
+    assert!(h.manager.running[&running].cancel.is_cancelled());
+    assert_eq!(h.game_removed_events(), 0);
+
+    h.download_cancelled(running);
+
+    assert!(h.manager.games.is_empty());
+    assert!(h.manager.pending_game_removal.is_empty());
+    assert_eq!(h.game_removed_events(), 1);
+}
+
+#[tokio::test]
+async fn removing_every_file_while_extracting_drops_the_game_after_the_run_stops() {
+    let mut h = harness(&ARCHIVES, false);
+    h.fake.hold_until_cancelled();
+    h.manager.extract(h.game, None);
+    let (action, selection) = remove_all(false, h.file_ids());
+
+    h.manager.bulk(action, selection);
+
+    assert_eq!(h.manager.games.len(), 1, "the game waits for the run");
+    assert!(h.manager.games[0].files.is_empty());
+    assert_eq!(
+        h.manager.extracting[&h.game].stop,
+        Some(extraction::ExtractStop::Reset)
+    );
+    assert_eq!(h.game_removed_events(), 0);
+
+    h.pump().await;
+
+    assert!(h.manager.games.is_empty());
+    assert!(h.manager.extracting.is_empty());
+    assert_eq!(h.game_removed_events(), 1);
+}
+
+/// The review-focus case: every file goes while one still downloads and an
+/// unpack runs. The game must go exactly once, after both have stopped,
+/// whichever stops last.
+async fn running_file_and_running_unpack(unpack_stops_first: bool) {
+    let mut h = harness(&ARCHIVES, false);
+    h.fake.hold_until_cancelled();
+    h.manager.extract(h.game, None);
+    let running = h.make_running("g.part2.rar");
+    let (action, selection) = remove_all(false, h.file_ids());
+
+    h.manager.bulk(action, selection);
+
+    assert!(h.manager.pending_game_removal.contains(&h.game));
+    assert!(h.manager.running[&running].cancel.is_cancelled());
+    assert!(h.manager.extracting[&h.game].cancel.is_cancelled());
+
+    if unpack_stops_first {
+        h.pump().await;
+        assert_eq!(h.manager.games.len(), 1, "the download has not stopped");
+        assert_eq!(h.game_removed_events(), 0);
+        h.download_cancelled(running);
+    } else {
+        h.download_cancelled(running);
+        assert_eq!(h.manager.games.len(), 1, "the unpack has not stopped");
+        assert_eq!(h.game_removed_events(), 0);
+        h.pump().await;
+    }
+
+    assert!(h.manager.games.is_empty());
+    assert!(h.manager.pending_game_removal.is_empty());
+    assert_eq!(h.game_removed_events(), 1);
+}
+
+#[tokio::test]
+async fn removing_every_file_with_a_download_and_an_unpack_running_waits_for_the_unpack_first() {
+    running_file_and_running_unpack(true).await;
+}
+
+#[tokio::test]
+async fn removing_every_file_with_a_download_and_an_unpack_running_waits_for_the_download_first() {
+    running_file_and_running_unpack(false).await;
+}
+
+#[tokio::test]
+async fn removing_some_files_resets_extraction_to_not_started() {
+    for delete_files in [false, true] {
+        let mut h = harness(&ARCHIVES, false);
+        h.manager.games[0].extraction = Extraction::Done {
+            archives_removed: false,
+        };
+        let output = h.manager.games[0].folder.join(OUTPUT_DIR);
+        std::fs::create_dir_all(&output).unwrap();
+        std::fs::write(output.join("game.exe"), b"x").unwrap();
+        let first = h.file_ids()[0];
+        let (action, selection) = remove_all(delete_files, vec![first]);
+
+        h.manager.bulk(action, selection);
+
+        assert_eq!(h.manager.games.len(), 1);
+        assert_eq!(h.manager.games[0].files.len(), 1);
+        assert_eq!(h.extraction(), Extraction::NotStarted);
+        sleep(Duration::from_millis(100)).await;
+        assert!(
+            output.join("game.exe").exists(),
+            "removing files never deletes the unpacked output (delete_files = {delete_files})"
+        );
+    }
+}
+
+#[tokio::test]
+async fn removing_the_last_file_never_deletes_the_unpacked_output() {
+    let mut h = harness(&[("g.part1.rar", FileStatus::Done)], false);
+    h.manager.games[0].extraction = Extraction::Done {
+        archives_removed: false,
+    };
+    let output = h.manager.games[0].folder.join(OUTPUT_DIR);
+    std::fs::create_dir_all(&output).unwrap();
+    std::fs::write(output.join("game.exe"), b"x").unwrap();
+    let (action, selection) = remove_all(true, h.file_ids());
+
+    h.manager.bulk(action, selection);
+
+    assert!(h.manager.games.is_empty());
+    sleep(Duration::from_millis(100)).await;
+    assert!(output.join("game.exe").exists());
+}

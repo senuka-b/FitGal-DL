@@ -40,8 +40,8 @@ use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor};
 use extraction::{ExtractFinished, RunningExtraction};
 
 use super::api::{
-    AddError, Command, FileProgress, FileView, GameView, QueueConfig, QueueError, QueueEvent,
-    QueueHandle, QueueSnapshot, Target,
+    AddError, BulkAction, Command, FileProgress, FileView, GameView, QueueConfig, QueueError,
+    QueueEvent, QueueHandle, QueueSnapshot, Selection, Target,
 };
 use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
 use super::state::{FileEvent, apply, game_status};
@@ -335,6 +335,7 @@ where
                 target,
                 delete_files,
             } => self.remove(target, delete_files),
+            Command::Bulk { action, selection } => self.bulk(action, selection),
             Command::Extract { game, password } => self.extract(game, password),
             Command::CancelExtract(game) => self.cancel_extract(game),
             Command::SetExtractOptions {
@@ -427,13 +428,95 @@ where
         Ok(id)
     }
 
+    /// One bulk command: resolves the selection to ids and runs the same
+    /// per-file code as the single commands. Unknown ids are skipped.
+    ///
+    /// `Start` on games has [`Target::Game`] semantics (failed files are
+    /// retried too); on files it has [`Target::File`] semantics. `Remove` on
+    /// games behaves like [`Target::Game`].
+    fn bulk(&mut self, action: BulkAction, selection: Selection) {
+        match (action, selection) {
+            (BulkAction::Start, Selection::Files(files)) => {
+                let ids: Vec<FileId> = self.existing_files(&files);
+                self.start_files(&ids, false);
+            }
+            (BulkAction::Start, Selection::Games(games)) => {
+                let ids: Vec<FileId> = self.files_of_games(&games);
+                self.start_files(&ids, true);
+            }
+            (BulkAction::Pause, selection) => {
+                let ids: Vec<FileId> = self.selection_ids(&selection);
+                self.pause_files(&ids);
+            }
+            (BulkAction::Retry, selection) => {
+                let ids: Vec<FileId> = self.selection_ids(&selection);
+                self.retry_files(&ids);
+            }
+            (BulkAction::Remove { delete_files }, Selection::Files(files)) => {
+                let ids: Vec<FileId> = self.existing_files(&files);
+                self.remove_files(&ids, delete_files);
+            }
+            (BulkAction::Remove { delete_files }, Selection::Games(games)) => {
+                let games: Vec<GameId> = self.existing_games(&games);
+                self.remove_games(&games, delete_files);
+            }
+        }
+    }
+
+    /// The ids a selection stands for, in queue order, without duplicates.
+    fn selection_ids(&self, selection: &Selection) -> Vec<FileId> {
+        match selection {
+            Selection::Files(files) => self.existing_files(files),
+            Selection::Games(games) => self.files_of_games(games),
+        }
+    }
+
+    /// Those of `files` that exist, in queue order, each once.
+    fn existing_files(&self, files: &[FileId]) -> Vec<FileId> {
+        let wanted: HashSet<FileId> = files.iter().copied().collect();
+        self.games
+            .iter()
+            .flat_map(|game| game.files.iter())
+            .map(|file| file.id)
+            .filter(|id| wanted.contains(id))
+            .collect()
+    }
+
+    /// Those of `games` that exist, in queue order, each once.
+    fn existing_games(&self, games: &[GameId]) -> Vec<GameId> {
+        let wanted: HashSet<GameId> = games.iter().copied().collect();
+        self.games
+            .iter()
+            .map(|game| game.id)
+            .filter(|id| wanted.contains(id))
+            .collect()
+    }
+
+    /// The files of those of `games` that exist, in queue order.
+    fn files_of_games(&self, games: &[GameId]) -> Vec<FileId> {
+        let wanted: HashSet<GameId> = games.iter().copied().collect();
+        self.games
+            .iter()
+            .filter(|game| wanted.contains(&game.id))
+            .flat_map(|game| game.files.iter())
+            .map(|file| file.id)
+            .collect()
+    }
+
     /// `Paused` to `Queued`. For a game or everything, `Failed` files are retried too.
+    fn start(&mut self, target: Target) {
+        let retry_failed: bool = !matches!(target, Target::File(_));
+        let ids: Vec<FileId> = self.file_ids(target);
+        self.start_files(&ids, retry_failed);
+    }
+
+    /// `Paused` to `Queued` for each file; with `retry_failed`, `Failed` files
+    /// are retried too.
     ///
     /// A running file that is only being paused is started again: its pause
     /// becomes a requeue, so the user's last word wins.
-    fn start(&mut self, target: Target) {
-        let retry_failed: bool = !matches!(target, Target::File(_));
-        for id in self.file_ids(target) {
+    fn start_files(&mut self, ids: &[FileId], retry_failed: bool) {
+        for &id in ids {
             if self.refuse_unreadable(id, "start") {
                 continue;
             }
@@ -460,7 +543,14 @@ where
     }
 
     fn pause(&mut self, target: Target) {
-        for id in self.file_ids(target) {
+        let ids: Vec<FileId> = self.file_ids(target);
+        self.pause_files(&ids);
+    }
+
+    /// Idle files become `Paused` at once; a running file is told to stop and
+    /// settles when its task reports.
+    fn pause_files(&mut self, ids: &[FileId]) {
+        for &id in ids {
             let was_running: bool = self.stop_running(id, StopIntent::Pause);
             if !was_running {
                 self.change_status(id, &FileEvent::Paused);
@@ -469,7 +559,12 @@ where
     }
 
     fn retry(&mut self, target: Target) {
-        for id in self.file_ids(target) {
+        let ids: Vec<FileId> = self.file_ids(target);
+        self.retry_files(&ids);
+    }
+
+    fn retry_files(&mut self, ids: &[FileId]) {
+        for &id in ids {
             self.retry_file(id);
         }
     }
@@ -522,18 +617,56 @@ where
     }
 
     fn remove(&mut self, target: Target, delete_files: bool) {
-        self.extractions_before_remove(target, delete_files);
         match target {
-            Target::File(_) => {}
-            Target::Game(game_id) => {
-                self.pending_game_removal.insert(game_id);
-            }
+            Target::File(id) => self.remove_files(&[id], delete_files),
+            Target::Game(game_id) => self.remove_games(&[game_id], delete_files),
             Target::All => {
                 let all: Vec<GameId> = self.games.iter().map(|game| game.id).collect();
-                self.pending_game_removal.extend(all);
+                self.remove_games(&all, delete_files);
             }
         }
-        for id in self.file_ids(target) {
+    }
+
+    /// Removes whole games, with their unpacked output if `delete_files`.
+    /// `games` must not repeat an id.
+    fn remove_games(&mut self, games: &[GameId], delete_files: bool) {
+        self.extractions_before_game_removal(games, delete_files);
+        self.pending_game_removal.extend(games.iter().copied());
+        for &game_id in games {
+            for id in self.file_ids(Target::Game(game_id)) {
+                if !self.stop_running(id, StopIntent::Remove { delete_files }) {
+                    self.remove_idle(id, delete_files);
+                }
+            }
+        }
+        self.finish_game_removals();
+    }
+
+    /// Removes files from their games. `ids` must exist and not repeat.
+    ///
+    /// A game that loses every file goes too: it is marked in the same step,
+    /// before any task is told to stop, so no later message can give it new
+    /// files, and [`Manager::finish_game_removals`] drops it once its tasks
+    /// and its extraction have stopped. The unpacked output is never deleted.
+    fn remove_files(&mut self, ids: &[FileId], delete_files: bool) {
+        let wanted: HashSet<FileId> = ids.iter().copied().collect();
+        let mut touched: Vec<GameId> = Vec::new();
+        for game in &self.games {
+            let removed: usize = game
+                .files
+                .iter()
+                .filter(|file| wanted.contains(&file.id))
+                .count();
+            if removed == 0 {
+                continue;
+            }
+            touched.push(game.id);
+            if removed == game.files.len() {
+                self.pending_game_removal.insert(game.id);
+            }
+        }
+        self.extractions_before_file_removal(&touched);
+        for &id in ids {
             if !self.stop_running(id, StopIntent::Remove { delete_files }) {
                 self.remove_idle(id, delete_files);
             }

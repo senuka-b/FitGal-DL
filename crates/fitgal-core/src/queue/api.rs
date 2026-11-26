@@ -33,6 +33,36 @@ pub enum Target {
     All,
 }
 
+/// What a bulk command does to each target. Each variant runs the same code
+/// as the matching single command ([`Command::Start`], [`Command::Pause`],
+/// [`Command::Retry`], [`Command::Remove`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkAction {
+    /// Resume paused files. On games, `Failed` files are retried too.
+    Start,
+    /// Stop files; running ones stop within a moment and keep their `.part` files.
+    Pause,
+    /// `Failed` to `Queued`.
+    Retry,
+    /// Take the targets out of the queue.
+    Remove {
+        /// Also delete the `.part` and finished files from the disk.
+        delete_files: bool,
+    },
+}
+
+/// The targets of a bulk command: files or games, never a mix. Ids that no
+/// longer exist are skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Selection {
+    /// These files, in any games.
+    Files(Vec<FileId>),
+    /// Every file of these games.
+    Games(Vec<GameId>),
+}
+
 /// Everything the manager can be asked to do. [`QueueHandle`] has one method
 /// per command, so most callers never build these by hand.
 #[derive(Debug)]
@@ -58,6 +88,15 @@ pub enum Command {
     Retry(Target),
     /// Delete the downloaded bytes and start over.
     Redownload(Target),
+    /// Run one action on many files or games in a single step: no other
+    /// command, task report or save runs in the middle. Nothing is an error;
+    /// unknown ids and files whose status does not allow the action are skipped.
+    Bulk {
+        /// What to do to each target.
+        action: BulkAction,
+        /// The targets.
+        selection: Selection,
+    },
     /// Take files (or whole games) out of the queue.
     Remove {
         /// What to remove.
@@ -359,6 +398,11 @@ impl QueueHandle {
             delete_files,
         })
         .await
+    }
+
+    /// Runs one action on many files or games at once (see [`Command::Bulk`]).
+    pub async fn bulk(&self, action: BulkAction, selection: Selection) -> Result<(), QueueError> {
+        self.send(Command::Bulk { action, selection }).await
     }
 
     /// Changes the download limit (see [`Command::SetMaxConcurrent`]).

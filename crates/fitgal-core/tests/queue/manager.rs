@@ -8,8 +8,8 @@ use fitgal_core::download::RetryPolicy;
 use fitgal_core::links::parse_link;
 use fitgal_core::queue::state::GameStatus;
 use fitgal_core::queue::{
-    AddError, FailReason, File, FileId, FileStatus, Game, GameId, Origin, QueueError, QueueEvent,
-    Target,
+    AddError, BulkAction, FailReason, File, FileId, FileStatus, Game, GameId, Origin, QueueError,
+    QueueEvent, Selection, Target,
 };
 use fitgal_core::store::{DEFAULT_CONCURRENT, SETTINGS_FILE, STATE_FILE, encode_state};
 use fitgal_core::window::Schedule;
@@ -580,6 +580,326 @@ async fn remove_without_delete_files_keeps_both_files() {
     assert!(folder.join("b.rar.part").exists());
 }
 
+// ---------- bulk ----------
+
+/// A game `[p.rar, f.rar]`: `p.rar` paused, `f.rar` failed after two bad
+/// answers (its third request, a retry, would succeed).
+async fn game_with_a_paused_and_a_failed_file(
+    dir: &TempDir,
+) -> (crate::support::Rig, GameId, FakeFetcher) {
+    let folder = game_dir(dir.path(), "g");
+    let fetcher = FakeFetcher::new().script(
+        "f.rar",
+        vec![Behavior::Status(500), Behavior::Status(500), serve(10)],
+    );
+    let probe = fetcher.clone();
+    let rig = start_queue(&state_dir(dir), fetcher).await;
+    let game = add_game(&rig.queue, &folder, &["p.rar", "f.rar"]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    rig.queue
+        .start(Target::File(id_of(&snapshot, "f.rar")))
+        .await
+        .unwrap();
+    wait_until(&rig.queue, "f failed", |snapshot| {
+        matches!(status_of(snapshot, "f.rar"), FileStatus::Failed(_))
+    })
+    .await;
+    assert_eq!(status_of(&snapshot, "p.rar"), FileStatus::Paused);
+    (rig, game, probe)
+}
+
+#[tokio::test]
+async fn bulk_pause_of_files_pauses_idle_files_in_the_same_reply_and_tells_running_files_to_stop() {
+    let dir = TempDir::new().unwrap();
+    let folder = game_dir(dir.path(), "g");
+    let fetcher = FakeFetcher::new().script("a.rar", vec![stall(100)]);
+    let rig = start_queue_with_limit(&state_dir(&dir), fetcher, 1).await;
+    add_game(&rig.queue, &folder, &["a.rar", "b.rar", "c.rar"]).await;
+    rig.queue.start(Target::All).await.unwrap();
+    wait_for_part(&folder.join("a.rar.part"), 40).await;
+    let before = rig.queue.snapshot().await.unwrap();
+    assert_eq!(status_of(&before, "b.rar"), FileStatus::Queued);
+    let ids: Vec<FileId> = ["a.rar", "b.rar", "c.rar"]
+        .iter()
+        .map(|name| id_of(&before, name))
+        .collect();
+
+    rig.queue
+        .bulk(BulkAction::Pause, Selection::Files(ids))
+        .await
+        .unwrap();
+
+    // The very next reply already shows the idle files paused.
+    let after = rig.queue.snapshot().await.unwrap();
+    assert_eq!(status_of(&after, "b.rar"), FileStatus::Paused);
+    assert_eq!(status_of(&after, "c.rar"), FileStatus::Paused);
+    // The running file settles when its task reports; its bytes stay.
+    let settled = wait_until(&rig.queue, "a paused", |snapshot| {
+        status_of(snapshot, "a.rar") == FileStatus::Paused
+    })
+    .await;
+    assert!(file_named(&settled, "a.rar").bytes_done >= 40);
+    assert!(folder.join("a.rar.part").exists());
+    settle().await;
+    let end = rig.queue.snapshot().await.unwrap();
+    assert_eq!(active_count(&end), 0, "nothing was started in its place");
+}
+
+#[tokio::test]
+async fn bulk_start_on_files_resumes_only_paused_files() {
+    let dir = TempDir::new().unwrap();
+    let (rig, _game, probe) = game_with_a_paused_and_a_failed_file(&dir).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let ids = vec![id_of(&snapshot, "p.rar"), id_of(&snapshot, "f.rar")];
+    assert_eq!(probe.requests_for("f.rar"), 2);
+
+    rig.queue
+        .bulk(BulkAction::Start, Selection::Files(ids))
+        .await
+        .unwrap();
+
+    wait_until(&rig.queue, "p done", |snapshot| {
+        status_of(snapshot, "p.rar") == FileStatus::Done
+    })
+    .await;
+    settle().await;
+    let end = rig.queue.snapshot().await.unwrap();
+    assert!(matches!(status_of(&end, "f.rar"), FileStatus::Failed(_)));
+    assert_eq!(
+        probe.requests_for("f.rar"),
+        2,
+        "the failed file was left alone"
+    );
+}
+
+#[tokio::test]
+async fn bulk_start_on_games_also_retries_failed_files() {
+    let dir = TempDir::new().unwrap();
+    let (rig, game, _probe) = game_with_a_paused_and_a_failed_file(&dir).await;
+
+    rig.queue
+        .bulk(BulkAction::Start, Selection::Games(vec![game]))
+        .await
+        .unwrap();
+
+    wait_until(&rig.queue, "both done", |snapshot| {
+        status_of(snapshot, "p.rar") == FileStatus::Done
+            && status_of(snapshot, "f.rar") == FileStatus::Done
+    })
+    .await;
+}
+
+#[tokio::test]
+async fn bulk_retry_touches_only_failed_files() {
+    let dir = TempDir::new().unwrap();
+    let (rig, _game, _probe) = game_with_a_paused_and_a_failed_file(&dir).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let ids = vec![id_of(&snapshot, "p.rar"), id_of(&snapshot, "f.rar")];
+
+    rig.queue
+        .bulk(BulkAction::Retry, Selection::Files(ids))
+        .await
+        .unwrap();
+
+    wait_until(&rig.queue, "f done", |snapshot| {
+        status_of(snapshot, "f.rar") == FileStatus::Done
+    })
+    .await;
+    settle().await;
+    let end = rig.queue.snapshot().await.unwrap();
+    assert_eq!(status_of(&end, "p.rar"), FileStatus::Paused);
+}
+
+#[tokio::test]
+async fn bulk_ignores_unknown_ids_without_error() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+    let before = rig.queue.snapshot().await.unwrap();
+    let actions = [
+        BulkAction::Start,
+        BulkAction::Pause,
+        BulkAction::Retry,
+        BulkAction::Remove { delete_files: true },
+    ];
+
+    for action in actions {
+        let files = Selection::Files(vec![FileId::new()]);
+        rig.queue.bulk(action.clone(), files).await.unwrap();
+        let games = Selection::Games(vec![GameId::new()]);
+        rig.queue.bulk(action, games).await.unwrap();
+    }
+
+    let after = rig.queue.snapshot().await.unwrap();
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn bulk_remove_of_files_keeps_other_files_and_deletes_bytes_only_with_the_switch() {
+    let dir = TempDir::new().unwrap();
+    let folder = game_dir(dir.path(), "g");
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    add_game(&rig.queue, &folder, &["a.rar", "b.rar", "c.rar"]).await;
+    rig.queue.start(Target::All).await.unwrap();
+    let done = wait_until(&rig.queue, "all done", |snapshot| {
+        snapshot.games[0]
+            .files
+            .iter()
+            .all(|file| file.status == FileStatus::Done)
+    })
+    .await;
+
+    rig.queue
+        .bulk(
+            BulkAction::Remove {
+                delete_files: false,
+            },
+            Selection::Files(vec![id_of(&done, "a.rar")]),
+        )
+        .await
+        .unwrap();
+    let first = rig.queue.snapshot().await.unwrap();
+    assert_eq!(first.games[0].files.len(), 2);
+    settle().await;
+    assert!(folder.join("a.rar").exists(), "kept without the switch");
+
+    rig.queue
+        .bulk(
+            BulkAction::Remove { delete_files: true },
+            Selection::Files(vec![id_of(&done, "b.rar")]),
+        )
+        .await
+        .unwrap();
+
+    wait_until_gone(&folder.join("b.rar")).await;
+    let end = rig.queue.snapshot().await.unwrap();
+    assert_eq!(end.games[0].files.len(), 1);
+    assert_eq!(end.games[0].files[0].filename, "c.rar");
+    assert!(folder.join("c.rar").exists());
+    assert!(folder.join("a.rar").exists());
+}
+
+#[tokio::test]
+async fn removing_every_file_of_a_game_removes_the_game() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let mut events = rig.queue.subscribe();
+    add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar", "b.rar"]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let ids = vec![id_of(&snapshot, "a.rar"), id_of(&snapshot, "b.rar")];
+
+    rig.queue
+        .bulk(
+            BulkAction::Remove {
+                delete_files: false,
+            },
+            Selection::Files(ids),
+        )
+        .await
+        .unwrap();
+
+    let after = rig.queue.snapshot().await.unwrap();
+    assert!(after.games.is_empty(), "idle files: the game goes at once");
+    let mut removed: usize = 0;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, QueueEvent::GameRemoved(_)) {
+            removed += 1;
+        }
+    }
+    assert_eq!(removed, 1);
+}
+
+#[tokio::test]
+async fn removing_the_last_file_with_the_single_remove_removes_the_game_too() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar"]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+
+    rig.queue
+        .remove(Target::File(id_of(&snapshot, "a.rar")), false)
+        .await
+        .unwrap();
+
+    let after = rig.queue.snapshot().await.unwrap();
+    assert!(after.games.is_empty());
+}
+
+#[tokio::test]
+async fn bulk_remove_of_files_drops_only_the_games_it_emptied_and_ignores_repeated_ids() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    add_game(
+        &rig.queue,
+        &game_dir(dir.path(), "one"),
+        &["a.rar", "b.rar"],
+    )
+    .await;
+    add_game(
+        &rig.queue,
+        &game_dir(dir.path(), "two"),
+        &["c.rar", "d.rar"],
+    )
+    .await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let a = id_of(&snapshot, "a.rar");
+    let b = id_of(&snapshot, "b.rar");
+    let c = id_of(&snapshot, "c.rar");
+
+    rig.queue
+        .bulk(
+            BulkAction::Remove {
+                delete_files: false,
+            },
+            Selection::Files(vec![a, c, a, b, c]),
+        )
+        .await
+        .unwrap();
+
+    let after = rig.queue.snapshot().await.unwrap();
+    assert_eq!(after.games.len(), 1);
+    assert_eq!(after.games[0].files.len(), 1);
+    assert_eq!(after.games[0].files[0].filename, "d.rar");
+}
+
+#[tokio::test]
+async fn bulk_remove_of_every_file_with_a_stalled_download_drops_the_game_and_keeps_the_part() {
+    let dir = TempDir::new().unwrap();
+    let folder = game_dir(dir.path(), "g");
+    let fetcher = FakeFetcher::new().script("a.rar", vec![stall(100)]);
+    let rig = start_queue(&state_dir(&dir), fetcher).await;
+    let mut events = rig.queue.subscribe();
+    add_game(&rig.queue, &folder, &["a.rar", "b.rar"]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let a = id_of(&snapshot, "a.rar");
+    let b = id_of(&snapshot, "b.rar");
+    rig.queue.start(Target::File(a)).await.unwrap();
+    wait_for_part(&folder.join("a.rar.part"), 40).await;
+
+    rig.queue
+        .bulk(
+            BulkAction::Remove {
+                delete_files: false,
+            },
+            Selection::Files(vec![a, b]),
+        )
+        .await
+        .unwrap();
+
+    wait_until(&rig.queue, "game removed", |snapshot| {
+        snapshot.games.is_empty()
+    })
+    .await;
+    assert!(folder.join("a.rar.part").exists());
+    let mut removed: usize = 0;
+    while let Ok(event) = events.try_recv() {
+        if matches!(event, QueueEvent::GameRemoved(_)) {
+            removed += 1;
+        }
+    }
+    assert_eq!(removed, 1);
+}
+
 // ---------- adding games ----------
 
 #[tokio::test]
@@ -915,7 +1235,7 @@ async fn game_with_stalled_files(
 }
 
 #[tokio::test]
-async fn pause_then_remove_removes_the_file() {
+async fn pause_then_remove_removes_the_file_and_with_it_the_game() {
     let dir = TempDir::new().unwrap();
     let (rig, folder) = game_with_stalled_files(&dir, &["x.rar"]).await;
     let snapshot = rig.queue.snapshot().await.unwrap();
@@ -924,11 +1244,11 @@ async fn pause_then_remove_removes_the_file() {
     rig.queue.pause(Target::File(id)).await.unwrap();
     rig.queue.remove(Target::File(id), false).await.unwrap();
 
-    let last = wait_until(&rig.queue, "the file removed", |snapshot| {
-        snapshot.games[0].files.is_empty()
+    // The last file of a game takes the game with it (owner-approved rule).
+    wait_until(&rig.queue, "the game removed", |snapshot| {
+        snapshot.games.is_empty()
     })
     .await;
-    assert_eq!(last.games.len(), 1, "the game stays");
     assert!(
         folder.join("x.rar.part").exists(),
         "no delete was asked for"
