@@ -103,3 +103,14 @@ input[type="checkbox"] {
   white-space: nowrap;
   border: 0;
 }
+
+/* Reduced motion: every animation and transition is off, so nothing moves.
+   Keyframes define only their `from` state, so elements rest in their final look. */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

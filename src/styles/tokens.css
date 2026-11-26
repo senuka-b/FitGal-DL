@@ -5,7 +5,10 @@
    Contrast (WCAG ratio on --bg #0a0c0d; sidebar and selected row are close):
      --text 15.72, --text-muted 7.66, --text-faint 5.53, --focus 16.28,
      --st-*-text: downloading 11.48, resolving 9.91, queued 8.26, paused 6.21,
-                  done 11.92, waiting 9.21, scheduled 7.7, failed 7.53. All pass AA (4.5). */
+                  done 11.92, waiting 9.21, scheduled 7.7, failed 7.53. All pass AA (4.5).
+   --game-edge (65% game, 35% --bg) against --bg, for the allowed game colours
+   (gameAccent has fixed lightness and chroma): lightest-contrast #6cc185 4.33,
+   darkest-contrast #e989a3 3.91, neutral fallback #8a9299 3.22. All pass 3:1. */
 :root {
   color-scheme: dark;
 
@@ -62,12 +65,25 @@
   --radius: 2px;
   --sidebar-width: 280px;
 
-  /* Motion: functional only, never longer than 150 ms */
+  /* Motion: functional fades up to 150 ms, game-feel up to 300 ms (the one
+     sheen loop on active bars excepted). All durations are 0ms under
+     prefers-reduced-motion. */
   --dur-fast: 150ms;
+  --dur-mid: 220ms;
+  --dur-slow: 300ms;
+  --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+
+  /* Game-colour edges. `--game` is set by the context wrapper in App.svelte or
+     inline per component. --game-edge is for controls, --game-faint for
+     decorative frames. */
+  --game-edge: color-mix(in srgb, var(--game) 65%, var(--bg));
+  --game-faint: color-mix(in srgb, var(--game) 30%, transparent);
 }
 
 @media (prefers-reduced-motion: reduce) {
   :root {
     --dur-fast: 0ms;
+    --dur-mid: 0ms;
+    --dur-slow: 0ms;
   }
 }
