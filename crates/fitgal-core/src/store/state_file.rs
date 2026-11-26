@@ -223,6 +223,10 @@ struct StoredFile {
     bytes_total: Option<u64>,
     attempts: u32,
     last_error: Option<String>,
+    /// True after a link replace kept the bytes (see `File::link_replaced`).
+    /// Absent in files saved before the flag existed and omitted when false.
+    #[serde(default, skip_serializing_if = "is_false")]
+    link_replaced: bool,
 }
 
 /// The saved status: a lowercase `status` tag, plus `reason` for `failed`.
@@ -328,6 +332,7 @@ fn store_file(file: &File, scheduled: bool) -> StoredFile {
         bytes_total: file.bytes_total,
         attempts: file.attempts,
         last_error: file.last_error.clone(),
+        link_replaced: file.link_replaced,
     }
 }
 
@@ -443,6 +448,7 @@ fn restore_file(
         bytes_total: stored.bytes_total,
         attempts: stored.attempts,
         last_error: stored.last_error,
+        link_replaced: stored.link_replaced,
     };
     match parse_error {
         Some(error) => {
@@ -477,6 +483,7 @@ fn recover_from_disk(file: &mut File, folder: &Path) {
         folder: folder.to_path_buf(),
         filename: file.link.filename().to_string(),
         known_total: None,
+        restart_on_size_change: false,
     };
     if let Some(part_length) = file_length(&destination.part_path()) {
         file.bytes_done = part_length;
@@ -1390,5 +1397,48 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    #[test]
+    fn link_replaced_round_trips() {
+        let dir = TempDir::new().unwrap();
+        let mut games = vec![game_with_file(dir.path(), FileStatus::Paused, 4, Some(10))];
+        games[0].files[0].link_replaced = true;
+        write_state(dir.path(), &games);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert!(only_file(&loaded).link_replaced);
+        assert_eq!(loaded, games);
+    }
+
+    #[test]
+    fn link_replaced_is_omitted_when_false() {
+        let dir = TempDir::new().unwrap();
+        let games = vec![game_with_file(dir.path(), FileStatus::Paused, 4, Some(10))];
+
+        let text = String::from_utf8(encode_state(&games).unwrap()).unwrap();
+
+        assert!(!text.contains("link_replaced"), "{text}");
+    }
+
+    #[test]
+    fn a_file_saved_before_the_flag_loads_with_it_false() {
+        let dir = TempDir::new().unwrap();
+        let json = format!(
+            r#"{{ "schema_version": 1, "games": [{{
+                "id": "{}", "name": "G", "folder": "{}", "created_at": 1,
+                "files": [{{ "id": "{}", "link": "https://fuckingfast.co/abc#a.rar",
+                    "status": "paused", "bytes_done": 4, "bytes_total": 10,
+                    "attempts": 0, "last_error": null }}] }}] }}"#,
+            uuid::Uuid::new_v4(),
+            dir.path().display(),
+            uuid::Uuid::new_v4(),
+        );
+        std::fs::write(dir.path().join(STATE_FILE), json).unwrap();
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert!(!only_file(&loaded).link_replaced);
     }
 }

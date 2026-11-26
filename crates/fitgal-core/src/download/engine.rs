@@ -52,7 +52,7 @@ pub async fn download_once<F: HttpFetcher>(
 ) -> Result<DownloadOutcome, DownloadError> {
     prepare_destination(dest).await?;
 
-    let transfer: Transfer = match negotiate(fetcher, resolved, dest, cancel).await? {
+    let transfer: Transfer = match negotiate(fetcher, resolved, dest, cancel, progress).await? {
         Negotiation::Cancelled { bytes_done } => {
             return Ok(DownloadOutcome::Cancelled { bytes_done });
         }
@@ -136,21 +136,29 @@ enum Negotiation {
 /// If the answer says "start over" (a `206` for another start, a `416` with
 /// another total), the `.part` file is emptied and the server is asked once
 /// more. A second "start over" fails the attempt (decision 4).
+///
+/// For a file whose link was replaced (`dest.restart_on_size_change`), a total
+/// that differs from the known one means a different file: the `.part` file is
+/// emptied, one progress report says 0 bytes of the new total, and the server
+/// is asked once more from byte 0 against the new total.
 async fn negotiate<F: HttpFetcher>(
     fetcher: &F,
     resolved: &Resolved,
     dest: &Destination,
     cancel: &CancellationToken,
+    progress: &watch::Sender<Progress>,
 ) -> Result<Negotiation, DownloadError> {
     let part_path = dest.part_path();
     let mut restarted: bool = false;
+    let mut resized: bool = false;
+    let mut known_total: Option<u64> = dest.known_total;
     loop {
         let len: u64 = part_length(&part_path).await?;
         let Some(response) = fetch_or_cancel(fetcher, resolved, len, cancel).await? else {
             return Ok(Negotiation::Cancelled { bytes_done: len });
         };
         let plan: ResponsePlan = plan_response(&response, len);
-        let (start_len, total, body): (u64, Option<u64>, Option<BodyStream>) = match plan {
+        let (start_len, reported, body): (u64, Option<u64>, Option<BodyStream>) = match plan {
             ResponsePlan::Append { total } => (len, total, Some(response.body)),
             ResponsePlan::WriteFromStart { total } => {
                 truncate_part(&part_path).await?;
@@ -167,13 +175,42 @@ async fn negotiate<F: HttpFetcher>(
             }
             ResponsePlan::Fail(error) => return Err(error),
         };
-        let total: Option<u64> = agreed_total(dest.known_total, total)?;
+        let total: Option<u64> = match agreed_total(known_total, reported) {
+            Ok(total) => total,
+            Err(DownloadError::SizeMismatch { .. }) if dest.restart_on_size_change && !resized => {
+                resized = true;
+                known_total = reported;
+                if start_len > 0 {
+                    // The body would append to the old file's bytes: drop it,
+                    // empty the `.part` file and ask again from byte 0.
+                    truncate_part(&part_path).await?;
+                    report_restart(progress, reported);
+                    continue;
+                }
+                // The body starts at byte 0 already, so it is the new file.
+                reported
+            }
+            Err(error) => return Err(error),
+        };
         return Ok(Negotiation::Ready(Transfer {
             len: start_len,
             total,
             body,
         }));
     }
+}
+
+/// Tells the watcher that the `.part` file was emptied: 0 bytes of `total`.
+///
+/// The stored numbers then match the disk even if the attempt ends before the
+/// first body byte. `send_modify` publishes the change even with no listener.
+fn report_restart(progress: &watch::Sender<Progress>, total: Option<u64>) {
+    progress.send_modify(|state| {
+        state.bytes_done = 0;
+        state.bytes_total = total;
+        state.bytes_per_second = 0.0;
+        state.seconds_left = None;
+    });
 }
 
 /// Sends the request, giving up on a cancel (`None`) or after the stall timeout.

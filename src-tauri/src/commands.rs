@@ -14,7 +14,10 @@ use fitgal_core::library::{LaunchSettings, LibraryView, RunnerReport};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
-use fitgal_core::queue::{GameId, GameView, Origin, QueueSnapshot, Target};
+use fitgal_core::queue::{
+    AddedLinks, BulkAction, FileId, GameId, GameView, Origin, QueueHandle, QueueSnapshot,
+    Selection, Target,
+};
 use fitgal_core::store::Settings;
 use fitgal_core::trust::check_page_trusted;
 use serde::Serialize;
@@ -283,6 +286,57 @@ pub async fn remove(
     delete_files: bool,
 ) -> Result<(), AppError> {
     Ok(state.queue.remove(target, delete_files).await?)
+}
+
+/// Applies one action to a list of files or games in a single queue message.
+#[tauri::command]
+pub async fn bulk_action(
+    state: State<'_, AppState>,
+    action: BulkAction,
+    selection: Selection,
+) -> Result<(), AppError> {
+    Ok(state.queue.bulk(action, selection).await?)
+}
+
+/// Gives a file a new link. The link is checked first, with the usual rules.
+#[tauri::command]
+pub async fn replace_link(
+    state: State<'_, AppState>,
+    file_id: FileId,
+    link: String,
+) -> Result<(), AppError> {
+    let link: ParsedLink = parse_link(&link)?;
+    Ok(state.queue.replace_link(file_id, link).await?)
+}
+
+/// Adds links to an existing game, then starts only the new files (never the
+/// whole game: that would resume files the user paused on purpose).
+#[tauri::command]
+pub async fn add_links(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    links: Vec<String>,
+) -> Result<AddedLinks, AppError> {
+    let parsed: Vec<ParsedLink> = links
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    add_links_and_start(&state.queue, game_id, parsed).await
+}
+
+/// Appends the links to the game, then starts exactly the files that were added.
+async fn add_links_and_start(
+    queue: &QueueHandle,
+    game_id: GameId,
+    links: Vec<ParsedLink>,
+) -> Result<AddedLinks, AppError> {
+    let added: AddedLinks = queue.add_links(game_id, links).await?;
+    if !added.added.is_empty() {
+        queue
+            .bulk(BulkAction::Start, Selection::Files(added.added.clone()))
+            .await?;
+    }
+    Ok(added)
 }
 
 /// The settings in force right now.
@@ -646,6 +700,104 @@ mod tests {
         };
 
         assert_eq!(clean_origin(origin).unwrap_err().kind, "invalid_origin");
+    }
+
+    /// A browser whose resolve never finishes, so a started file stays `Resolving`.
+    struct HangingBrowser;
+
+    impl fitgal_core::resolve::LinkResolver for HangingBrowser {
+        async fn resolve(
+            &mut self,
+            _link: &ParsedLink,
+        ) -> Result<fitgal_core::resolve::Resolved, fitgal_core::error::ResolveError> {
+            std::future::pending().await
+        }
+    }
+
+    struct HangingLauncher;
+
+    impl fitgal_core::resolve::BrowserLauncher for HangingLauncher {
+        type Browser = HangingBrowser;
+
+        async fn launch(
+            &self,
+            _options: fitgal_core::resolve::ChromeOptions,
+        ) -> Result<HangingBrowser, fitgal_core::error::ResolveError> {
+            Ok(HangingBrowser)
+        }
+
+        fn is_alive(&self, _browser: &HangingBrowser) -> bool {
+            true
+        }
+
+        async fn close(
+            &self,
+            _browser: HangingBrowser,
+        ) -> Result<(), fitgal_core::error::ResolveError> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn add_links_starts_only_the_added_file_and_leaves_a_paused_one_paused() {
+        use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+        use fitgal_core::queue::worker::spawn_resolver_worker;
+        use fitgal_core::queue::{FileStatus, QueueConfig, spawn_queue};
+        use fitgal_core::resolve::LazyResolver;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_sender, receiver) = tokio::sync::watch::channel(Settings::default());
+        let resolver =
+            LazyResolver::with_launcher(HangingLauncher, receiver, dir.path().to_path_buf());
+        let (events, worker_events) = tokio::sync::mpsc::unbounded_channel();
+        let (client, _worker) = spawn_resolver_worker(resolver, events);
+        let queue = spawn_queue(QueueConfig {
+            state_dir: dir.path().to_path_buf(),
+            max_concurrent: 3,
+            fetcher: ReqwestFetcher::new().unwrap(),
+            retry: RetryPolicy::default(),
+            resolver: client,
+            worker_events,
+            save_counter: None,
+            schedule: fitgal_core::window::Schedule::default(),
+            clock: std::sync::Arc::new(fitgal_core::window::SystemClock),
+            extractor: std::sync::Arc::new(fitgal_core::extract::ToolExtractor::new()),
+            auto_extract: false,
+            extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
+        })
+        .await
+        .unwrap();
+        let first = parse_link("https://fuckingfast.co/abc#a.rar").unwrap();
+        let game = queue
+            .add_game(
+                "Game".to_string(),
+                dir.path().join("game"),
+                vec![first],
+                Origin::Pasted,
+            )
+            .await
+            .unwrap();
+        let second = parse_link("https://fuckingfast.co/def#b.rar").unwrap();
+
+        let added = add_links_and_start(&queue, game, vec![second])
+            .await
+            .unwrap();
+
+        assert_eq!(added.added.len(), 1);
+        let snapshot = queue.snapshot().await.unwrap();
+        let files = &snapshot.games[0].files;
+        assert_eq!(files.len(), 2);
+        for file in files {
+            if file.id == added.added[0] {
+                assert_ne!(file.status, FileStatus::Paused, "the new file started");
+            } else {
+                assert_eq!(
+                    file.status,
+                    FileStatus::Paused,
+                    "the old file stayed paused"
+                );
+            }
+        }
     }
 
     #[test]

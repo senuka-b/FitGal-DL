@@ -33,6 +33,36 @@ pub enum Target {
     All,
 }
 
+/// What a bulk command does to each target. Each variant runs the same code
+/// as the matching single command ([`Command::Start`], [`Command::Pause`],
+/// [`Command::Retry`], [`Command::Remove`]).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkAction {
+    /// Resume paused files. On games, `Failed` files are retried too.
+    Start,
+    /// Stop files; running ones stop within a moment and keep their `.part` files.
+    Pause,
+    /// `Failed` to `Queued`.
+    Retry,
+    /// Take the targets out of the queue.
+    Remove {
+        /// Also delete the `.part` and finished files from the disk.
+        delete_files: bool,
+    },
+}
+
+/// The targets of a bulk command: files or games, never a mix. Ids that no
+/// longer exist are skipped.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Selection {
+    /// These files, in any games.
+    Files(Vec<FileId>),
+    /// Every file of these games.
+    Games(Vec<GameId>),
+}
+
 /// Everything the manager can be asked to do. [`QueueHandle`] has one method
 /// per command, so most callers never build these by hand.
 #[derive(Debug)]
@@ -58,6 +88,40 @@ pub enum Command {
     Retry(Target),
     /// Delete the downloaded bytes and start over.
     Redownload(Target),
+    /// Run one action on many files or games in a single step: no other
+    /// command, task report or save runs in the middle. Nothing is an error;
+    /// unknown ids and files whose status does not allow the action are skipped.
+    Bulk {
+        /// What to do to each target.
+        action: BulkAction,
+        /// The targets.
+        selection: Selection,
+    },
+    /// Give a file a new link (see [`LinkEditError`] for the refusals). The
+    /// file's status stays, except that `Failed` becomes `Paused`; the
+    /// attempts and the error clear. With the same file name and a known
+    /// total the bytes are kept; otherwise they are cleared and the old
+    /// `.part` is deleted.
+    ReplaceLink {
+        /// The file.
+        file: FileId,
+        /// The new link.
+        link: ParsedLink,
+        /// Receives `Ok` or why the link was not replaced.
+        reply: oneshot::Sender<Result<(), LinkEditError>>,
+    },
+    /// Add links to an existing game (see [`AddLinksError`] for the refusals).
+    /// Links already in the game are skipped. New files start `Paused`, after
+    /// the existing files in paste order. The game's extraction is reset the
+    /// way removing a file does it.
+    AddLinks {
+        /// The game.
+        game: GameId,
+        /// The links, in paste order.
+        links: Vec<ParsedLink>,
+        /// Receives the new file ids, or why nothing was added.
+        reply: oneshot::Sender<Result<AddedLinks, AddLinksError>>,
+    },
     /// Take files (or whole games) out of the queue.
     Remove {
         /// What to remove.
@@ -138,12 +202,66 @@ pub enum AddError {
     NoLinks,
 }
 
+/// Why the link of a file was not replaced.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum LinkEditError {
+    /// No such file.
+    #[error("the file is not in the queue")]
+    NotFound,
+    /// The file is being downloaded; pause it first.
+    #[error("the file is running; pause it first")]
+    Busy,
+    /// The file is done, so nothing about its link is dead.
+    #[error("the file is already downloaded")]
+    NotReplaceable,
+    /// Another file in the queue already uses this link.
+    #[error("another file already uses this link")]
+    DuplicateLink,
+    /// Another file of the game already has this file name (compared
+    /// without regard to case).
+    #[error("another file of the game has the same file name")]
+    DuplicateFilename,
+}
+
+/// What [`QueueHandle::add_links`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddedLinks {
+    /// The new files, in paste order. Empty when every link was already in the game.
+    pub added: Vec<FileId>,
+    /// How many links were left out because the game already had them.
+    pub skipped: usize,
+}
+
+/// Why links were not added to a game.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum AddLinksError {
+    /// No such game, or it is about to be removed.
+    #[error("the game is not in the queue")]
+    GameNotFound,
+    /// The list of links was empty.
+    #[error("there are no links to add")]
+    NoLinks,
+    /// A link belongs to another game, or is listed twice.
+    #[error("a link is already in the queue")]
+    DuplicateLink,
+    /// Two files of the game would have the same file name (compared
+    /// without regard to case).
+    #[error("two links have the same file name")]
+    DuplicateFilename,
+}
+
 /// Why a [`QueueHandle`] call failed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum QueueError {
     /// The manager refused to add the game.
     #[error("could not add the game: {0}")]
     Add(#[from] AddError),
+    /// The link of a file was not replaced.
+    #[error("could not replace the link: {0}")]
+    LinkEdit(#[from] LinkEditError),
+    /// Links were not added to a game.
+    #[error("could not add the links: {0}")]
+    AddLinks(#[from] AddLinksError),
     /// The manager has stopped.
     #[error("the queue has stopped")]
     Stopped,
@@ -332,6 +450,28 @@ impl QueueHandle {
         Ok(result?)
     }
 
+    /// Gives a file a new link (see [`Command::ReplaceLink`]).
+    pub async fn replace_link(&self, file: FileId, link: ParsedLink) -> Result<(), QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::ReplaceLink { file, link, reply })
+            .await?;
+        let result: Result<(), LinkEditError> = answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
+    /// Adds links to an existing game (see [`Command::AddLinks`]).
+    pub async fn add_links(
+        &self,
+        game: GameId,
+        links: Vec<ParsedLink>,
+    ) -> Result<AddedLinks, QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::AddLinks { game, links, reply }).await?;
+        let result: Result<AddedLinks, AddLinksError> =
+            answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
     /// Resumes paused files (see [`Command::Start`]).
     pub async fn start(&self, target: Target) -> Result<(), QueueError> {
         self.send(Command::Start(target)).await
@@ -359,6 +499,11 @@ impl QueueHandle {
             delete_files,
         })
         .await
+    }
+
+    /// Runs one action on many files or games at once (see [`Command::Bulk`]).
+    pub async fn bulk(&self, action: BulkAction, selection: Selection) -> Result<(), QueueError> {
+        self.send(Command::Bulk { action, selection }).await
     }
 
     /// Changes the download limit (see [`Command::SetMaxConcurrent`]).

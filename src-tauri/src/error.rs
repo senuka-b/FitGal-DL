@@ -7,7 +7,7 @@
 
 use fitgal_core::error::{LinkError, StoreError};
 use fitgal_core::library::LibraryError;
-use fitgal_core::queue::{AddError, QueueError};
+use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
 use serde::Serialize;
 
 /// A failure reported to the webview.
@@ -46,6 +46,38 @@ impl From<QueueError> for AppError {
             QueueError::Add(AddError::NoLinks) => {
                 AppError::new("no_links", "There are no links to add.")
             }
+            QueueError::LinkEdit(LinkEditError::NotFound) => {
+                AppError::new("file_not_found", "That file is no longer in the queue.")
+            }
+            QueueError::LinkEdit(LinkEditError::Busy) => {
+                AppError::new("file_busy", "Pause the file before replacing its link.")
+            }
+            QueueError::LinkEdit(LinkEditError::NotReplaceable) => AppError::new(
+                "not_replaceable",
+                "This file is already downloaded, so its link needs no replacing.",
+            ),
+            QueueError::LinkEdit(LinkEditError::DuplicateLink) => AppError::new(
+                "duplicate_link",
+                "One of these links is already in the queue.",
+            ),
+            QueueError::LinkEdit(LinkEditError::DuplicateFilename) => AppError::new(
+                "duplicate_filename",
+                "Two of these links would be saved under the same file name.",
+            ),
+            QueueError::AddLinks(AddLinksError::GameNotFound) => {
+                AppError::new("game_not_found", "That game is no longer in the queue.")
+            }
+            QueueError::AddLinks(AddLinksError::NoLinks) => {
+                AppError::new("no_links", "There are no links to add.")
+            }
+            QueueError::AddLinks(AddLinksError::DuplicateLink) => AppError::new(
+                "duplicate_link",
+                "One of these links is already in the queue.",
+            ),
+            QueueError::AddLinks(AddLinksError::DuplicateFilename) => AppError::new(
+                "duplicate_filename",
+                "Two of these links would be saved under the same file name.",
+            ),
             QueueError::Stopped => {
                 AppError::new("queue_stopped", "The download queue has stopped.")
             }
@@ -101,7 +133,7 @@ impl From<LibraryError> for AppError {
 mod tests {
     use super::*;
     use fitgal_core::error::{LinkError, StoreError};
-    use fitgal_core::queue::{AddError, QueueError};
+    use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
 
     #[test]
     fn queue_errors_map_to_their_kinds() {
@@ -113,12 +145,95 @@ mod tests {
                 "duplicate_filename",
             ),
             (QueueError::Add(AddError::NoLinks), "no_links"),
+            (
+                QueueError::LinkEdit(LinkEditError::NotFound),
+                "file_not_found",
+            ),
+            (QueueError::LinkEdit(LinkEditError::Busy), "file_busy"),
+            (
+                QueueError::LinkEdit(LinkEditError::NotReplaceable),
+                "not_replaceable",
+            ),
+            (
+                QueueError::LinkEdit(LinkEditError::DuplicateLink),
+                "duplicate_link",
+            ),
+            (
+                QueueError::LinkEdit(LinkEditError::DuplicateFilename),
+                "duplicate_filename",
+            ),
+            (
+                QueueError::AddLinks(AddLinksError::GameNotFound),
+                "game_not_found",
+            ),
+            (QueueError::AddLinks(AddLinksError::NoLinks), "no_links"),
+            (
+                QueueError::AddLinks(AddLinksError::DuplicateLink),
+                "duplicate_link",
+            ),
+            (
+                QueueError::AddLinks(AddLinksError::DuplicateFilename),
+                "duplicate_filename",
+            ),
             (QueueError::Stopped, "queue_stopped"),
             (QueueError::SaveFailed, "save_failed"),
         ];
         for (error, kind) in cases {
             assert_eq!(AppError::from(error).kind, kind);
         }
+    }
+
+    #[test]
+    fn link_edit_messages_follow_the_spec() {
+        let message = |error: LinkEditError| AppError::from(QueueError::LinkEdit(error)).message;
+        assert_eq!(
+            message(LinkEditError::Busy),
+            "Pause the file before replacing its link."
+        );
+        assert_eq!(
+            message(LinkEditError::DuplicateLink),
+            AppError::from(QueueError::Add(AddError::DuplicateLink)).message
+        );
+        assert_eq!(
+            message(LinkEditError::DuplicateFilename),
+            AppError::from(QueueError::Add(AddError::DuplicateFilename)).message
+        );
+    }
+
+    #[test]
+    fn link_edit_errors_map_to_their_kinds_and_messages() {
+        let mapped = |error: LinkEditError| AppError::from(QueueError::LinkEdit(error));
+        assert_eq!(mapped(LinkEditError::NotFound).kind, "file_not_found");
+        let busy = mapped(LinkEditError::Busy);
+        assert_eq!(busy.kind, "file_busy");
+        assert_eq!(busy.message, "Pause the file before replacing its link.");
+        assert_eq!(
+            mapped(LinkEditError::NotReplaceable).kind,
+            "not_replaceable"
+        );
+        assert_eq!(mapped(LinkEditError::DuplicateLink).kind, "duplicate_link");
+        assert_eq!(
+            mapped(LinkEditError::DuplicateFilename).kind,
+            "duplicate_filename"
+        );
+    }
+
+    #[test]
+    fn add_links_errors_map_to_existing_kinds() {
+        let mapped = |error: AddLinksError| AppError::from(QueueError::AddLinks(error));
+        assert_eq!(mapped(AddLinksError::GameNotFound).kind, "game_not_found");
+        assert_eq!(
+            mapped(AddLinksError::NoLinks),
+            AppError::from(QueueError::Add(AddError::NoLinks))
+        );
+        assert_eq!(
+            mapped(AddLinksError::DuplicateLink),
+            AppError::from(QueueError::Add(AddError::DuplicateLink))
+        );
+        assert_eq!(
+            mapped(AddLinksError::DuplicateFilename),
+            AppError::from(QueueError::Add(AddError::DuplicateFilename))
+        );
     }
 
     #[test]
