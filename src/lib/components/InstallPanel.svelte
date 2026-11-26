@@ -189,8 +189,7 @@
   const readyNote = $derived.by(() => {
     if (install.state !== "ready") return "";
     if (!install.checked) return "No checksum list found, files not checked";
-    const count = view?.repack?.checksum_files ?? 0;
-    return `Checksums passed (${count} ${count === 1 ? "file" : "files"})`;
+    return "Checksums passed";
   });
 
   const playedLine = $derived.by(() => {
@@ -292,6 +291,9 @@
         {/if}
       </div>
       <p class="line num">{playedLine}</p>
+      {#if view?.last_error}
+        <p class="line failure" title={view.last_error}>{view.last_error}</p>
+      {/if}
 
       <div class="buttons">
         <button type="button" class="ghost" disabled={picking} onclick={() => perform("set_cover")}>
@@ -326,7 +328,11 @@
 
       <div class="buttons">
         {#if actions.primary}
-          <button type="button" class="solid" onclick={() => perform(actions.primary as ActionId)}>
+          <button
+            type="button"
+            class={LINKS.has(actions.primary) ? "link" : "solid"}
+            onclick={() => perform(actions.primary as ActionId)}
+          >
             {LABEL[actions.primary]}
           </button>
         {/if}

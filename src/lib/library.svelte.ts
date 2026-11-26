@@ -31,6 +31,19 @@ export const libraryStore: { views: Record<GameId, LibraryView> } = $state({ vie
 export const coverCache: Record<GameId, string> = $state({});
 const loadingCovers = new Set<GameId>();
 const staleCovers = new Set<GameId>();
+/** Games whose cover fetch came back empty; not asked again until `has_cover` flips. */
+const emptyCovers = new Set<GameId>();
+
+/** The games whose cover should be fetched: has one, not cached, not known empty. */
+export function coversToLoad(
+  views: Record<GameId, LibraryView>,
+  cached: Record<GameId, string>,
+  empty: ReadonlySet<GameId>,
+): GameId[] {
+  return Object.entries(views)
+    .filter(([id, view]) => view.has_cover && !(id in cached) && !empty.has(id))
+    .map(([id]) => id);
+}
 
 /**
  * Fetches a game's cover into the cache. A failed fetch leaves the cache as it
@@ -47,8 +60,13 @@ export async function loadCover(id: GameId): Promise<void> {
       staleCovers.delete(id);
       try {
         const url = await api.libraryCover(id);
-        if (url === null) delete coverCache[id];
-        else coverCache[id] = url;
+        if (url === null) {
+          delete coverCache[id];
+          emptyCovers.add(id);
+        } else {
+          coverCache[id] = url;
+          emptyCovers.delete(id);
+        }
       } catch {
         // The tile falls back to the generated cover.
       }
@@ -63,9 +81,10 @@ export async function loadCover(id: GameId): Promise<void> {
  * has one and no cached copy, and drops the copy of a game that lost it.
  */
 export function syncCovers(views: Record<GameId, LibraryView>): void {
-  for (const [id, view] of Object.entries(views)) {
-    if (view.has_cover && !(id in coverCache)) void loadCover(id);
+  for (const id of emptyCovers) {
+    if (!views[id]?.has_cover) emptyCovers.delete(id);
   }
+  for (const id of coversToLoad(views, coverCache, emptyCovers)) void loadCover(id);
   for (const id of Object.keys(coverCache)) {
     if (!views[id]?.has_cover) delete coverCache[id];
   }

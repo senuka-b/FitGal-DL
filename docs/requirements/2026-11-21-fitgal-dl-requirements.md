@@ -208,7 +208,7 @@ Spec: `docs/specs/2026-11-26-library-install.md`. A finished, extracted game bec
 - **FR-38. Own file and actor (D2).** Library data lives in its own file `library.json` and its own actor (`fitgal-core::library`), not in `state.json` and not in the queue manager. It is written atomically; an unreadable file is set aside as `library.json.bad`.
 - **FR-39. One-way dependency (D3).** The app shell resolves a game's folder from the queue and passes it to the library. The library never calls the queue.
 - **FR-40. Checksums checked by the app (D4).** The check reads the lists in the repack's `MD5` folder and hashes the files itself (MD5, streamed, cancellable, with progress). The repack's own `.bat` or `.exe` checkers are never run. A listed path is only read when it stays inside the repack folder.
-- **FR-41. When the check runs (D5).** Verification starts by itself after an extraction finishes (setting `verify_after_extract`, default on) and never at app start (FR-23). **Check files** is always available by hand.
+- **FR-41. When the check runs (D5).** Verification starts by itself after an extraction finishes (setting `verify_after_extract`, default on) and never at app start (FR-23). **Check files** is available by hand until the game is installed.
 - **FR-42. Optional files and failures (D6).** A missing `fg-optional-*` file is skipped. Any other missing or differing file fails the check, and a failed check still offers **Install anyway**.
 - **FR-43. No checksum list (D7).** A game with no checksum list is **Ready** with `checked: false` and a plain note. Install is never blocked for it.
 - **FR-44. Linux runner (D8).** On Linux the runner is a Proton folder from Settings if set, else `wine64` or `wine` on `PATH`, else the plain failure "no Wine". On Windows the program runs directly. The prefix is `wine_prefix` from Settings, default `<app data>/wine-prefix`, and never `~/.wine`.
@@ -356,7 +356,7 @@ These are deliberately left open. Each is a time-boxed spike, and its result goe
 | **1 — Downloader** (this document) | Everything in §5–§9 |
 | 2 — Extraction | 7-Zip/unrar detection, auto-extract a game when all of its parts are done, progress, cleanup option |
 | 3 — Library and install (specified and built) | Install folder, executable detection, cover art, play time; checksum check and setup launch (B6, B7). Spec: `docs/specs/2026-11-26-library-install.md` |
-| 4 — Launcher | Run games. On Linux, run Windows games through Wine/Proton |
+| 4 — Launcher | Phase 3 already starts games minimally through Wine/Proton. Phase 4 adds per-game prefixes, launch options and the Dashboard |
 
 Phase 1 must keep `Game` as the central entity, so later phases add fields and modules rather than migrations of concept. The state file carries a `schema_version`.
 

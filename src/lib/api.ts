@@ -343,6 +343,8 @@ export interface LibraryView {
   repack: RepackView | null;
   /** Ranked executables found in the install folder. */
   candidates: string[];
+  /** Why the last attempt to start the game failed; `null` when none did. */
+  last_error: string | null;
 }
 
 /** `LibraryEvent`: externally tagged (one key per event). */

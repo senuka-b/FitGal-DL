@@ -761,6 +761,30 @@ async fn a_cover_can_be_set_read_and_cleared() {
 }
 
 #[tokio::test]
+async fn a_removed_cover_stays_removed_when_the_folder_is_scanned_again() {
+    let fx = fixture().await;
+    std::fs::write(fx.game_dir.path().join("Cover.PNG"), b"png").unwrap();
+    fx.probe().await;
+    assert!(fx.view().await.has_cover);
+    let saved = std::fs::read_to_string(fx.data.path().join(LIBRARY_FILE)).unwrap();
+    assert!(!saved.contains("cover_cleared"), "{saved}");
+
+    fx.handle.clear_cover(fx.game).await.unwrap();
+    fx.probe().await;
+    assert!(!fx.view().await.has_cover);
+    let saved = load_library(fx.data.path()).unwrap();
+    assert!(saved[&fx.game].cover_cleared);
+
+    // Picking a cover again lifts the block.
+    let picture = fx.data.path().join("art.png");
+    std::fs::write(&picture, b"not really a png").unwrap();
+    fx.handle.set_cover(fx.game, picture).await.unwrap();
+    let saved = load_library(fx.data.path()).unwrap();
+    assert!(!saved[&fx.game].cover_cleared);
+    assert!(saved[&fx.game].cover.is_some());
+}
+
+#[tokio::test]
 async fn set_cover_refuses_other_files_and_unknown_games() {
     let fx = fixture().await;
     let text = fx.data.path().join("notes.txt");
@@ -977,6 +1001,42 @@ async fn the_report_of_an_abandoned_setup_is_dropped_and_clears_the_orphan() {
     let slot = slot_of(&bare, game);
     assert_eq!(slot.entry.install, Install::Installed);
     assert_eq!(slot.orphan_setup, None);
+}
+
+#[tokio::test]
+async fn an_abandoned_setup_that_succeeded_still_gives_the_install_folder() {
+    let mut bare = bare_manager();
+    let game = GameId::new();
+    let slot = bare.manager.slots.entry(game).or_default();
+    slot.setup = Some(2);
+    slot.entry.install = Install::SettingUp { checked: false };
+    bare.manager.mark_installed(game);
+
+    let folder: PathBuf = bare.data.path().to_path_buf();
+    bare.manager
+        .handle_finished(setup_report(game, 2, 0, Some(folder.clone())));
+    let slot = slot_of(&bare, game);
+    assert_eq!(slot.entry.install, Install::Installed);
+    assert_eq!(slot.entry.install_folder, Some(folder));
+    assert_eq!(slot.orphan_setup, None);
+}
+
+#[tokio::test]
+async fn a_chosen_executable_is_kept_while_its_folder_is_missing() {
+    let data = TempDir::new().unwrap();
+    let mut slot = Slot::default();
+    slot.entry.executable_chosen = true;
+    slot.entry.install_folder = Some(data.path().join("unmounted"));
+    slot.entry.executable = Some(data.path().join("unmounted").join("game.exe"));
+    apply_detection(&mut slot);
+    assert!(slot.entry.executable_chosen);
+    assert!(slot.entry.executable.is_some());
+
+    // The folder is there but the executable is gone: the pick is dropped.
+    slot.entry.install_folder = Some(data.path().to_path_buf());
+    apply_detection(&mut slot);
+    assert!(!slot.entry.executable_chosen);
+    assert_eq!(slot.entry.executable, None);
 }
 
 #[tokio::test]

@@ -95,10 +95,18 @@ pub struct LibraryEntry {
     pub executable_chosen: bool,
     /// File name of the cover inside `<data>/covers/`.
     pub cover: Option<String>,
+    /// True once the user removed the cover: a cover found on disk is not taken again.
+    #[serde(skip_serializing_if = "is_false")]
+    pub cover_cleared: bool,
     /// Total play time in seconds.
     pub play_seconds: u64,
     /// When the game was last played, in Unix seconds.
     pub last_played: Option<u64>,
+}
+
+/// For `skip_serializing_if`: keeps the default out of `library.json`.
+fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 /// Reads an install state without ever failing the whole file: a state this

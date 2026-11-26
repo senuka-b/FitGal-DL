@@ -115,6 +115,7 @@ mod tests {
             executable: Some(PathBuf::from("/games/Some Game/game.exe")),
             executable_chosen: true,
             cover: Some("abc.png".to_owned()),
+            cover_cleared: true,
             play_seconds: 3720,
             last_played: Some(1_700_000_000),
         }

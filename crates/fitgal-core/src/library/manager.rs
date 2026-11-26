@@ -887,6 +887,7 @@ impl Manager {
         let name: String =
             cover::import_cover(path, &self.env.covers_dir, &key).map_err(cover_error)?;
         slot.entry.cover = Some(name);
+        slot.entry.cover_cleared = false;
         self.commit(game);
         Ok(())
     }
@@ -895,7 +896,10 @@ impl Manager {
         let Some(slot) = self.slots.get_mut(&game) else {
             return;
         };
+        // Whatever the cover was (picked or found), do not look for one again.
+        slot.entry.cover_cleared = true;
         let Some(name) = slot.entry.cover.take() else {
+            self.commit(game);
             return;
         };
         if let Err(error) = cover::remove_cover(&self.env.covers_dir, &name) {
@@ -1008,8 +1012,18 @@ impl Manager {
             return;
         };
         if slot.orphan_setup == Some(run) {
-            // The installer of an abandoned run ended: its result is no longer wanted.
             slot.orphan_setup = None;
+            // The installer of an abandoned run ended. Its result is not wanted,
+            // but the folder it made is still worth finding.
+            if let Some(folder) = found.folder.filter(|_| {
+                matches!(&result, Ok(ExitInfo { code: Some(0) }))
+                    && slot.entry.install_folder.is_none()
+            }) {
+                slot.entry.install_folder = Some(folder);
+                slot.candidates = found.candidates;
+                apply_detection(slot);
+                self.commit(game);
+            }
             return;
         }
         if slot.setup != Some(run) {
@@ -1092,7 +1106,7 @@ fn rescan(slot: &mut Slot, game: GameId, covers_dir: &Path) -> bool {
         .map_or(0, count_lists);
     refresh_candidates(slot);
 
-    if slot.entry.cover.is_none() {
+    if slot.entry.cover.is_none() && !slot.entry.cover_cleared {
         let mut dirs: Vec<PathBuf> = Vec::new();
         dirs.extend(slot.entry.install_folder.clone());
         dirs.extend(slot.repack.as_ref().map(|repack| repack.root.clone()));
@@ -1119,16 +1133,19 @@ fn refresh_candidates(slot: &mut Slot) {
 }
 
 /// Uses the best candidate as the executable, unless the user chose one that
-/// still exists.
+/// still exists. A chosen executable is also kept while its install folder is
+/// missing (an unmounted drive): only a folder that is there without it drops the pick.
 fn apply_detection(slot: &mut Slot) {
-    let chosen_still_there: bool = slot.entry.executable_chosen
-        && slot
+    if slot.entry.executable_chosen {
+        let exe_there: bool = slot.entry.executable.as_deref().is_some_and(Path::is_file);
+        let folder_there: bool = slot
             .entry
-            .executable
+            .install_folder
             .as_deref()
-            .is_some_and(|exe| exe.is_file());
-    if chosen_still_there {
-        return;
+            .is_some_and(Path::is_dir);
+        if exe_there || !folder_there {
+            return;
+        }
     }
     slot.entry.executable_chosen = false;
     slot.entry.executable = slot.candidates.first().cloned();

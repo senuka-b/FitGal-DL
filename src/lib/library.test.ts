@@ -1,7 +1,7 @@
 import { describe, it, expect } from "vitest";
 import type { Install, LibraryView } from "./api";
 import { formatLastPlayed, formatPlayTime, installActions, libraryLine } from "./library";
-import { applyLibraryEvent } from "./library.svelte";
+import { applyLibraryEvent, coversToLoad } from "./library.svelte";
 
 function view(install: Install, patch: Partial<LibraryView> = {}): LibraryView {
   return {
@@ -16,6 +16,7 @@ function view(install: Install, patch: Partial<LibraryView> = {}): LibraryView {
     playing: false,
     repack: { setup_name: "setup.exe", checksum_files: 2 },
     candidates: [],
+    last_error: null,
     ...patch,
   };
 }
@@ -202,5 +203,17 @@ describe("applyLibraryEvent", () => {
     const before = { g1: view({ state: "installed" }) };
     expect(applyLibraryEvent({}, { VerifyProgress: { game: "x", percent: 5 } })).toEqual({});
     expect(applyLibraryEvent(before, { VerifyProgress: { game: "g1", percent: 5 } })).toBe(before);
+  });
+});
+
+describe("coversToLoad", () => {
+  it("asks only for covers that exist, are not cached and did not come back empty", () => {
+    const views = {
+      a: view({ state: "installed" }, { game: "a", has_cover: true }),
+      b: view({ state: "installed" }, { game: "b", has_cover: true }),
+      c: view({ state: "installed" }, { game: "c", has_cover: true }),
+      d: view({ state: "installed" }, { game: "d", has_cover: false }),
+    };
+    expect(coversToLoad(views, { b: "data:x" }, new Set(["c"]))).toEqual(["a"]);
   });
 });
