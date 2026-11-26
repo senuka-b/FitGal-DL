@@ -1,1 +1,206 @@
-//! Placeholder, filled in by a later extraction task.
+//! A scriptable [`Extractor`] for tests: no child process, just recorded
+//! calls and canned results.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use futures::FutureExt;
+use futures::future::BoxFuture;
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+use super::output::failure_message;
+use super::{ExtractError, ExtractFailure, ExtractJob, Extractor, Password, ToolRef, Tools};
+
+/// What the fake was asked to extract.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ExtractJobRecord {
+    pub tool: ToolRef,
+    pub first_volume: PathBuf,
+    pub output_dir: PathBuf,
+    pub password: Option<Password>,
+}
+
+#[derive(Default)]
+struct Script {
+    tools: Tools,
+    failure: Option<ExtractFailure>,
+    free_space: Option<u64>,
+    unpacked_size: Option<u64>,
+    hold: bool,
+    percents: Vec<u8>,
+    calls: Vec<ExtractJobRecord>,
+}
+
+/// A fake extractor; clones share their script and call log.
+#[derive(Clone, Default)]
+pub(crate) struct FakeExtractor {
+    script: Arc<Mutex<Script>>,
+}
+
+impl FakeExtractor {
+    /// A fake with no tools, plenty of free space and no scripted failure.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// A fake whose `tools()` returns `tools`.
+    pub fn with_tools(tools: Tools) -> Self {
+        let fake = Self::new();
+        fake.lock().tools = tools;
+        fake
+    }
+
+    /// Makes every `extract` fail with `reason`.
+    pub fn fail_with(&self, reason: ExtractFailure) {
+        self.lock().failure = Some(reason);
+    }
+
+    /// Sets what `free_space` reports.
+    pub fn set_free_space(&self, bytes: u64) {
+        self.lock().free_space = Some(bytes);
+    }
+
+    /// Sets what `unpacked_size` reports.
+    pub fn set_unpacked_size(&self, size: Option<u64>) {
+        self.lock().unpacked_size = size;
+    }
+
+    /// Every `extract` call so far, in order.
+    pub fn calls(&self) -> Vec<ExtractJobRecord> {
+        self.lock().calls.clone()
+    }
+
+    /// Makes `extract` wait for its token, then fail with `cancelled`.
+    pub fn hold_until_cancelled(&self) {
+        self.lock().hold = true;
+    }
+
+    /// The percentages every `extract` sends before it finishes.
+    pub fn percents(&self, percents: Vec<u8>) {
+        self.lock().percents = percents;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Script> {
+        // A poisoned script only means another test thread panicked.
+        self.script.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+impl Extractor for FakeExtractor {
+    fn tools(&self) -> Tools {
+        self.lock().tools.clone()
+    }
+
+    fn unpacked_size<'a>(
+        &'a self,
+        _tool: &'a ToolRef,
+        _first_volume: &'a Path,
+        _password: Option<&'a Password>,
+    ) -> BoxFuture<'a, Result<Option<u64>, ExtractError>> {
+        let size = self.lock().unpacked_size;
+        async move { Ok(size) }.boxed()
+    }
+
+    fn extract(
+        &self,
+        job: ExtractJob,
+        progress: mpsc::UnboundedSender<u8>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<(), ExtractError>> {
+        let (percents, hold, failure) = {
+            let mut script = self.lock();
+            script.calls.push(ExtractJobRecord {
+                tool: job.tool,
+                first_volume: job.first_volume,
+                output_dir: job.output_dir,
+                password: job.password,
+            });
+            (script.percents.clone(), script.hold, script.failure)
+        };
+        async move {
+            for p in percents {
+                let _ = progress.send(p);
+            }
+            if hold {
+                cancel.cancelled().await;
+                return Err(ExtractError::cancelled());
+            }
+            match failure {
+                Some(reason) => Err(ExtractError {
+                    reason,
+                    message: failure_message(reason, ""),
+                }),
+                None => Ok(()),
+            }
+        }
+        .boxed()
+    }
+
+    fn free_space(&self, _path: &Path) -> io::Result<u64> {
+        Ok(self.lock().free_space.unwrap_or(u64::MAX))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::extract::ToolKind;
+
+    fn job() -> ExtractJob {
+        ExtractJob {
+            tool: ToolRef {
+                kind: ToolKind::SevenZip,
+                path: PathBuf::from("7z"),
+            },
+            first_volume: PathBuf::from("/g/a.7z.001"),
+            output_dir: PathBuf::from("/g/out"),
+            password: Some(Password::new("pw".into())),
+        }
+    }
+
+    #[tokio::test]
+    async fn fake_records_jobs_and_emits_scripted_percents() {
+        let fake = FakeExtractor::new();
+        fake.percents(vec![10, 60, 100]);
+        fake.set_free_space(777);
+        fake.set_unpacked_size(Some(42));
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        fake.extract(job(), tx, CancellationToken::new())
+            .await
+            .unwrap();
+        let mut got = Vec::new();
+        while let Some(p) = rx.recv().await {
+            got.push(p);
+        }
+        assert_eq!(got, vec![10, 60, 100]);
+        let calls = fake.calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].first_volume, PathBuf::from("/g/a.7z.001"));
+        assert_eq!(fake.free_space(Path::new("/")).unwrap(), 777);
+        let tool = job().tool;
+        assert_eq!(
+            fake.unpacked_size(&tool, Path::new("x"), None).await,
+            Ok(Some(42))
+        );
+
+        let failing = FakeExtractor::with_tools(Tools::default());
+        failing.fail_with(ExtractFailure::Corrupt);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let err = failing
+            .extract(job(), tx, CancellationToken::new())
+            .await
+            .unwrap_err();
+        assert_eq!(err.reason, ExtractFailure::Corrupt);
+
+        let held = FakeExtractor::new();
+        held.hold_until_cancelled();
+        let cancel = CancellationToken::new();
+        let (tx, _rx) = mpsc::unbounded_channel();
+        let c2 = cancel.clone();
+        tokio::spawn(async move { c2.cancel() });
+        let err = held.extract(job(), tx, cancel).await.unwrap_err();
+        assert_eq!(err, ExtractError::cancelled());
+    }
+}

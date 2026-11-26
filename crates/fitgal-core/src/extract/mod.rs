@@ -1,8 +1,9 @@
-//! Unpacking finished downloads: shared types, archive-set grouping and
-//! detection of the system 7-Zip / unrar.
+//! Unpacking finished downloads: shared types, archive-set grouping,
+//! detection of the system 7-Zip / unrar and the [`Extractor`] that runs them.
 
 pub mod detect;
-pub mod fake;
+#[cfg(test)]
+pub(crate) mod fake;
 pub mod fs_ops;
 pub mod output;
 pub mod run;
@@ -10,9 +11,15 @@ pub mod sets;
 pub mod tool;
 
 use std::fmt;
-use std::path::PathBuf;
+use std::io;
+use std::path::{Path, PathBuf};
 
+use futures::future::BoxFuture;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc;
+use tokio_util::sync::CancellationToken;
+
+pub use tool::ToolExtractor;
 
 pub use detect::{Tools, find_tools, find_tools_on_system};
 pub use sets::{ArchiveKind, ArchiveSet, archive_sets};
@@ -125,6 +132,66 @@ pub struct ToolRef {
     pub kind: ToolKind,
     /// Where it lives.
     pub path: PathBuf,
+}
+
+/// A failed extraction: the machine-readable reason and the plain-words text.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("{message}")]
+pub struct ExtractError {
+    /// Machine-readable reason.
+    pub reason: ExtractFailure,
+    /// Plain-words text for the UI.
+    pub message: String,
+}
+
+impl ExtractError {
+    /// The error an [`Extractor::extract`] returns when its token was cancelled.
+    pub fn cancelled() -> ExtractError {
+        ExtractError {
+            reason: ExtractFailure::Other,
+            message: "cancelled".to_string(),
+        }
+    }
+}
+
+/// One archive set to unpack.
+#[derive(Debug, Clone)]
+pub struct ExtractJob {
+    /// The program to run.
+    pub tool: ToolRef,
+    /// First volume of the set (or the archive itself).
+    pub first_volume: PathBuf,
+    /// Folder the files are unpacked into.
+    pub output_dir: PathBuf,
+    /// Password, if the user gave one.
+    pub password: Option<Password>,
+}
+
+/// Runs extraction programs. Boxed futures keep it object-safe so the queue
+/// can hold an `Arc<dyn Extractor>`; tests use a fake.
+pub trait Extractor: Send + Sync {
+    /// The programs found right now (detection runs on each call).
+    fn tools(&self) -> Tools;
+
+    /// Total unpacked size of a set, or `None` when the listing does not say.
+    fn unpacked_size<'a>(
+        &'a self,
+        tool: &'a ToolRef,
+        first_volume: &'a Path,
+        password: Option<&'a Password>,
+    ) -> BoxFuture<'a, Result<Option<u64>, ExtractError>>;
+
+    /// Unpacks one set, sending increasing percentages (0 to 100). When
+    /// `cancel` fires the child is killed and the error says `cancelled`.
+    fn extract(
+        &self,
+        job: ExtractJob,
+        progress: mpsc::UnboundedSender<u8>,
+        cancel: CancellationToken,
+    ) -> BoxFuture<'_, Result<(), ExtractError>>;
+
+    /// Bytes available to this user on the disk holding `path`.
+    fn free_space(&self, path: &Path) -> io::Result<u64>;
 }
 
 #[cfg(test)]
