@@ -43,7 +43,7 @@ describe("rangeTo", () => {
     expect([...rangeTo(order, "d", "b", true)].sort()).toEqual(["b", "c", "d"]);
   });
 
-  it("sets the range to the clicked row's new state", () => {
+  it("returns the covered ids whatever `on` is", () => {
     // The caller passes the current checked set through its own merge; rangeTo
     // returns only the ids it covers, `on` tells whether they are added or removed.
     expect([...rangeTo(order, "a", "c", false)].sort()).toEqual(["a", "b", "c"]);
@@ -77,7 +77,7 @@ describe("toggle", () => {
 });
 
 describe("allState", () => {
-  it("is none for an empty selection or an empty list", () => {
+  it("is none when nothing is checked or the list is empty", () => {
     expect(allState(order, new Set())).toBe("none");
     expect(allState([], new Set())).toBe("none");
   });
@@ -92,7 +92,7 @@ describe("allState", () => {
 });
 
 describe("setAll and prune", () => {
-  it("selects every row or none", () => {
+  it("checks every row or none", () => {
     expect([...setAll(order, true)]).toEqual(order);
     expect(setAll(order, false).size).toBe(0);
   });

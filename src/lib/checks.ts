@@ -27,7 +27,7 @@ export function rangeTo(order: string[], anchor: string | null, id: string, on: 
   return new Set(order.slice(first, last + 1));
 }
 
-/** State of a select-all box: no row checked, some, or every row of `order`. */
+/** State of a check-all box: no row checked, some, or every row of `order`. */
 export function allState(order: string[], checked: ReadonlySet<string>): "none" | "some" | "all" {
   const count = order.filter((id) => checked.has(id)).length;
   if (count === 0) return "none";
