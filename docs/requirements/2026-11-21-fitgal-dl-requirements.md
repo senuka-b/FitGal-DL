@@ -295,7 +295,7 @@ The visual direction is locked: **"A + B" mockup (owner)**. The mockups are kept
   - The sidebar entry turns amber.
   - The main panel shows one sentence and a "Show browser" button.
   - An OS notification is sent.
-- **Motion.** Short (≤150 ms) and functional only. `prefers-reduced-motion` is respected.
+- **Motion.** Up to 300 ms, game-feel allowed: panel slide, selection glow, bar smoothing, completion flash and staggered entry. One ambient sheen loop is allowed on active bars only. Everything is off under `prefers-reduced-motion`. Details: `docs/specs/2026-11-26-ui-polish.md`.
 - **Keyboard:**
   - `Ctrl+V` opens the paste dialog.
   - `Space` pauses or resumes the selected game.

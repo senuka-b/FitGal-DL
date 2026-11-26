@@ -23,6 +23,7 @@
 - Surfaces: background `#0a0c0d`, sidebar `#07080a`, selected row `#12171a`, rules `#171a1f`/`#182022`, body text `#e8e6e1`, muted text in `#6d737c`–`#9fb0ad` (only values that pass 4.5:1). Focus ring `#d8efe9`, 2px, on every control.
 - Anti-goals: no purple/blue-violet gradients, no glass/blur, no eyebrow labels, no emoji icons, no generic rounded cards with drop shadows, no gradients except the cover fade and one radial glow. Every status keeps its word next to its colour.
 - Motion ≤150 ms, functional only (bar widths, row action fade, dialog open); none under `prefers-reduced-motion`.
+  - Superseded: the motion rule is now up to 300 ms with game-feel motion, see `docs/specs/2026-11-26-ui-polish.md` §3 and §4.
 - `font-variant-numeric: tabular-nums` on every figure.
 - Network: font download once (< 2 MB) in Task 5; manual checks ≤ 100 MB per session using only `.superpowers/sdd/app-shell/test-links.txt`.
 - Never name the private reference anywhere tracked. Never commit `CLAUDE.md`, `AGENTS.md`, `.claude/`, `.trail/`, `.superpowers/`, `.mcp.json`, `graphify-out/`, `guide.html`, `guide-assets/`. Commit by explicit path (`git add <paths>`), never `git add -A`/`.`.
