@@ -6,9 +6,11 @@
      --text 15.72, --text-muted 7.66, --text-faint 5.53, --focus 16.28,
      --st-*-text: downloading 11.48, resolving 9.91, queued 8.26, paused 6.21,
                   done 11.92, waiting 9.21, scheduled 7.7, failed 7.53. All pass AA (4.5).
-   --game-edge (65% game, 35% --bg) against --bg, for the allowed game colours
-   (gameAccent has fixed lightness and chroma): lightest-contrast #6cc185 4.33,
-   darkest-contrast #e989a3 3.91, neutral fallback #8a9299 3.22. All pass 3:1. */
+   --game-edge (65% game, 35% --bg) measured against --bg only, for the allowed
+   game colours (gameAccent has fixed lightness and chroma): lightest-contrast
+   #6cc185 4.33, darkest-contrast #e989a3 3.91, neutral fallback #8a9299 3.22.
+   All pass 3:1 on --bg. Not measured on --bg-selected (dialogs, selected
+   entries): the neutral fallback is about 2.97 there, just under 3:1. */
 :root {
   color-scheme: dark;
 
@@ -72,10 +74,19 @@
   --dur-mid: 220ms;
   --dur-slow: 300ms;
   --ease-out: cubic-bezier(0.2, 0.7, 0.2, 1);
+}
 
-  /* Game-colour edges. `--game` is set by the context wrapper in App.svelte or
-     inline per component. --game-edge is for controls, --game-faint for
-     decorative frames. */
+/* Game-colour edges. They are derived from `--game`, which is set per subtree
+   (App.svelte context wrapper, or inline on an entry or panel). A custom
+   property that references var() is resolved where it is declared, then
+   inherited as a value. Declared on :root it would resolve against :root's
+   own (undefined) --game and every use would be invalid, so they are declared
+   on every element (and pseudo-element) and each one derives from the --game
+   it inherited. --game-edge is for controls, --game-faint for decorative
+   frames. */
+*,
+*::before,
+*::after {
   --game-edge: color-mix(in srgb, var(--game) 65%, var(--bg));
   --game-faint: color-mix(in srgb, var(--game) 30%, transparent);
 }

@@ -135,7 +135,7 @@
     box-shadow: inset 0 0 0 1px var(--st-waiting);
   }
 
-  /* Selection stripe in the game colour. */
+  /* Selection stripe in the game colour; amber on a waiting entry. */
   .entry.selected::before {
     content: "";
     position: absolute;
@@ -144,6 +144,10 @@
     bottom: 0;
     width: 3px;
     background: var(--game);
+  }
+
+  .entry.selected.waiting::before {
+    background: var(--st-waiting);
   }
 
   /* The cover tile's outline is the game's status colour; dimmer when not selected. */

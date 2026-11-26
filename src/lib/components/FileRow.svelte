@@ -74,6 +74,7 @@
 <li
   class="row"
   class:failed={key === "failed"}
+  class:waiting={key === "waiting"}
   style="--status: var(--st-{key}); --status-text: var(--st-{key}-text)"
 >
   <span class="dot" aria-hidden="true"></span>
@@ -104,9 +105,9 @@
     font-size: var(--fs-body);
   }
 
-  /* Hover and keyboard focus add a faint game-colour outline; a failed row keeps its red edge alone. */
-  .row:not(.failed):hover,
-  .row:not(.failed):focus-within {
+  /* Hover and keyboard focus add a faint game-colour outline; failed (red) and waiting (amber) rows never get a game-colour edge. */
+  .row:not(.failed, .waiting):hover,
+  .row:not(.failed, .waiting):focus-within {
     outline: 1px solid var(--game-faint);
     outline-offset: -1px;
   }

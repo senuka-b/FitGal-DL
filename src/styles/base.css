@@ -79,7 +79,7 @@ button:disabled {
 
 /* Secondary buttons (dialogs, toolbars): a 1px game-colour edge, full game
    colour on hover. Primary, amber and red buttons have their own rules. The
-   edge reaches 3:1 on the dialog and page backgrounds (see tokens.css). */
+   edge reaches 3:1 on --bg (see tokens.css for what was measured). */
 button.secondary {
   flex: none;
   padding: var(--sp-2) var(--sp-4);
