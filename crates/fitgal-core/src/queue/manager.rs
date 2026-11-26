@@ -613,7 +613,7 @@ where
     /// file until the delete is done, so the restart cannot race it.
     fn redownload_idle(&mut self, id: FileId) {
         if let Some(destination) = self.destination_of(id) {
-            self.delete_in_background(destination);
+            self.delete_in_background(destination, false);
         }
         let Some((_, file)) = self.find_file_mut(id) else {
             return;
@@ -700,7 +700,7 @@ where
         file.attempts = 0;
         file.last_error = None;
         if let Some(destination) = old_destination {
-            self.delete_in_background(destination);
+            self.delete_in_background(destination, true);
         }
         self.file_updated(id);
         if let Some(game) = self.games.iter().find(|game| game.id == game_id) {
@@ -866,7 +866,7 @@ where
     /// deleted in the background.
     fn remove_idle(&mut self, id: FileId, delete_files: bool) {
         if delete_files && let Some(destination) = self.destination_of(id) {
-            self.delete_in_background(destination);
+            self.delete_in_background(destination, false);
         }
         let mut changed: Option<GameId> = None;
         for game in &mut self.games {
@@ -1241,15 +1241,16 @@ where
             .is_some_and(|destination| self.deleting.contains_key(&destination.final_path()))
     }
 
-    /// Deletes a file's `.part` and finished files on a detached task, so a
-    /// slow disk never stalls the manager loop. The path is remembered until
-    /// the task reports back (see [`Manager::delete_finished`]).
-    fn delete_in_background(&mut self, destination: Destination) {
+    /// Deletes a file's `.part` (and, unless `parts_only`, its finished file)
+    /// on a detached task, so a slow disk never stalls the manager loop. The
+    /// path is remembered until the task reports back (see
+    /// [`Manager::delete_finished`]).
+    fn delete_in_background(&mut self, destination: Destination, parts_only: bool) {
         let key: PathBuf = destination.final_path();
         *self.deleting.entry(key.clone()).or_insert(0) += 1;
         let done: mpsc::UnboundedSender<PathBuf> = self.deleted_sender.clone();
         tokio::spawn(async move {
-            delete_downloaded_files(&destination).await;
+            delete_downloaded_files(&destination, parts_only).await;
             // The manager only stops after every delete has reported.
             let _ = done.send(key);
         });
@@ -1515,9 +1516,15 @@ async fn adopt_final_file(destination: &Destination) -> Result<Option<u64>, Down
     Ok(None)
 }
 
-/// Deletes the `.part` and finished files. A missing file is not an error.
-async fn delete_downloaded_files(destination: &Destination) {
-    for path in [destination.part_path(), destination.final_path()] {
+/// Deletes the `.part` and, unless `parts_only`, the finished file. A missing
+/// file is not an error.
+async fn delete_downloaded_files(destination: &Destination, parts_only: bool) {
+    let paths: Vec<PathBuf> = if parts_only {
+        vec![destination.part_path()]
+    } else {
+        vec![destination.part_path(), destination.final_path()]
+    };
+    for path in paths {
         match tokio::fs::remove_file(&path).await {
             Ok(()) => {}
             Err(error) if error.kind() == ErrorKind::NotFound => {}

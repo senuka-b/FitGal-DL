@@ -2192,6 +2192,34 @@ async fn replace_link_with_a_different_name_clears_bytes_and_deletes_the_old_par
 }
 
 #[tokio::test]
+async fn replace_link_of_a_destination_exists_file_deletes_only_the_old_part() {
+    let dir = TempDir::new().unwrap();
+    let folder = game_dir(dir.path(), "g");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.rar.part"), [0u8; 70]).unwrap();
+    std::fs::write(folder.join("a.rar"), [9u8; 30]).unwrap();
+    write_state(
+        &dir,
+        &[game_holding(
+            &folder,
+            FileStatus::Failed(FailReason::DestinationExists),
+            Some(100),
+        )],
+    );
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    let before = rig.queue.snapshot().await.unwrap();
+    let id: FileId = id_of(&before, "a.rar");
+
+    let result = rig.queue.replace_link(id, link_to("newid", "b.rar")).await;
+
+    assert_eq!(result, Ok(()));
+    wait_until_gone(&folder.join("a.rar.part")).await;
+    settle().await;
+    assert_eq!(std::fs::read(folder.join("a.rar")).unwrap(), vec![9u8; 30]);
+    rig.queue.shutdown().await.unwrap();
+}
+
+#[tokio::test]
 async fn replace_link_with_the_same_name_but_unknown_total_restarts_from_zero() {
     let dir = TempDir::new().unwrap();
     let fetcher = FakeFetcher::new().script("a.rar", vec![serve(100)]);
