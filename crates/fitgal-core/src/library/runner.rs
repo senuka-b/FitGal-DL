@@ -322,6 +322,41 @@ mod tests {
     }
 
     #[test]
+    fn wine_spec_with_non_ascii_exe_path() {
+        let r = Runner::Wine {
+            wine: "/usr/bin/wine".into(),
+            prefix: "/pre fix".into(),
+        };
+        let exe = Path::new("/Spiele/Ünï cödé/spiel.exe");
+        let s = RunSpec::for_program(&r, exe, None);
+        assert_eq!(s.args, vec![exe.as_os_str().to_owned()]);
+        assert_eq!(s.cwd, Path::new("/Spiele/Ünï cödé"));
+    }
+
+    #[test]
+    fn proton_spec_with_spaces_and_non_ascii_paths() {
+        let r = Runner::Proton {
+            proton: "/pr oton/proton".into(),
+            prefix: "/my prefix/Ünï".into(),
+        };
+        let exe = Path::new("/My Games/Ünï cödé/x.exe");
+        let s = RunSpec::for_program(&r, exe, None);
+        assert_eq!(
+            s.args,
+            vec![OsString::from("run"), exe.as_os_str().to_owned()]
+        );
+        assert_eq!(
+            s.env[0],
+            (
+                "STEAM_COMPAT_DATA_PATH".to_string(),
+                OsString::from("/my prefix/Ünï")
+            )
+        );
+        assert_eq!(s.prepare, Some(PathBuf::from("/my prefix/Ünï")));
+        assert_eq!(s.cwd, Path::new("/My Games/Ünï cödé"));
+    }
+
+    #[test]
     fn proton_spec_with_and_without_home() {
         let home = tempfile::tempdir().unwrap();
         let r = Runner::Proton {
@@ -406,13 +441,41 @@ mod tests {
     #[cfg(unix)]
     mod process {
         use super::*;
-        use std::os::unix::fs::PermissionsExt;
 
+        /// Write a shell script; tests run it as `/bin/sh <script>` so the
+        /// fresh file is never exec'd (avoids ETXTBSY under parallel forks).
         fn script(dir: &Path, body: &str) -> PathBuf {
             let p = dir.join("prog.sh");
-            std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::fs::write(&p, format!("{body}\n")).unwrap();
             p
+        }
+
+        #[tokio::test]
+        async fn argument_with_space_and_non_ascii_is_one_argument() {
+            let d = tempfile::tempdir().unwrap();
+            let prog = script(
+                d.path(),
+                "printf '%s' \"$1\" > arg.txt\nprintf '%s' \"$#\" > count.txt",
+            );
+            let tricky = "/My Games/Ünï cödé/x.exe";
+            let spec = RunSpec {
+                program: "/bin/sh".into(),
+                args: vec![prog.into_os_string(), OsString::from(tricky)],
+                env: vec![],
+                cwd: d.path().to_path_buf(),
+                prepare: None,
+            };
+            // "$1" is the tricky path because the script is `$0`.
+            let info = TokioRunner.run(spec).await.unwrap();
+            assert_eq!(info.code, Some(0));
+            assert_eq!(
+                std::fs::read_to_string(d.path().join("arg.txt")).unwrap(),
+                tricky
+            );
+            assert_eq!(
+                std::fs::read_to_string(d.path().join("count.txt")).unwrap(),
+                "1"
+            );
         }
 
         #[tokio::test]
@@ -426,8 +489,8 @@ mod tests {
             );
             let prepare = d.path().join("made/prefix");
             let spec = RunSpec {
-                program: prog,
-                args: vec![],
+                program: "/bin/sh".into(),
+                args: vec![prog.into_os_string()],
                 env: vec![("FG_TEST".into(), "hello".into())],
                 cwd: work.clone(),
                 prepare: Some(prepare.clone()),

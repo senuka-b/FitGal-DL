@@ -144,12 +144,14 @@ pub fn rank_executables(folder: &Path, game_name: &str) -> Vec<PathBuf> {
             Reverse(a.size),
             a.depth,
             &a.file_name,
+            &a.path,
         )
             .cmp(&(
                 Reverse(b.name_match),
                 Reverse(b.size),
                 b.depth,
                 &b.file_name,
+                &b.path,
             ))
     });
     found.truncate(MAX_RESULTS);
@@ -268,6 +270,32 @@ mod tests {
         put(d.path(), "game.exe", 1);
         std::os::unix::fs::symlink(d.path(), d.path().join("loop")).unwrap();
         assert_eq!(names(&rank_executables(d.path(), "x")), ["game.exe"]);
+    }
+
+    #[test]
+    fn entry_cap_cuts_deeper_levels_first() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "shallow.exe", 1);
+        let junk = d.path().join("junk");
+        fs::create_dir(&junk).unwrap();
+        for i in 0..=MAX_ENTRIES {
+            fs::write(junk.join(format!("f{i}.txt")), "").unwrap();
+        }
+        // Listed after the junk folder was queued; reached only past the cap.
+        put(d.path(), "junk/sub/deep.exe", 1);
+        assert_eq!(names(&rank_executables(d.path(), "x")), ["shallow.exe"]);
+    }
+
+    #[test]
+    fn equal_candidates_order_by_full_path() {
+        let d = tempfile::tempdir().unwrap();
+        put(d.path(), "b/same.exe", 5);
+        put(d.path(), "a/same.exe", 5);
+        let r = rank_executables(d.path(), "zzzz");
+        assert_eq!(
+            r,
+            [d.path().join("a/same.exe"), d.path().join("b/same.exe")]
+        );
     }
 
     #[test]

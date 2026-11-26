@@ -13,14 +13,19 @@ pub const COVER_EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "webp", "gif", "bm
 const COVER_STEMS: &[&str] = &["cover", "folder", "poster", "boxart"];
 const MAX_COVER_BYTES: u64 = 8 * 1024 * 1024;
 
+/// Why a cover could not be used.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CoverError {
+    /// The file's extension is not an allowed image type.
     #[error("That file is not a supported image (png, jpg, webp, gif or bmp).")]
     NotAnImage,
+    /// The file is over the size limit.
     #[error("That image is larger than 8 MiB.")]
     TooLarge,
+    /// The path is not a regular file.
     #[error("That is not a file.")]
     NotAFile,
+    /// Reading or copying failed; carries the system's message.
     #[error("Could not use the cover: {0}")]
     Io(String),
 }
