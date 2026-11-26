@@ -413,3 +413,59 @@ fn download_file_future_is_send() {
 
     assert_send(&future);
 }
+
+#[tokio::test]
+async fn replaced_flag_keeps_the_new_total_for_later_attempts() {
+    const NEW_CONTENT: &[u8] = b"abcdefghijklmnopqrst";
+    let server = MockServer::start().await;
+    // Attempt 1: the resume from byte 4 meets a 20-byte file, so the engine
+    // restarts from zero and the body ends after 4 bytes.
+    Mock::given(method("GET"))
+        .and(header("range", "bytes=4-"))
+        .respond_with(partial("bytes 4-19/20", &NEW_CONTENT[4..]))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(no_range())
+        .respond_with(partial("bytes 0-19/20", &NEW_CONTENT[..4]))
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    // Attempt 2 must compare against 20, not the old 10, and so resume.
+    Mock::given(method("GET"))
+        .and(header("range", "bytes=4-"))
+        .respond_with(partial("bytes 4-19/20", &NEW_CONTENT[4..]))
+        .mount(&server)
+        .await;
+    let dir = TempDir::new().unwrap();
+    let mut destination = destination(&dir);
+    destination.known_total = Some(10);
+    destination.restart_on_size_change = true;
+    std::fs::create_dir_all(&destination.folder).unwrap();
+    std::fs::write(destination.part_path(), b"0123").unwrap();
+    let mut resolver = FakeResolver::pointing_at(&server);
+    let fetcher = ReqwestFetcher::new().unwrap();
+    let (sender, _receiver) = watch::channel(Progress::default());
+
+    let result = download_file(
+        &mut resolver,
+        &fetcher,
+        &link(),
+        &destination,
+        &tiny_policy(),
+        &CancellationToken::new(),
+        &sender,
+    )
+    .await;
+
+    assert!(
+        matches!(result, Ok(DownloadOutcome::Done { total: 20, .. })),
+        "{result:?}"
+    );
+    assert_eq!(
+        std::fs::read(destination.final_path()).unwrap(),
+        NEW_CONTENT
+    );
+    assert_eq!(resolver.calls, 2);
+}

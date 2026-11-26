@@ -2,7 +2,10 @@
      starts unchecked every time the dialog opens, and Cancel has focus first. -->
 <script lang="ts">
   import * as api from "../api";
+  import { coversWholeGame, filesOf, libraryHasState, removeText } from "../ui";
+  import { libraryStore } from "../library.svelte";
   import type { RemoveRequest, Run } from "../ui";
+  import type { Target } from "../api";
   import Modal from "./Modal.svelte";
 
   interface Props {
@@ -18,6 +21,9 @@
   /** True while the remove command runs, so a second click cannot send it twice. */
   let busy = $state(false);
 
+  /** The ids of a file-set request, else null. */
+  const fileSet = $derived(request === null ? null : filesOf(request.target));
+
   // A new request always starts with the box unchecked.
   $effect(() => {
     if (request !== null) deleteFiles = false;
@@ -27,27 +33,58 @@
   async function confirm(): Promise<void> {
     if (request === null || busy) return;
     const { target } = request;
+    const files = fileSet;
     busy = true;
     try {
-      await run(() => api.remove(target, deleteFiles));
+      await run(() =>
+        files !== null
+          ? api.bulkAction({ remove: { delete_files: deleteFiles } }, { files })
+          : api.remove(target as Target, deleteFiles),
+      );
     } finally {
       busy = false;
     }
+    close();
+  }
+
+  /** Closes the dialog with the switch put back off, so it cannot stay on between opens. */
+  function close(): void {
+    deleteFiles = false;
     onClose();
   }
 </script>
 
-<Modal open={request !== null} label="Remove" {onClose}>
+<Modal open={request !== null} label="Remove" onClose={close}>
   {#if request}
     <div class="form">
-      <h2>Remove {request.name}?</h2>
-      <label class="check">
-        <input type="checkbox" bind:checked={deleteFiles} />
-        <span>Also delete downloaded files</span>
-      </label>
+      {#if fileSet && request.game}
+        {@const text = removeText(
+          fileSet.length,
+          coversWholeGame(fileSet.length, request.game.fileCount()),
+          request.game.name,
+          request.name,
+          libraryHasState(libraryStore.views[request.game.id]),
+        )}
+        <h2>{text.title}</h2>
+        {#if text.warning}
+          <p class="note">{text.warning}</p>
+        {/if}
+        <label class="check">
+          <input type="checkbox" bind:checked={deleteFiles} />
+          <span>Also delete the files from disk</span>
+        </label>
+        <p class="note" aria-live="polite">{deleteFiles ? text.deletes : text.keeps}</p>
+      {:else}
+        <h2>Remove {request.name}?</h2>
+        <label class="check">
+          <input type="checkbox" bind:checked={deleteFiles} />
+          <span>Also delete downloaded files</span>
+        </label>
+      {/if}
+
       <div class="buttons">
         <!-- svelte-ignore a11y_autofocus -->
-        <button type="button" class="secondary" autofocus onclick={onClose}>Cancel</button>
+        <button type="button" class="secondary" autofocus onclick={close}>Cancel</button>
         <button type="button" class="danger" disabled={busy} onclick={() => void confirm()}>
           Remove
         </button>
@@ -76,6 +113,11 @@
     display: flex;
     align-items: center;
     gap: var(--sp-2);
+    color: var(--text-muted);
+  }
+
+  .note {
+    margin: 0;
     color: var(--text-muted);
   }
 

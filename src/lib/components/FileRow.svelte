@@ -1,9 +1,11 @@
-<!-- One file in the list: status dot, name, thin bar, status text and the
-     actions that fit its state. Actions are always in the DOM (so Tab reaches
-     them) but only drawn on hover or keyboard focus, on top of the bar. -->
+<!-- One file in the list: check box, status dot, name with its link, thin bar,
+     status text and the actions that fit its state. Actions are always in the
+     DOM (so Tab reaches them) but only drawn on hover or keyboard focus, on top
+     of the bar. REPLACE LINK opens a small form under the row. -->
 <script lang="ts">
   import * as api from "../api";
   import type { FileStatus, FileView } from "../api";
+  import { linkCopyText, linkUrl } from "../checks";
   import { becameDone, prefersReducedMotion, staggerDelayMs } from "../motion";
   import { fileActions, fileStatusKey, fileStatusText } from "../status";
   import type { FileAction } from "../status";
@@ -21,9 +23,20 @@
     opensAt: string | null;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
+    /** Whether the row's check box is on. */
+    checked: boolean;
+    /** The check box was clicked; `shift` extends the range from the anchor. */
+    onCheck: (id: string, shift: boolean) => void;
+    /** Whether this row's replace-link form is open (one row at a time, kept by the list). */
+    replacing: boolean;
+    onReplaceOpen: (id: string) => void;
+    onReplaceClose: () => void;
   }
 
-  let { file, index, speed, opensAt, run, onRemove }: Props = $props();
+  let { file, index, speed, opensAt, run, onRemove, checked, onCheck, replacing, onReplaceOpen, onReplaceClose }: Props =
+    $props();
+
+  let row: HTMLLIElement;
 
   // The status this row last saw; null until the first render, so a row that
   // mounts already done (first render, snapshot load, game switch) never flashes.
@@ -59,6 +72,8 @@
     retry: "RETRY",
     redownload: "REDOWNLOAD",
     remove: "REMOVE",
+    copyLink: "COPY LINK",
+    replaceLink: "REPLACE LINK",
     copyError: "COPY ERROR",
   };
 
@@ -79,13 +94,95 @@
         void run(() => api.redownload(target));
         break;
       case "remove":
-        onRemove({ target, name: file.filename });
+        onRemove({ target: { files: [file.id] }, name: file.filename });
+        break;
+      case "copyLink":
+        void run(() => api.copyText(linkCopyText(file)));
+        break;
+      case "replaceLink":
+        onReplaceOpen(file.id);
         break;
       case "copyError":
         // Only offered when `last_error` is set.
         void run(() => api.copyText(file.last_error ?? ""));
         break;
     }
+  }
+
+  // Set by Shift+Space so the click the browser then sends on key release is ignored.
+  let skipClick = false;
+
+  /** Plain click or Shift-click on the check box. */
+  function click(event: MouseEvent & { currentTarget: HTMLInputElement }): void {
+    if (skipClick) {
+      skipClick = false;
+      // The key release toggled the box again; put it back to the list's state.
+      event.currentTarget.checked = checked;
+      return;
+    }
+    onCheck(file.id, event.shiftKey);
+  }
+
+  /** Shift+Space extends the range like Shift-click; a bare Space is the native toggle. */
+  function keydown(event: KeyboardEvent): void {
+    if (event.key !== " " || !event.shiftKey) return;
+    event.preventDefault();
+    skipClick = true;
+    onCheck(file.id, true);
+  }
+
+  /** The click for a Space press comes right after its key release; drop the flag once it has passed. */
+  function keyup(event: KeyboardEvent): void {
+    if (event.key === " " && skipClick) setTimeout(() => (skipClick = false), 0);
+  }
+
+  // The replace form: one field, the backend's message under it on error.
+  let link = $state("");
+  let error = $state("");
+  let busy = $state(false);
+
+  $effect(() => {
+    if (replacing) {
+      link = "";
+      error = "";
+    }
+  });
+
+  // A file that is no longer failed or paused cannot have its link replaced.
+  $effect(() => {
+    if (replacing && !fileActions(file).includes("replaceLink")) onReplaceClose();
+  });
+
+  function focusField(node: HTMLInputElement): void {
+    node.focus();
+  }
+
+  /** Closes the form and hands focus back to the button that opened it. */
+  function closeReplace(): void {
+    onReplaceClose();
+    row.querySelector<HTMLButtonElement>('button[data-action="replaceLink"]')?.focus();
+  }
+
+  async function submitReplace(event: SubmitEvent): Promise<void> {
+    event.preventDefault();
+    const text = link.trim();
+    if (text === "" || busy) return;
+    busy = true;
+    error = "";
+    try {
+      await api.replaceLink(file.id, text);
+      if (replacing) closeReplace();
+    } catch (failure) {
+      error = api.errorMessage(failure);
+    } finally {
+      busy = false;
+    }
+  }
+
+  function replaceKeydown(event: KeyboardEvent): void {
+    if (event.key !== "Escape") return;
+    event.stopPropagation();
+    closeReplace();
   }
 </script>
 
@@ -94,22 +191,65 @@
   class:failed={key === "failed"}
   class:waiting={key === "waiting"}
   class:flash={flashing}
+  class:checked
   style="--status: var(--st-{key}); --status-text: var(--st-{key}-text); --delay: {staggerDelayMs(index)}ms; --flash: var(--st-done)"
   onanimationend={endFlash}
+  bind:this={row}
 >
+  <input
+    type="checkbox"
+    class="check"
+    {checked}
+    aria-label="Select {file.filename}"
+    onclick={click}
+    onkeydown={keydown}
+    onkeyup={keyup}
+  />
   <span class="dot" aria-hidden="true"></span>
-  <span class="name" id="file-{file.id}"><FileName name={file.filename} /></span>
+  <div class="name">
+    <span id="file-{file.id}"><FileName name={file.filename} /></span>
+    <span class="link" title={linkUrl(file)}>{linkUrl(file)}</span>
+  </div>
   <div class="bar">
     <ProgressBar {segments} accent="var(--status)" size="thin" {percent} label={file.filename} />
   </div>
   <span class="status num">{fileStatusText(file, speed, opensAt)}</span>
   <span class="actions">
     {#each fileActions(file) as action (action)}
-      <button type="button" aria-describedby="file-{file.id}" onclick={() => perform(action)}>
+      <button
+        type="button"
+        data-action={action}
+        aria-describedby="file-{file.id}"
+        aria-expanded={action === "replaceLink" ? replacing : undefined}
+        onclick={() => perform(action)}
+      >
         {LABELS[action]}
       </button>
     {/each}
   </span>
+  {#if replacing}
+    <!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+    <form class="replace" onsubmit={submitReplace} onkeydown={replaceKeydown}>
+      <label class="sr-only" for="replace-{file.id}">New link for {file.filename}</label>
+      <input
+        id="replace-{file.id}"
+        type="text"
+        use:focusField
+        bind:value={link}
+        disabled={busy}
+        autocomplete="off"
+        spellcheck="false"
+        placeholder="https://fuckingfast.co/…"
+        aria-invalid={error !== ""}
+        aria-describedby={error !== "" ? "replace-error-{file.id}" : undefined}
+      />
+      <button type="submit" class="secondary" disabled={busy || link.trim() === ""}>REPLACE</button>
+      <button type="button" class="secondary" onclick={closeReplace}>CANCEL</button>
+      {#if error !== ""}
+        <p class="error" id="replace-error-{file.id}" role="alert">{error}</p>
+      {/if}
+    </form>
+  {/if}
 </li>
 
 <style>
@@ -117,7 +257,7 @@
   .row {
     position: relative;
     display: grid;
-    grid-template-columns: 8px minmax(0, 1fr) 264px minmax(0, 232px);
+    grid-template-columns: 16px 8px minmax(0, 1fr) 264px minmax(0, 232px);
     align-items: center;
     column-gap: var(--sp-3);
     padding: var(--sp-2) var(--sp-5) var(--sp-2) calc(var(--sp-5) - 2px);
@@ -143,11 +283,21 @@
   }
 
   .row:hover,
-  .row:focus-within {
+  .row:focus-within,
+  .row.checked {
     background: var(--bg-selected);
   }
 
+  .check {
+    grid-row: 1;
+    grid-column: 1;
+    cursor: pointer;
+    accent-color: var(--text);
+  }
+
   .dot {
+    grid-row: 1;
+    grid-column: 2;
     width: 8px;
     height: 8px;
     border-radius: 50%;
@@ -155,18 +305,35 @@
   }
 
   .name {
+    grid-row: 1;
+    grid-column: 3;
     min-width: 0;
   }
 
-  .bar,
+  /* The link under the name: muted, small, clipped, whole text in the title. */
+  .link {
+    display: block;
+    overflow: hidden;
+    color: var(--text-faint);
+    font-size: var(--fs-small);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .bar {
+    grid-row: 1;
+    grid-column: 4;
+  }
+
+  /* The shown actions cover the bar and the status; a failed file can offer six. */
   .actions {
     grid-row: 1;
-    grid-column: 3;
+    grid-column: 4 / 6;
   }
 
   .status {
     grid-row: 1;
-    grid-column: 4;
+    grid-column: 5;
     overflow: hidden;
     color: var(--status-text);
     font-size: var(--fs-small);
@@ -205,14 +372,59 @@
     color: var(--text);
   }
 
+  /* Replace-link form: a field with REPLACE and CANCEL, the backend's message under it. */
+  .replace {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    align-items: center;
+    gap: var(--sp-2);
+    padding: var(--sp-2) 0 var(--sp-1);
+  }
+
+  /* The field border reaches 3:1 on the background (WCAG 1.4.11), as in the paste dialog. */
+  .replace input {
+    width: 100%;
+    padding: var(--sp-2);
+    border: 1px solid var(--text-faint);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--text);
+    font: inherit;
+    font-size: var(--fs-body);
+  }
+
+  .replace input:focus {
+    border-color: var(--game-edge);
+  }
+
+  .replace button {
+    font-family: var(--font-display);
+    font-size: var(--fs-small);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+  }
+
+  .error {
+    grid-column: 1 / -1;
+    margin: 0;
+    color: var(--st-failed-text);
+    font-size: var(--fs-small);
+  }
+
   /* Narrow panel: a short bar, and the shown actions cover the bar and the status. */
   @container files (max-width: 760px) {
     .row {
-      grid-template-columns: 8px minmax(0, 1fr) 96px minmax(0, 232px);
+      grid-template-columns: 16px 8px minmax(0, 1fr) 96px minmax(0, 232px);
     }
 
+    /* Six actions need more than the bar and status cells: wrap inside them
+       (the row grows, since the hidden actions keep their space) rather than
+       spill left over the name. */
     .actions {
-      grid-column: 3 / 5;
+      flex-wrap: wrap;
+      row-gap: var(--sp-1);
     }
   }
 </style>
