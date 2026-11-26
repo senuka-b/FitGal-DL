@@ -1,19 +1,22 @@
 import { describe, it, expect } from "vitest";
-import type { FailReason, FileStatus, FileView, GameView } from "./api";
+import type { Extraction, FailReason, FileStatus, FileView, GameView } from "./api";
 import {
   activeFileCount,
   barSegments,
   countSummary,
+  extractAction,
   failReasonWord,
   fileActions,
   fileStatusKey,
   fileStatusText,
   gameBytes,
+  gameExtraction,
   gamePercent,
   gameSecondsLeft,
   gameSpeed,
   gameStatus,
   gameStatusKey,
+  hasArchive,
   isActive,
   primaryAction,
   sidebarLine,
@@ -413,5 +416,102 @@ describe("activeFileCount", () => {
       game([file("Downloading"), file("Verifying"), file(retrying), file("Paused")]),
     ];
     expect(activeFileCount(games)).toBe(5);
+  });
+});
+
+function named(filename: string, status: FileStatus = "Done"): FileView {
+  return { ...file(status), filename };
+}
+
+function extractGame(
+  extraction: Extraction,
+  status: GameView["status"] = "Done",
+  filenames: string[] = ["g.part1.rar", "g.part2.rar"],
+): GameView {
+  return {
+    status,
+    extraction,
+    files: filenames.map((name) => named(name)),
+  } as GameView;
+}
+
+describe("gameExtraction", () => {
+  it("no_extraction_layer_while_files_are_still_downloading", () => {
+    const game = extractGame({ state: "not_started" }, "Active");
+    expect(gameExtraction(game)).toBeNull();
+    expect(extractAction(game)).toBeNull();
+  });
+  it("done_game_with_archives_and_not_started_offers_extract", () => {
+    const layer = gameExtraction(extractGame({ state: "not_started" }));
+    expect(layer).toEqual({ key: "done", word: "done", percent: null, action: "extract" });
+  });
+  it("extracting_shows_percent_word_and_cancel", () => {
+    const layer = gameExtraction(extractGame({ state: "extracting", percent: 42 }));
+    expect(layer).toEqual({ key: "extracting", word: "extracting · 42%", percent: 42, action: "cancel" });
+  });
+  it("failed_needs_password_offers_password_dialog", () => {
+    for (const reason of ["needs_password", "wrong_password"] as const) {
+      const game = extractGame({ state: "failed", reason, message: "m" });
+      expect(gameExtraction(game)).toEqual({
+        key: "waiting",
+        word: "needs password",
+        percent: null,
+        action: "password",
+      });
+      expect(extractAction(game)).toBe("password");
+    }
+  });
+  it("failed_other_offers_retry_with_short_reason_word", () => {
+    const layer = gameExtraction(extractGame({ state: "failed", reason: "missing_parts", message: "m" }));
+    expect(layer).toEqual({
+      key: "failed",
+      word: "extraction failed: missing parts",
+      percent: null,
+      action: "retry",
+    });
+    const none = gameExtraction(extractGame({ state: "failed", reason: "no_extractor", message: "m" }));
+    expect(none?.word).toBe("no extractor found");
+    expect(none?.action).toBe("retry");
+  });
+  it("interrupted_offers_extract_and_says_interrupted", () => {
+    const layer = gameExtraction(extractGame({ state: "interrupted" }));
+    expect(layer).toEqual({
+      key: "failed",
+      word: "extraction interrupted",
+      percent: null,
+      action: "extract",
+    });
+  });
+  it("extracted_done_offers_nothing_and_says_extracted", () => {
+    const layer = gameExtraction(extractGame({ state: "done", archives_removed: false }));
+    expect(layer).toEqual({ key: "done", word: "extracted", percent: null, action: null });
+  });
+  it("archives_removed_done_offers_nothing", () => {
+    const layer = gameExtraction(extractGame({ state: "done", archives_removed: true }));
+    expect(layer?.action).toBeNull();
+    expect(layer?.word).toBe("extracted");
+  });
+  it("game_without_archives_has_no_layer", () => {
+    const game = extractGame({ state: "not_started" }, "Done", ["setup.exe", "fg-optional-a.bin"]);
+    expect(gameExtraction(game)).toBeNull();
+    expect(extractAction(game)).toBeNull();
+  });
+});
+
+describe("hasArchive", () => {
+  const has = (...names: string[]) => hasArchive(names.map((name) => named(name)));
+  it("has_archive_matches_part_rar_7z_001_zip_and_ignores_bin", () => {
+    expect(has("g.part01.rar")).toBe(true);
+    expect(has("G.PART1.RAR")).toBe(true);
+    expect(has("g.rar", "g.r00")).toBe(true);
+    expect(has("g.7z.001")).toBe(true);
+    expect(has("a.zip")).toBe(true);
+    expect(has("b.7z")).toBe(true);
+    expect(has("fg-optional-a.bin", "setup.exe")).toBe(false);
+    expect(has()).toBe(false);
+  });
+  it("ignores_names_with_path_separators_and_bad_numbers", () => {
+    expect(has("../evil.zip", "a/b.zip", "a\\b.7z", "..x.rar")).toBe(false);
+    expect(has("g.part0.rar", "g.partx.rar", "g.7z.000", "g.7z.abc", "g.r0")).toBe(false);
   });
 });

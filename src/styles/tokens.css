@@ -29,6 +29,7 @@
   --st-waiting: #e0a84a;
   --st-scheduled: #d58bc0;
   --st-failed: #e06a6a;
+  --st-extracting: #e58fb0;
 
   /* Status text (AA on --bg; lightened where the fill reads weaker as text) */
   --st-downloading-text: #7fd6c2;
@@ -39,6 +40,7 @@
   --st-waiting-text: #e0a84a;
   --st-scheduled-text: #d58bc0;
   --st-failed-text: #ef8080;
+  --st-extracting-text: #e58fb0;
 
   /* Type. Rajdhani's digits differ in width and it has no tnum feature, so
      figures (stats numbers) use Inter via --font-figures. */

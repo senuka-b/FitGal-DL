@@ -64,6 +64,28 @@ export interface FileView {
   last_error: string | null;
 }
 
+/** `ExtractFailure`: snake_case text. */
+export type ExtractFailure =
+  | "no_extractor"
+  | "needs_password"
+  | "wrong_password"
+  | "missing_parts"
+  | "not_enough_space"
+  | "corrupt"
+  | "io"
+  | "other";
+
+/** `Extraction`: internally tagged by `state`. */
+export type Extraction =
+  | { state: "not_started" }
+  | { state: "extracting"; percent: number }
+  | { state: "interrupted" }
+  | { state: "done"; archives_removed: boolean }
+  | { state: "failed"; reason: ExtractFailure; message: string };
+
+/** Where extracted files go: a subfolder of the game folder, or the folder itself. */
+export type ExtractTarget = "subfolder" | "in_place";
+
 /** Where a batch of links came from: pasted text, a text file (name only), or a FitGirl page. */
 export type Origin =
   | { kind: "pasted" }
@@ -83,6 +105,9 @@ export interface GameView {
   release: string | null;
   /** Whether the game only downloads inside the schedule window. */
   scheduled: boolean;
+  extraction: Extraction;
+  /** Whether the archives are deleted after a successful extraction. */
+  delete_archives: boolean;
 }
 
 export interface FileProgress {
@@ -107,7 +132,8 @@ export type QueueEvent =
   | { FileRemoved: FileId }
   | { FileChanged: FileView }
   | { Progress: FileProgress[] }
-  | { ResolverWaiting: FileId | null };
+  | { ResolverWaiting: FileId | null }
+  | { ExtractProgress: { game: GameId; percent: number } };
 
 export type RejectReason =
   | "invalid_url"
@@ -189,6 +215,8 @@ export interface Settings {
   show_browser: boolean;
   notifications: boolean;
   schedule: Schedule;
+  auto_extract: boolean;
+  extract_target: ExtractTarget;
 }
 
 /** What every failing command rejects with. */
@@ -253,6 +281,11 @@ export const addGame = (
 ): Promise<GameId> => invoke("add_game", { name, folder, links, origin, scheduled });
 export const setGameScheduled = (gameId: GameId, scheduled: boolean): Promise<void> =>
   invoke("set_game_scheduled", { gameId, scheduled });
+export const extract = (gameId: GameId, password: string | null): Promise<void> =>
+  invoke("extract", { gameId, password });
+export const cancelExtract = (gameId: GameId): Promise<void> => invoke("cancel_extract", { gameId });
+export const setGameDeleteArchives = (gameId: GameId, deleteArchives: boolean): Promise<void> =>
+  invoke("set_game_delete_archives", { gameId, deleteArchives });
 export const start = (target: Target): Promise<void> => invoke("start", { target });
 export const pause = (target: Target): Promise<void> => invoke("pause", { target });
 export const retry = (target: Target): Promise<void> => invoke("retry", { target });

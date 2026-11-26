@@ -134,6 +134,11 @@ export class Queue {
       }
     } else if ("ResolverWaiting" in event) {
       this.waitingFile = event.ResolverWaiting;
+    } else if ("ExtractProgress" in event) {
+      const game = this.games.find((candidate) => candidate.id === event.ExtractProgress.game);
+      if (game?.extraction.state === "extracting") {
+        game.extraction = { state: "extracting", percent: event.ExtractProgress.percent };
+      }
     }
   }
 }

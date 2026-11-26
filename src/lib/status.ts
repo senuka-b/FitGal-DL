@@ -2,7 +2,7 @@
 // game values and the actions each file or game offers. The game-level rules
 // mirror `game_status` in `crates/fitgal-core/src/queue/state.rs`.
 
-import type { FailReason, FileId, FileStatus, FileView, GameStatus, GameView } from "./api";
+import type { ExtractFailure, FailReason, FileId, FileStatus, FileView, GameStatus, GameView } from "./api";
 import { formatBytes, formatDuration, formatPercent, formatSpeed } from "./format";
 
 /** Colour family of a status; CSS reads it as `var(--st-${key})`. */
@@ -14,7 +14,8 @@ export type StatusKey =
   | "done"
   | "waiting"
   | "scheduled"
-  | "failed";
+  | "failed"
+  | "extracting";
 
 /** Current download speed per file, in bytes per second. */
 export type Speeds = Record<FileId, number>;
@@ -350,4 +351,93 @@ export function sidebarLine(files: FileView[], speeds: Speeds, opensAt: string |
       return { text, key, failedNote: null };
     }
   }
+}
+
+/** Whether a file name belongs to an archive set. Mirrors `classify` in `crates/fitgal-core/src/extract/sets.rs`: case-insensitive, names with a path separator or starting `..` never count. */
+function isArchiveName(filename: string): boolean {
+  if (filename.includes("/") || filename.includes("\\") || filename.startsWith("..")) return false;
+  const name = filename.toLowerCase();
+  if (name.endsWith(".zip") || name.endsWith(".7z")) return true;
+  const dot = name.lastIndexOf(".");
+  if (dot < 0) return false;
+  const stem = name.slice(0, dot);
+  const ext = name.slice(dot + 1);
+  if (ext === "rar") {
+    const part = stem.lastIndexOf(".part");
+    if (part < 0) return true;
+    return /^\d+$/.test(stem.slice(part + 5)) && Number(stem.slice(part + 5)) >= 1;
+  }
+  if (/^r\d{2,}$/.test(ext)) return true;
+  return stem.endsWith(".7z") && /^\d+$/.test(ext) && Number(ext) >= 1;
+}
+
+/** Whether any of a game's files is part of an archive set (so Extract makes sense). */
+export function hasArchive(files: FileView[]): boolean {
+  return files.some((file) => isArchiveName(file.filename));
+}
+
+/** What the user can do about a game's extraction. */
+export type ExtractAction = "extract" | "cancel" | "retry" | "password";
+
+/** The second status layer of a finished game: shown only when every file is `Done` and an archive exists. */
+export interface GameExtraction {
+  key: StatusKey;
+  word: string;
+  /** Percent 0–100 while extracting, else null. */
+  percent: number | null;
+  action: ExtractAction | null;
+}
+
+/** Short human reason for a failed extraction (the full message is in `Extraction.message`). */
+function extractFailureWord(reason: ExtractFailure): string {
+  switch (reason) {
+    case "no_extractor":
+      return "no extractor found";
+    case "needs_password":
+    case "wrong_password":
+      return "needs password";
+    case "missing_parts":
+      return "extraction failed: missing parts";
+    case "not_enough_space":
+      return "extraction failed: not enough space";
+    case "corrupt":
+      return "extraction failed: corrupt archive";
+    case "io":
+      return "extraction failed: disk error";
+    case "other":
+      return "extraction failed";
+  }
+}
+
+/** Extraction layer of a game, or null while it is not `Done` or when it has no archive. */
+export function gameExtraction(game: GameView): GameExtraction | null {
+  if (game.status !== "Done" || !hasArchive(game.files)) return null;
+  const extraction = game.extraction;
+  switch (extraction.state) {
+    case "not_started":
+      return { key: "done", word: "done", percent: null, action: "extract" };
+    case "extracting":
+      return {
+        key: "extracting",
+        word: `extracting · ${extraction.percent}%`,
+        percent: extraction.percent,
+        action: "cancel",
+      };
+    case "interrupted":
+      return { key: "failed", word: "extraction interrupted", percent: null, action: "extract" };
+    case "done":
+      return { key: "done", word: "extracted", percent: null, action: null };
+    case "failed": {
+      const word = extractFailureWord(extraction.reason);
+      if (extraction.reason === "needs_password" || extraction.reason === "wrong_password") {
+        return { key: "waiting", word, percent: null, action: "password" };
+      }
+      return { key: "failed", word, percent: null, action: "retry" };
+    }
+  }
+}
+
+/** The extraction button a game offers, or null. */
+export function extractAction(game: GameView): ExtractAction | null {
+  return gameExtraction(game)?.action ?? null;
 }
