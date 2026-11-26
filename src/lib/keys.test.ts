@@ -66,4 +66,11 @@ describe("shortcutFor", () => {
   it("escapes in the settings view", () => {
     expect(shortcutFor(press("Escape", { view: "settings" }))).toBe("escape");
   });
+  it("escapes in the dashboard view", () => {
+    expect(shortcutFor(press("Escape", { view: "dashboard" }))).toBe("escape");
+  });
+  it("keeps the arrow shortcuts in the dashboard view", () => {
+    expect(shortcutFor(press("ArrowUp", { view: "dashboard" }))).toBe("up");
+    expect(shortcutFor(press("ArrowDown", { view: "dashboard" }))).toBe("down");
+  });
 });
