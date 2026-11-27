@@ -231,27 +231,6 @@
 
   /* SELECT / DONE sits at the far end of the header, as on My games. */
   .tool {
-    min-height: 32px;
     margin-left: auto;
-    padding: var(--sp-1) var(--sp-3);
-    border: 1px solid var(--rule-strong);
-    border-radius: var(--radius);
-    font-family: var(--font-display);
-    font-size: var(--fs-small);
-    letter-spacing: 0.08em;
-    color: var(--text-muted);
-    transition:
-      color var(--dur-fast) linear,
-      border-color var(--dur-fast) linear;
-  }
-
-  .tool:hover:not(:disabled) {
-    color: var(--text);
-    border-color: var(--text-faint);
-  }
-
-  .tool:disabled {
-    color: var(--text-faint);
-    cursor: default;
   }
 </style>

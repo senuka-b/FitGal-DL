@@ -342,6 +342,7 @@
             <select
               class="mode"
               aria-label="When to delete archives"
+              use:tooltip={"After each archive set frees space sooner, but an earlier set stays deleted if a later one fails."}
               value={game.delete_mode}
               onchange={(event) =>
                 void run(() => api.setGameDeleteMode(game.id, event.currentTarget.value as DeleteMode))}

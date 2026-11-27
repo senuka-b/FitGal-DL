@@ -15,6 +15,7 @@
   import type { ReviewGame } from "../choose";
   import type { PostCard } from "../api";
   import { sizeTotal, totalLine } from "../size";
+  import BackIcon from "./BackIcon.svelte";
   import FileName from "./FileName.svelte";
   import GameHeader from "./GameHeader.svelte";
   import Modal from "./Modal.svelte";
@@ -146,9 +147,7 @@
 
     <footer>
       <button type="button" class="secondary back" onclick={onBack}>
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-          <path d="M13 8H3M7.5 3.5L3 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
-        </svg>
+        <BackIcon />
         Back
       </button>
       <button
@@ -323,10 +322,6 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-  }
-
-  .back svg {
-    flex: none;
   }
 
   footer {

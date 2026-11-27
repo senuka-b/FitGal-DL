@@ -212,7 +212,7 @@
       meta: event.metaKey,
       alt: event.altKey,
       place: focusPlace(event.target),
-      dialogOpen: pasteOpen || removeRequest !== null,
+      dialogOpen: pasteOpen || removeRequest !== null || document.querySelector("dialog[open]") !== null,
       view,
     });
     if (shortcut === null) return;
@@ -440,7 +440,6 @@
         if (id === "bulk-pause") void run(() => api.bulkAction("pause", { files }));
         else if (id === "bulk-start") void run(() => api.bulkAction("start", { files }));
         else if (id === "bulk-retry") void run(() => api.bulkAction("retry", { files }));
-        else if (id === "copy-links") void run(() => api.copyText(linksText(target.files)));
         else if (id === "bulk-remove") {
           const name = files.length === 1 ? target.files[0].filename : `${files.length} files`;
           removeRequest = { target: { files }, name };

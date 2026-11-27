@@ -48,14 +48,14 @@
 
   function onPointerDown(event: PointerEvent): void {
     if (!dialog) return;
-    pressedOutside = isOutside(dialog.getBoundingClientRect(), event.clientX, event.clientY);
+    pressedOutside = event.button === 0 && isOutside(dialog.getBoundingClientRect(), event.clientX, event.clientY);
   }
 
-  /** A click on the backdrop closes like Esc, unless a drag began inside the dialog. */
+  /** A click on the backdrop closes like Esc, unless a drag began inside the dialog. A keyboard click (detail 0) never counts. */
   function onClick(event: MouseEvent): void {
     if (!dialog) return;
     const releasedOutside = isOutside(dialog.getBoundingClientRect(), event.clientX, event.clientY);
-    if (closesOnRelease(pressedOutside, releasedOutside)) onClose();
+    if (event.detail !== 0 && closesOnRelease(pressedOutside, releasedOutside)) onClose();
     pressedOutside = false;
   }
 
@@ -86,10 +86,17 @@
     openMenu(focused, corner.x, corner.y);
   }
 
+  /** The last menu action's failure, shown at the bottom of the dialog. */
+  let clipboardError: string | null = $state(null);
+
   function runMenuItem(id: string): void {
+    clipboardError = null;
     const current = menu;
     if (!current) return;
-    runTextAction(id, current.text.field, current.text.text).catch((error: unknown) => console.error(error));
+    runTextAction(id, current.text.field, current.text.text).catch((error: unknown) => {
+      console.error(error);
+      clipboardError = "The clipboard could not be used.";
+    });
   }
 </script>
 
@@ -105,6 +112,9 @@
 >
   {#if open}
     {@render children()}
+  {/if}
+  {#if clipboardError}
+    <p class="clipboard-error" role="alert">{clipboardError}</p>
   {/if}
   {#key menu}
     {#if menu}
@@ -127,6 +137,13 @@
 
   dialog::backdrop {
     background: rgb(0 0 0 / 0.6);
+  }
+
+  .clipboard-error {
+    margin: var(--sp-3) 0 0;
+    padding: 0 var(--sp-5) var(--sp-3);
+    color: var(--st-failed-text);
+    font-size: var(--fs-small);
   }
 
   /* The large dialog is a column that fills the height, so one child can scroll

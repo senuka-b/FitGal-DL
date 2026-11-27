@@ -46,7 +46,7 @@
     position: relative;
     flex: none;
     width: 56px;
-    height: 56px;
+    aspect-ratio: 2 / 3;
     overflow: hidden;
   }
 

@@ -7,7 +7,7 @@
   let lastTab: SettingsTab = "downloads";
 </script>
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import * as api from "../api";
   import type { RunnerReport, Schedule, Settings } from "../api";
   import { onLinux } from "../platform";
@@ -165,6 +165,17 @@
       saving = false;
     }
   }
+
+  /** A control that fails its check on a hidden tab shows no bubble, so open its tab and report it there. */
+  function revealInvalid(event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const panel = target.closest("[role=tabpanel]");
+    const owner = tabs.find((name) => `panel-${name}` === panel?.id);
+    if (owner === undefined || owner === tab) return;
+    tab = owner;
+    void tick().then(() => target.reportValidity());
+  }
 </script>
 
 <section class="settings">
@@ -184,6 +195,7 @@
         void save();
       }}
       oninput={touched}
+      oninvalidcapture={revealInvalid}
     >
       <div class="tabs tablist" role="tablist" aria-label="Settings sections">
         {#each tabs as name (name)}

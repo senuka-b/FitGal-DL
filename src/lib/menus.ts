@@ -122,7 +122,6 @@ function fileSelectionItems(files: FileView[]): MenuItem[] {
     else if (kind === "start") items.push(action("bulk-start", `Resume ${count(n, "file")}`));
     else if (kind === "retry") items.push(action("bulk-retry", `Retry ${count(n, "file")}`));
   }
-  items.push(action("copy-links", "Copy links"));
   items.push(SEPARATOR, action("bulk-remove", `Remove ${count(files.length, "file")}…`, { danger: true }));
   return items;
 }

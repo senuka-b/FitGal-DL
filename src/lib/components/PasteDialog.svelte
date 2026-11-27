@@ -436,9 +436,12 @@
         {/each}
 
         {#each orphanPages as row (row.raw)}
-          <div class="block">
-            <span class="detail clip" title={row.raw}>{row.raw}</span>
-            {@render pageState(row)}
+          <div class="block orphan">
+            <div class="thumb shimmer" aria-hidden="true"></div>
+            <div class="text">
+              <span class="detail clip" title={row.raw}>{row.raw}</span>
+              {@render pageState(row)}
+            </div>
           </div>
         {/each}
 
@@ -576,6 +579,27 @@
     gap: var(--sp-2);
     padding: var(--sp-2) var(--sp-3);
     border: 1px solid var(--rule);
+  }
+
+  .block.orphan {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .orphan .thumb {
+    flex: none;
+    width: 56px;
+    aspect-ratio: 2 / 3;
+    background: var(--bg-sidebar);
+  }
+
+  .orphan .text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
   }
 
   .block summary {

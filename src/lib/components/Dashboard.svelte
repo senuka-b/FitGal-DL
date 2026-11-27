@@ -154,35 +154,6 @@
     flex: 1;
   }
 
-  .tool {
-    min-height: 32px;
-    padding: var(--sp-1) var(--sp-3);
-    border: 1px solid var(--rule-strong);
-    border-radius: var(--radius);
-    font-family: var(--font-display);
-    font-size: var(--fs-small);
-    letter-spacing: 0.08em;
-    color: var(--text-muted);
-    transition:
-      color var(--dur-fast) linear,
-      border-color var(--dur-fast) linear;
-  }
-
-  .tool:hover:not(:disabled) {
-    color: var(--text);
-    border-color: var(--text-faint);
-  }
-
-  .tool:disabled {
-    color: var(--text-faint);
-    cursor: default;
-  }
-
-  .tool.danger:not(:disabled) {
-    border-color: var(--st-failed);
-    color: var(--st-failed-text);
-  }
-
   .grid {
     display: grid;
     grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));

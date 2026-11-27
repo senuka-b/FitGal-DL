@@ -101,7 +101,7 @@
 </script>
 
 {#snippet skeleton()}
-  <div class="skeleton" aria-hidden="true">
+  <div class="skeleton shimmer" aria-hidden="true">
     <div class="media"></div>
     <div class="strip"><span></span><span></span></div>
   </div>
@@ -120,13 +120,15 @@
               type="button"
               role="tab"
               class="tab"
+              id="browse-tab-{tab}"
+              aria-controls="browse-panel"
               data-tab={tab}
               aria-selected={store.tab === tab}
               tabindex={store.tab === tab ? 0 : -1}
               onclick={() => pick(tab)}
               onkeydown={tabKey}
             >
-              {tab === "results" ? "RESULTS" : TAB_TITLES[tab]}
+              <span class="label">{tab === "results" ? `RESULTS FOR "${store.query}"` : TAB_TITLES[tab]}</span>
             </button>
           {/snippet}
           {#if tab === "results"}
@@ -166,7 +168,7 @@
       <p class="problem" role="alert">{store.openError}</p>
     {/if}
 
-    <div class="scroll" role="tabpanel" aria-label={status} bind:this={scroller}>
+    <div class="scroll" role="tabpanel" id="browse-panel" aria-labelledby="browse-tab-{store.tab}" bind:this={scroller}>
       {#if store.loading && store.hits.length === 0}
         <div class="grid" aria-busy="true">
           {#each { length: SKELETONS } as _, index (index)}
@@ -268,9 +270,18 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 24px;
-    height: 24px;
+    width: 32px;
+    height: 32px;
     color: var(--text-muted);
+  }
+
+  .label {
+    display: inline-block;
+    max-width: 28ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
   }
 
   .close:hover {
@@ -363,39 +374,9 @@
     padding: 0;
   }
 
-  /* Placeholder cards: the same 2:3 cover and strip, with a soft highlight
-     sweeping across them. */
+  /* Placeholder cards: the same 2:3 cover and strip, with the shared shimmer. */
   .skeleton {
-    position: relative;
-    overflow: hidden;
     background: var(--bg-sidebar);
-  }
-
-  .skeleton::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      100deg,
-      transparent 30%,
-      color-mix(in srgb, var(--text) 8%, transparent) 50%,
-      transparent 70%
-    );
-    transform: translateX(-100%);
-    animation: shimmer 1.2s linear infinite;
-  }
-
-  @keyframes shimmer {
-    to {
-      transform: translateX(100%);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .skeleton::after {
-      animation: none;
-      display: none;
-    }
   }
 
   .skeleton .media {

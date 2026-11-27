@@ -1,4 +1,4 @@
-//! Pure helpers for closing a dialog on a click outside it.
+// Pure helpers for closing a dialog on a click outside it.
 
 /** A box in viewport coordinates, as `getBoundingClientRect()` returns it. */
 export interface Box {

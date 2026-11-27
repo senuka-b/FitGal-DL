@@ -8,6 +8,7 @@
   import { canDownload, factRows } from "../browse";
   import { gameAccent } from "../color";
   import { whenVisible } from "../visible";
+  import BackIcon from "./BackIcon.svelte";
   import Cover from "./Cover.svelte";
 
   interface Props {
@@ -69,9 +70,7 @@
 <article class="detail" style="--game: {accent}" data-menu="browse-post">
   <div class="bar">
     <button type="button" class="secondary back" bind:this={back} onclick={onBack}>
-      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-        <path d="M13 8H3M7.5 3.5L3 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
-      </svg>
+      <BackIcon />
       Back to results
     </button>
   </div>
@@ -79,12 +78,12 @@
   {#if detail === null}
     <div class="scroll" aria-busy="true">
       <header class="head" aria-hidden="true">
-        <div class="cover ghost"></div>
+        <div class="cover ghost shimmer"></div>
         <div class="lines">
-          <div class="ghost line title"></div>
-          <div class="ghost line"></div>
-          <div class="ghost line"></div>
-          <div class="ghost line"></div>
+          <div class="ghost shimmer line title"></div>
+          <div class="ghost shimmer line"></div>
+          <div class="ghost shimmer line"></div>
+          <div class="ghost shimmer line"></div>
         </div>
       </header>
       <p class="sr-only" role="status">Opening post…</p>
@@ -187,10 +186,6 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-  }
-
-  .back svg {
-    flex: none;
   }
 
   .scroll {
@@ -298,38 +293,9 @@
     background: var(--game);
   }
 
-  /* Header placeholder while the post is fetched: a soft highlight sweeps across. */
+  /* Header placeholder while the post is fetched (the sweep is the shared .shimmer). */
   .ghost {
-    position: relative;
-    overflow: hidden;
     background: var(--bg-selected);
-  }
-
-  .ghost::after {
-    content: "";
-    position: absolute;
-    inset: 0;
-    background: linear-gradient(
-      100deg,
-      transparent 30%,
-      color-mix(in srgb, var(--text) 8%, transparent) 50%,
-      transparent 70%
-    );
-    transform: translateX(-100%);
-    animation: shimmer 1.2s linear infinite;
-  }
-
-  @keyframes shimmer {
-    to {
-      transform: translateX(100%);
-    }
-  }
-
-  @media (prefers-reduced-motion: reduce) {
-    .ghost::after {
-      animation: none;
-      display: none;
-    }
   }
 
   .lines {
