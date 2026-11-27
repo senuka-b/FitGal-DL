@@ -1,11 +1,14 @@
-<!-- The files of one game: a header with the select-all box and the coloured
-     count summary, then one row per file. While rows are checked the summary
-     gives way to the selection bar. The list scrolls inside the panel. -->
+<!-- The files of one game: a header with SELECT / DONE, then one row per file.
+     In select mode the header gets the select-all box and, while rows are
+     checked, the selection bar in place of the colour summary. The list
+     scrolls inside the panel. -->
 <script lang="ts">
   import * as api from "../api";
   import type { FileView } from "../api";
-  import { allState, applyClick, fileBulk, indeterminate, prune, setAll } from "../checks";
+  import { onDestroy } from "svelte";
   import type { FileBulkAction } from "../checks";
+  import { allState, fileBulk, indeterminate } from "../checks";
+  import { selectStore } from "../select.svelte";
   import { countSummary } from "../status";
   import type { Speeds } from "../status";
   import type { RemoveRequest, Run } from "../ui";
@@ -25,36 +28,24 @@
   const summary = $derived(countSummary(files));
   const order = $derived(files.map((file) => file.id));
 
-  /** Ids of the checked rows, and the row a Shift-click or Shift+Space extends from. */
-  let checked = $state<Set<string>>(new Set());
-  let anchor = $state<string | null>(null);
   /** The one row whose replace-link form is open. */
   let replacingId = $state<string | null>(null);
 
-  // Rows that left the list drop out of the checks, the anchor and the open form.
+  // Rows that left the list drop out of the selection and the open form.
   $effect(() => {
-    const kept = prune(checked, order);
-    if (kept.size !== checked.size) checked = kept;
-    if (anchor !== null && !order.includes(anchor)) anchor = null;
+    selectStore.pruneFiles(order);
     if (replacingId !== null && !order.includes(replacingId)) replacingId = null;
   });
 
-  const selectAll = $derived(allState(order, checked));
-  const checkedFiles = $derived(files.filter((file) => checked.has(file.id)));
+  // The panel is keyed per game, so leaving the game unmounts it and ends the mode.
+  onDestroy(() => selectStore.endFiles());
+
+  const selectAll = $derived(allState(order, selectStore.files));
+  const checkedFiles = $derived(files.filter((file) => selectStore.files.has(file.id)));
   const bulk = $derived(fileBulk(checkedFiles));
 
-  /** A row's box was clicked: toggle it, or with Shift set the range from the anchor to its new state. */
-  function check(id: string, shift: boolean): void {
-    ({ checked, anchor } = applyClick(checked, anchor, order, id, shift));
-  }
-
-  function checkAll(on: boolean): void {
-    checked = setAll(order, on);
-    anchor = null;
-  }
-
   function clear(): void {
-    checkAll(false);
+    selectStore.setAllFiles(order, false);
   }
 
   /** Applies one of the bar's actions to the checked files; REMOVE asks first. */
@@ -77,15 +68,17 @@
 
 <section class="files">
   <header>
-    <input
-      type="checkbox"
-      class="all"
-      aria-label="Select all files"
-      checked={selectAll === "all"}
-      use:indeterminate={selectAll === "some"}
-      disabled={files.length === 0}
-      onchange={(event) => checkAll(event.currentTarget.checked)}
-    />
+    {#if selectStore.filesOn}
+      <input
+        type="checkbox"
+        class="all"
+        aria-label="Select all files"
+        checked={selectAll === "all"}
+        use:indeterminate={selectAll === "some"}
+        disabled={files.length === 0}
+        onchange={(event) => selectStore.setAllFiles(order, event.currentTarget.checked)}
+      />
+    {/if}
     <h2>FILES</h2>
     <span class="count num" class:sr-only={checkedFiles.length === 0} aria-live="polite">{checkedFiles.length > 0 ? `${checkedFiles.length} selected` : ""}</span>
     {#if checkedFiles.length === 0}
@@ -104,6 +97,11 @@
         <button type="button" onclick={clear}>CLEAR</button>
       </div>
     {/if}
+    {#if selectStore.filesOn}
+      <button type="button" class="tool" onclick={() => selectStore.endFiles()}>DONE</button>
+    {:else}
+      <button type="button" class="tool" disabled={files.length === 0} onclick={() => selectStore.startFiles()}>SELECT</button>
+    {/if}
   </header>
   <ul>
     {#each files as file, index (file.id)}
@@ -114,8 +112,9 @@
         {opensAt}
         {run}
         {onRemove}
-        checked={checked.has(file.id)}
-        onCheck={check}
+        selecting={selectStore.filesOn}
+        checked={selectStore.files.has(file.id)}
+        onCheck={(id, shift) => selectStore.clickFile(id, order, shift)}
         replacing={replacingId === file.id}
         onReplaceOpen={(id) => (replacingId = id)}
         onReplaceClose={() => (replacingId = null)}
@@ -219,5 +218,31 @@
     padding: 0;
     list-style: none;
     overflow-y: auto;
+  }
+
+  /* SELECT / DONE sits at the far end of the header, as on My games. */
+  .tool {
+    min-height: 32px;
+    margin-left: auto;
+    padding: var(--sp-1) var(--sp-3);
+    border: 1px solid var(--rule-strong);
+    border-radius: var(--radius);
+    font-family: var(--font-display);
+    font-size: var(--fs-small);
+    letter-spacing: 0.08em;
+    color: var(--text-muted);
+    transition:
+      color var(--dur-fast) linear,
+      border-color var(--dur-fast) linear;
+  }
+
+  .tool:hover:not(:disabled) {
+    color: var(--text);
+    border-color: var(--text-faint);
+  }
+
+  .tool:disabled {
+    color: var(--text-faint);
+    cursor: default;
   }
 </style>
