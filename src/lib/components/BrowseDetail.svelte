@@ -59,7 +59,12 @@
 
 <article class="detail" style="--game: {accent}">
   <div class="bar">
-    <button type="button" class="secondary" bind:this={back} onclick={onBack}>Back to results</button>
+    <button type="button" class="secondary back" bind:this={back} onclick={onBack}>
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+        <path d="M13 8H3M7.5 3.5L3 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
+      </svg>
+      Back to results
+    </button>
   </div>
 
   <div class="scroll">
@@ -143,6 +148,16 @@
 
   .bar button {
     min-height: 32px;
+  }
+
+  .back {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .back svg {
+    flex: none;
   }
 
   .scroll {

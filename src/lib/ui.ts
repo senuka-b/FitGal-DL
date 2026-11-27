@@ -8,9 +8,9 @@ import type { FileId, GameId, LibraryView, Target } from "./api";
  */
 export type Run = (action: () => Promise<unknown>) => Promise<boolean>;
 
-/** A request to remove a file, a game or a set of checked files, waiting for the user to confirm. */
+/** A request to remove a file, a game, a set of checked files or a set of checked games, waiting for the user to confirm. */
 export interface RemoveRequest {
-  target: Target | { files: FileId[] };
+  target: Target | { files: FileId[] } | { games: GameId[] };
   /** Name shown in the confirmation text (a filename, a game name or "3 files"). */
   name: string;
   /** For a `files` target: the game the files belong to, to word the dialog. `fileCount` reads the live count when the dialog renders. */
@@ -20,6 +20,22 @@ export interface RemoveRequest {
 /** The file ids of a file-set target, else null. */
 export function filesOf(target: RemoveRequest["target"]): FileId[] | null {
   return typeof target === "object" && "files" in target ? target.files : null;
+}
+
+/** The game ids of a game-set target, else null. */
+export function gamesOf(target: RemoveRequest["target"]): GameId[] | null {
+  return typeof target === "object" && "games" in target ? target.games : null;
+}
+
+/** The wording of the remove dialog for a set of games: `inLibrary` of the `count` have library state to forget. */
+export function bulkRemoveText(count: number, inLibrary: number): { title: string; note: string | null } {
+  const title = `Remove ${count} ${count === 1 ? "game" : "games"}?`;
+  if (inLibrary === 0) return { title, note: null };
+  const verb = inLibrary === 1 ? "is" : "are";
+  return {
+    title,
+    note: `${inLibrary} of them ${verb} in the library: removing forgets their play time and chosen executable. Install folders are never touched.`,
+  };
 }
 
 /** Whether removing `count` files leaves the game with none, so it goes too. */

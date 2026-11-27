@@ -1,6 +1,34 @@
 import { describe, expect, it } from "vitest";
 import type { LibraryView } from "./api";
-import { coversWholeGame, libraryHasState, removeText } from "./ui";
+import { bulkRemoveText, coversWholeGame, gamesOf, libraryHasState, removeText } from "./ui";
+
+describe("bulkRemoveText", () => {
+  it("names_the_game_count_and_has_no_note_when_none_are_in_the_library", () => {
+    expect(bulkRemoveText(3, 0)).toEqual({ title: "Remove 3 games?", note: null });
+  });
+
+  it("notes_how_many_are_in_the_library", () => {
+    expect(bulkRemoveText(3, 2)).toEqual({
+      title: "Remove 3 games?",
+      note: "2 of them are in the library: removing forgets their play time and chosen executable. Install folders are never touched.",
+    });
+  });
+
+  it("uses_the_singular_for_one_game", () => {
+    const text = bulkRemoveText(1, 1);
+    expect(text.title).toBe("Remove 1 game?");
+    expect(text.note?.startsWith("1 of them is in the library: ")).toBe(true);
+  });
+});
+
+describe("gamesOf", () => {
+  it("returns_the_ids_of_a_game_set_and_null_for_other_targets", () => {
+    expect(gamesOf({ games: ["a"] })).toEqual(["a"]);
+    expect(gamesOf({ game: "a" })).toBeNull();
+    expect(gamesOf({ files: ["f"] })).toBeNull();
+    expect(gamesOf("all")).toBeNull();
+  });
+});
 
 describe("coversWholeGame", () => {
   it("covers_the_game_only_when_every_file_is_removed", () => {

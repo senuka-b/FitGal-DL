@@ -29,14 +29,17 @@ use tokio::sync::Semaphore;
 use url::Url;
 
 use super::{
-    MAX_IMAGE_BYTES, PageFetcher, PageKind, error_kind, page_kind, read_limited, read_response,
-    sniff_image,
+    MAX_BODY_BYTES, MAX_IMAGE_BYTES, PageFetcher, PageKind, error_kind, page_kind, read_limited,
+    read_response, sniff_image,
 };
 use crate::browse::cache::{
     CACHE_TTL, IMAGE_CACHE_BYTES, ImageCache, POST_CACHE_CAPACITY, REGISTRY_CAPACITY,
     SEARCH_CACHE_CAPACITY, TtlCache, UrlRegistry,
 };
-use crate::browse::{BrowseImage, PostCard, PostDetail, SearchPage, parse_post};
+use crate::browse::{
+    BrowseImage, ListEntry, ListHit, ListPage, ListSource, PostCard, PostDetail, SearchPage,
+    TopList, parse_lists, parse_post,
+};
 use crate::import::ImportError;
 use crate::trust::{self, Untrusted};
 
@@ -55,6 +58,15 @@ const PER_PAGE: &str = "10";
 /// The highest page number a search may ask for.
 const MAX_PAGE: u32 = 500;
 
+/// The highest page number a top list may ask for.
+const MAX_LIST_PAGE: u32 = 20;
+
+/// Entries per top-list page.
+const LIST_PAGE_SIZE: usize = 10;
+
+/// How many popular pages are kept (today/week/month, and the year).
+const LIST_CACHE_CAPACITY: usize = 2;
+
 /// The longest search text, in characters.
 const MAX_QUERY_CHARS: usize = 100;
 
@@ -66,6 +78,9 @@ const MAX_PARALLEL_IMAGES: usize = 3;
 
 /// The error code WordPress gives for a page past the last one.
 const PAGE_PAST_END: &str = "rest_post_invalid_page_number";
+
+/// The lists of one popular page, in rank order, shared between callers.
+type SourceLists = Arc<Vec<(TopList, Vec<ListEntry>)>>;
 
 /// What the app remembers of one post between requests.
 #[derive(Debug)]
@@ -82,6 +97,10 @@ struct CachedPost {
 struct Caches {
     /// `(lowercased query, page)` to the page of cards.
     searches: TtlCache<(String, u32), SearchPage>,
+    /// A popular page to its lists, in rank order.
+    lists: TtlCache<ListSource, SourceLists>,
+    /// `(list, page)` to the page of ranked cards.
+    list_pages: TtlCache<(TopList, u32), ListPage>,
     /// Post address to the post as the site sent it.
     posts: TtlCache<String, Arc<CachedPost>>,
     images: ImageCache,
@@ -103,6 +122,8 @@ impl BrowseState {
         BrowseState {
             caches: Mutex::new(Caches {
                 searches: TtlCache::new(SEARCH_CACHE_CAPACITY, CACHE_TTL),
+                lists: TtlCache::new(LIST_CACHE_CAPACITY, CACHE_TTL),
+                list_pages: TtlCache::new(SEARCH_CACHE_CAPACITY, CACHE_TTL),
                 posts: TtlCache::new(POST_CACHE_CAPACITY, CACHE_TTL),
                 images: ImageCache::new(IMAGE_CACHE_BYTES),
                 registry: UrlRegistry::new(REGISTRY_CAPACITY),
@@ -144,7 +165,7 @@ struct Fetched {
 
 impl PageFetcher {
     /// One page of the site's search, or of the latest posts when `query` is
-    /// empty.
+    /// empty. A query is ordered by relevance, the latest posts by date.
     ///
     /// The query is trimmed and cut to 100 characters. `page` starts at 1 and
     /// is at most 500, else `NotFound`. Posts that are not games (digests) are
@@ -241,7 +262,9 @@ impl PageFetcher {
         {
             let mut pairs = url.query_pairs_mut();
             if !query.is_empty() {
-                pairs.append_pair("search", &query);
+                pairs
+                    .append_pair("search", &query)
+                    .append_pair("orderby", "relevance");
             }
             pairs
                 .append_pair("per_page", PER_PAGE)
@@ -277,6 +300,144 @@ impl PageFetcher {
 
     fn cached_search(&self, key: &(String, u32)) -> Option<SearchPage> {
         self.browse.lock().searches.get(key, Instant::now())
+    }
+
+    /// One page of a top list: ten ranked games, cards and all.
+    ///
+    /// The list itself (slugs in rank order) is read from the site's popular
+    /// page once per ten minutes, shared by the today, week, month and year
+    /// lists of that page. The ten posts of the page then come in one request
+    /// by slug, in rank order. `page` starts at 1 and is at most 20, else
+    /// `NotFound`. A page past the end of the list is empty. A post that was
+    /// not returned, or is not a game, is left out; the others keep their rank.
+    pub async fn top_list(&self, list: TopList, page: u32) -> Result<ListPage, ImportError> {
+        let result: Result<ListPage, ImportError> = self.top_list_inner(list, page).await;
+        if let Err(error) = &result {
+            self.log_failure("browse list failed", &self.rest_host(), error);
+        }
+        result
+    }
+
+    async fn top_list_inner(&self, list: TopList, page: u32) -> Result<ListPage, ImportError> {
+        if page == 0 || page > MAX_LIST_PAGE {
+            return Err(ImportError::NotFound);
+        }
+        if let Some(cached) = self.cached_list_page(list, page) {
+            self.refresh_list_covers(&cached);
+            return Ok(cached);
+        }
+
+        // One turn covers the list page and the posts request.
+        let _turn = self
+            .browse
+            .rest
+            .acquire()
+            .await
+            .map_err(|_| ImportError::Network)?;
+        if let Some(cached) = self.cached_list_page(list, page) {
+            self.refresh_list_covers(&cached);
+            return Ok(cached);
+        }
+
+        let lists: SourceLists = self.source_lists(list.source()).await?;
+        let entries: &Vec<ListEntry> = lists
+            .iter()
+            .find(|(found, _)| *found == list)
+            .map(|(_, entries)| entries)
+            .ok_or(ImportError::BadResponse)?;
+        // At most 200 entries, so these fit in a `u32`.
+        let total: u32 = u32::try_from(entries.len()).map_err(|_| ImportError::BadResponse)?;
+        let first: usize = (page as usize - 1) * LIST_PAGE_SIZE;
+        let wanted: &[ListEntry] = entries
+            .get(first..(first + LIST_PAGE_SIZE).min(entries.len()))
+            .unwrap_or(&[]);
+
+        let mut hits: Vec<ListHit> = Vec::new();
+        if !wanted.is_empty() {
+            let slugs: Vec<String> = wanted
+                .iter()
+                .filter_map(|entry: &ListEntry| last_segment(&entry.url))
+                .collect();
+            let mut url: Url = self.rest_posts_url()?;
+            url.query_pairs_mut()
+                .append_pair("slug", &slugs.join(","))
+                .append_pair("orderby", "include_slugs")
+                .append_pair("per_page", PER_PAGE)
+                .append_pair("_fields", FIELDS);
+            let (_, _, body): (u16, HeaderMap, Vec<u8>) =
+                self.rest_get(&url, MAX_SEARCH_BYTES, &[200]).await?;
+            let fetched: Vec<Fetched> = parse_off_thread(body).await?;
+            self.remember(&fetched);
+            for (offset, entry) in wanted.iter().enumerate() {
+                let key: String = post_key(&entry.url);
+                let found: Option<&Fetched> = fetched
+                    .iter()
+                    .find(|item: &&Fetched| item.key == key && item.detail.is_game());
+                if let Some(item) = found {
+                    hits.push(ListHit {
+                        rank: u32::try_from(first + offset + 1)
+                            .map_err(|_| ImportError::BadResponse)?,
+                        card: item.detail.card.clone(),
+                    });
+                }
+            }
+        }
+
+        let result: ListPage = ListPage {
+            hits,
+            page,
+            total_pages: total.div_ceil(LIST_PAGE_SIZE as u32),
+            total,
+        };
+        self.browse
+            .lock()
+            .list_pages
+            .insert((list, page), result.clone(), Instant::now());
+        Ok(result)
+    }
+
+    /// The lists of one popular page, from the cache or by one request. The
+    /// caller holds the request turn.
+    async fn source_lists(&self, source: ListSource) -> Result<SourceLists, ImportError> {
+        let cached: Option<SourceLists> = self.browse.lock().lists.get(&source, Instant::now());
+        if let Some(lists) = cached {
+            return Ok(lists);
+        }
+
+        let mut url: Url = self.rest_posts_url()?;
+        url.set_path(source.path());
+        let (_, _, body): (u16, HeaderMap, Vec<u8>) =
+            self.rest_get(&url, MAX_BODY_BYTES, &[200]).await?;
+        let parsed: Vec<(TopList, Vec<ListEntry>)> =
+            tokio::task::spawn_blocking(move || parse_lists(&String::from_utf8_lossy(&body)))
+                .await
+                .map_err(|_| ImportError::BadResponse)?;
+        // A page with no list at all is not worth remembering.
+        if parsed.is_empty() {
+            return Err(ImportError::BadResponse);
+        }
+        let lists: SourceLists = Arc::new(parsed);
+        self.browse
+            .lock()
+            .lists
+            .insert(source, Arc::clone(&lists), Instant::now());
+        Ok(lists)
+    }
+
+    fn cached_list_page(&self, list: TopList, page: u32) -> Option<ListPage> {
+        self.browse
+            .lock()
+            .list_pages
+            .get(&(list, page), Instant::now())
+    }
+
+    /// Makes the covers of a cached list page known again.
+    fn refresh_list_covers(&self, page: &ListPage) {
+        self.refresh_pictures(
+            page.hits
+                .iter()
+                .filter_map(|hit: &ListHit| hit.card.cover.as_ref()),
+        );
     }
 
     async fn post_inner(&self, url: &Url) -> Result<PostDetail, ImportError> {

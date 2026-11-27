@@ -291,6 +291,23 @@ export interface SearchPage {
   total: number;
 }
 
+/** One of the site's ranked lists. */
+export type TopList = "today" | "week" | "month" | "year";
+
+/** A game of a top list with its place in the ranking. */
+export interface ListHit {
+  rank: number;
+  card: PostCard;
+}
+
+/** One page of a top list. */
+export interface ListPage {
+  hits: ListHit[];
+  page: number;
+  total_pages: number;
+  total: number;
+}
+
 /** What every failing command rejects with. */
 export interface AppError {
   kind: string;
@@ -346,6 +363,8 @@ export const parseLinks = (text: string, pages: FetchedPage[]): Promise<ParseRes
 export const fetchPage = (url: string): Promise<FetchedPage> => invoke("fetch_page", { url });
 export const browseSearch = (query: string, page: number): Promise<SearchPage> =>
   invoke("browse_search", { query, page });
+export const browseList = (list: TopList, page: number): Promise<ListPage> =>
+  invoke("browse_list", { list, page });
 export const browsePost = (url: string): Promise<PostDetail> => invoke("browse_post", { url });
 export const browseImage = (url: string): Promise<string> => invoke("browse_image", { url });
 export const addGame = (

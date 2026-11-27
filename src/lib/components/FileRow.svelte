@@ -23,6 +23,8 @@
     opensAt: string | null;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
+    /** Whether select mode is on: the box shows and a row click ticks. */
+    selecting: boolean;
     /** Whether the row's check box is on. */
     checked: boolean;
     /** The check box was clicked; `shift` extends the range from the anchor. */
@@ -33,8 +35,20 @@
     onReplaceClose: () => void;
   }
 
-  let { file, index, speed, opensAt, run, onRemove, checked, onCheck, replacing, onReplaceOpen, onReplaceClose }: Props =
-    $props();
+  let {
+    file,
+    index,
+    speed,
+    opensAt,
+    run,
+    onRemove,
+    selecting,
+    checked,
+    onCheck,
+    replacing,
+    onReplaceOpen,
+    onReplaceClose,
+  }: Props = $props();
 
   let row: HTMLLIElement;
 
@@ -107,6 +121,13 @@
         void run(() => api.copyText(file.last_error ?? ""));
         break;
     }
+  }
+
+  /** A click on the row's own area ticks it in select mode; boxes, buttons and the replace form handle themselves. */
+  function rowClick(event: MouseEvent): void {
+    if (!selecting) return;
+    if ((event.target as Element).closest("input, button, form")) return;
+    onCheck(file.id, event.shiftKey);
   }
 
   // Set by Shift+Space so the click the browser then sends on key release is ignored.
@@ -186,25 +207,32 @@
   }
 </script>
 
+<!-- In select mode a click anywhere on the row ticks it (the box is the keyboard
+     way in); clicks on the row's buttons and form keep their own meaning. -->
+<!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <li
   class="row fade-up"
   class:failed={key === "failed"}
   class:waiting={key === "waiting"}
   class:flash={flashing}
-  class:checked
+  class:checked={selecting && checked}
+  class:selecting
   style="--status: var(--st-{key}); --status-text: var(--st-{key}-text); --delay: {staggerDelayMs(index)}ms; --flash: var(--st-done)"
   onanimationend={endFlash}
+  onclick={rowClick}
   bind:this={row}
 >
-  <input
-    type="checkbox"
-    class="check"
-    {checked}
-    aria-label="Select {file.filename}"
-    onclick={click}
-    onkeydown={keydown}
-    onkeyup={keyup}
-  />
+  {#if selecting}
+    <input
+      type="checkbox"
+      class="check"
+      {checked}
+      aria-label="Select {file.filename}"
+      onclick={click}
+      onkeydown={keydown}
+      onkeyup={keyup}
+    />
+  {/if}
   <span class="dot" aria-hidden="true"></span>
   <div class="name">
     <span id="file-{file.id}"><FileName name={file.filename} /></span>

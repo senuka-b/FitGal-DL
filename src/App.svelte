@@ -14,6 +14,8 @@
   import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
   import { activeFileCount, primaryAction, totalSpeed } from "./lib/status";
   import type { RemoveRequest, Run } from "./lib/ui";
+  import { escapeStep, type View } from "./lib/nav";
+  import { selectStore } from "./lib/select.svelte";
   import { opensAtText } from "./lib/window";
   import FocusPanel from "./lib/components/FocusPanel.svelte";
   import ErrorStrip from "./lib/components/ErrorStrip.svelte";
@@ -30,7 +32,9 @@
   let pasteDialog: PasteDialog | undefined = $state();
   /** The game the add dialog adds to; `null` starts a new game. */
   let addTo: { id: GameId; name: string } | null = $state(null);
-  let view = $state<"library" | "dashboard" | "settings" | "browse">("library");
+  let view = $state<View>("dashboard");
+  /** The view Settings returns to. */
+  let settingsReturn: View = "dashboard";
   /** The sidebar's collapsed choice; the Dashboard view collapses it until the user leaves. */
   let sidebar = $state(INITIAL_SIDEBAR);
   const sidebarCollapsed = $derived(isCollapsed(sidebar, view === "dashboard"));
@@ -146,6 +150,32 @@
     else if (action === "retry") void run(() => api.retry(target));
   }
 
+  /** The Browse FitGirl tab: opens Browse, or closes the open post when already there. */
+  function showBrowse(): void {
+    if (view === "browse") browseStore.closePost();
+    else view = "browse";
+  }
+
+  /** Opens Settings, remembering the view to come back to, or leaves it when already open. */
+  function toggleSettings(): void {
+    if (view === "settings") {
+      leaveSettings();
+    } else {
+      settingsReturn = view;
+      view = "settings";
+    }
+  }
+
+  /** Returns from Settings to the view before it; a game's page that is gone falls back to My games. */
+  function leaveSettings(): void {
+    view = settingsReturn === "library" && selectedGame === null ? "dashboard" : settingsReturn;
+  }
+
+  // The last game goes away while its page is open: show My games and its empty state.
+  $effect(() => {
+    if (queue.games.length === 0 && view === "library") view = "dashboard";
+  });
+
   /** Opens the add dialog: for a new game, or for more links in `target`. */
   function openPaste(target: { id: GameId; name: string } | null): void {
     addTo = target;
@@ -178,10 +208,18 @@
       flushSync(() => openPaste(null));
       void pasteDialog?.pasteClipboard();
     } else if (shortcut === "escape") {
-      if (view === "browse" && (browseStore.detail !== null || browseStore.opening)) {
-        browseStore.closePost();
-      } else if (view === "library") return;
-      else view = "library";
+      // A menu or tooltip that already used this Escape keeps it.
+      if (event.defaultPrevented) return;
+      const step = escapeStep({
+        view,
+        selecting: selectStore.active,
+        postOpen: browseStore.detail !== null || browseStore.opening,
+      });
+      if (step === null) return;
+      if (step === "end-select") selectStore.end();
+      else if (step === "close-post") browseStore.closePost();
+      else if (step === "leave-settings") leaveSettings();
+      else view = "dashboard";
     } else if (shortcut === "up" || shortcut === "down") {
       move(shortcut === "up" ? -1 : 1);
     } else if (game === null) {
@@ -206,35 +244,42 @@
       {selectedId}
       speeds={queue.speeds}
       {opensAt}
-      {run}
       onSelect={select}
       onPaste={() => openPaste(null)}
-      dashboardOpen={view === "dashboard"}
-      onDashboard={() => (view = view === "dashboard" ? "library" : "dashboard")}
-      browseOpen={view === "browse"}
-      onBrowse={() => (view = view === "browse" ? "library" : "browse")}
       collapsed={sidebarCollapsed}
       onToggleCollapsed={() => (sidebar = toggled(sidebar, view === "dashboard"))}
     />
 
     <main style={glow ? `--glow: ${glow}` : undefined} class:glowing={glow !== null}>
       <Header
+        {view}
+        onGames={() => (view = "dashboard")}
+        onBrowse={showBrowse}
         speed={totalSpeed(queue.speeds)}
         activeFiles={activeFileCount(queue.games)}
         {run}
         settingsOpen={view === "settings"}
-        onToggleSettings={() => (view = view === "settings" ? "library" : "settings")}
+        onToggleSettings={toggleSettings}
       />
       {#if errorText}
         <ErrorStrip message={errorText} onDismiss={() => (errorText = "")} />
       {/if}
 
       {#if view === "settings"}
-        <SettingsView onClose={() => (view = "library")} onSaved={(saved) => (schedule = saved)} />
+        <SettingsView onClose={leaveSettings} onSaved={(saved) => (schedule = saved)} />
       {:else if view === "browse"}
         <BrowseView onDownload={downloadPost} />
       {:else if view === "dashboard"}
-        <Dashboard games={queue.games} speeds={queue.speeds} {run} onOpen={select} {selectedId} />
+        <Dashboard
+          games={queue.games}
+          speeds={queue.speeds}
+          {run}
+          onOpen={select}
+          {selectedId}
+          onRemove={(request) => (removeRequest = request)}
+          onBrowse={() => (view = "browse")}
+          onPaste={() => openPaste(null)}
+        />
       {:else if selectedGame}
         {#key selectedGame.id}
           <FocusPanel
@@ -247,14 +292,6 @@
             onAddLinks={(target) => openPaste(target)}
           />
         {/key}
-      {:else if queue.games.length === 0}
-        <div class="empty">
-          <p>Paste a batch of fuckingfast links to start.</p>
-          <button type="button" onclick={() => openPaste(null)}>
-            <span>+ Paste links</span>
-            <kbd>Ctrl V</kbd>
-          </button>
-        </div>
       {/if}
     </main>
   </div>
@@ -268,7 +305,12 @@
     {schedule}
   />
 
-  <RemoveDialog request={removeRequest} {run} onClose={() => (removeRequest = null)} />
+  <RemoveDialog
+    request={removeRequest}
+    liveGames={queue.games.map((game) => game.id)}
+    {run}
+    onClose={() => (removeRequest = null)}
+  />
 </div>
 
 <style>
@@ -305,47 +347,5 @@
       transparent 70%
     );
     pointer-events: none;
-  }
-
-  /* First run: the one line and the paste button, centred in the empty main area. */
-  .empty {
-    display: flex;
-    flex: 1;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-    gap: var(--sp-5);
-    padding: var(--sp-6) var(--sp-5);
-    text-align: center;
-  }
-
-  .empty p {
-    margin: 0;
-    font-family: var(--font-display);
-    font-size: var(--fs-stat);
-    font-weight: 600;
-    letter-spacing: 0.02em;
-  }
-
-  .empty button {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-5);
-    padding: var(--sp-3) var(--sp-4);
-    border: 1px dashed var(--text-faint);
-    border-radius: var(--radius);
-    color: var(--text-muted);
-    transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
-  }
-
-  .empty button:hover {
-    color: var(--text);
-    border-color: var(--text-muted);
-  }
-
-  .empty kbd {
-    font-family: var(--font-body);
-    font-size: var(--fs-small);
-    color: var(--text-faint);
   }
 </style>

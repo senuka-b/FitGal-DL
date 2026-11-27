@@ -10,6 +10,7 @@ const COMMANDS: &[&str] = &[
     "parse_links",
     "fetch_page",
     "browse_search",
+    "browse_list",
     "browse_post",
     "browse_image",
     "add_game",

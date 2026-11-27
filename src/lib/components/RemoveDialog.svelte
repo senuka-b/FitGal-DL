@@ -1,21 +1,25 @@
-<!-- Confirmation before removing a file or a game. The "also delete files" box
-     starts unchecked every time the dialog opens, and Cancel has focus first. -->
+<!-- Confirmation before removing a file, a game, or a set of checked files or
+     games. The "also delete files" box starts unchecked every time the dialog
+     opens, and Cancel has focus first. -->
 <script lang="ts">
   import * as api from "../api";
-  import { coversWholeGame, filesOf, libraryHasState, removeText } from "../ui";
+  import { bulkRemoveText, coversWholeGame, filesOf, gamesOf, libraryHasState, removeText } from "../ui";
   import { libraryStore } from "../library.svelte";
+  import { selectStore } from "../select.svelte";
   import type { RemoveRequest, Run } from "../ui";
-  import type { Target } from "../api";
+  import type { GameId, Target } from "../api";
   import Modal from "./Modal.svelte";
 
   interface Props {
     /** What to remove; `null` keeps the dialog closed. */
     request: RemoveRequest | null;
+    /** Ids of the games that exist now; a game-set request drops ids that left since it was made. */
+    liveGames: GameId[];
     run: Run;
     onClose: () => void;
   }
 
-  let { request, run, onClose }: Props = $props();
+  let { request, liveGames, run, onClose }: Props = $props();
 
   let deleteFiles = $state(false);
   /** True while the remove command runs, so a second click cannot send it twice. */
@@ -23,6 +27,13 @@
 
   /** The ids of a file-set request, else null. */
   const fileSet = $derived(request === null ? null : filesOf(request.target));
+  /** The ids of a game-set request that still exist, else null. */
+  const gameSet = $derived.by(() => {
+    const ids = request === null ? null : gamesOf(request.target);
+    if (ids === null) return null;
+    const live = new Set(liveGames);
+    return ids.filter((id) => live.has(id));
+  });
 
   // A new request always starts with the box unchecked.
   $effect(() => {
@@ -34,13 +45,20 @@
     if (request === null || busy) return;
     const { target } = request;
     const files = fileSet;
+    const games = gameSet;
+    if (games !== null && games.length === 0) return;
     busy = true;
     try {
-      await run(() =>
-        files !== null
-          ? api.bulkAction({ remove: { delete_files: deleteFiles } }, { files })
-          : api.remove(target as Target, deleteFiles),
-      );
+      if (games !== null) {
+        const ok = await run(() => api.bulkAction({ remove: { delete_files: deleteFiles } }, { games }));
+        if (ok) selectStore.endGames();
+      } else {
+        await run(() =>
+          files !== null
+            ? api.bulkAction({ remove: { delete_files: deleteFiles } }, { files })
+            : api.remove(target as Target, deleteFiles),
+        );
+      }
     } finally {
       busy = false;
     }
@@ -57,7 +75,20 @@
 <Modal open={request !== null} label="Remove" onClose={close}>
   {#if request}
     <div class="form">
-      {#if fileSet && request.game}
+      {#if gameSet}
+        {@const text = bulkRemoveText(
+          gameSet.length,
+          gameSet.filter((id) => libraryHasState(libraryStore.views[id])).length,
+        )}
+        <h2>{text.title}</h2>
+        {#if text.note}
+          <p class="note">{text.note}</p>
+        {/if}
+        <label class="check">
+          <input type="checkbox" bind:checked={deleteFiles} />
+          <span>Also delete downloaded files</span>
+        </label>
+      {:else if fileSet && request.game}
         {@const text = removeText(
           fileSet.length,
           coversWholeGame(fileSet.length, request.game.fileCount()),
@@ -85,7 +116,12 @@
       <div class="buttons">
         <!-- svelte-ignore a11y_autofocus -->
         <button type="button" class="secondary" autofocus onclick={close}>Cancel</button>
-        <button type="button" class="danger" disabled={busy} onclick={() => void confirm()}>
+        <button
+          type="button"
+          class="danger"
+          disabled={busy || (gameSet !== null && gameSet.length === 0)}
+          onclick={() => void confirm()}
+        >
           Remove
         </button>
       </div>

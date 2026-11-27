@@ -2,6 +2,7 @@
      progress bar, game buttons, and the list of its files. -->
 <script lang="ts">
   import { onDestroy } from "svelte";
+  import { tooltip } from "../tooltip";
   import * as api from "../api";
   import type { DeleteMode, GameId, GameView, Schedule } from "../api";
   import { gameAccent } from "../color";
@@ -227,96 +228,121 @@
         </p>
       {/if}
 
-      <div class="buttons">
-        {#if waiting}
-          <button type="button" class="amber" onclick={() => void run(() => api.showBrowser())}>
-            SHOW BROWSER
+      <div class="actions">
+        <div class="group">
+          {#if waiting}
+            <button type="button" class="amber" onclick={() => void run(() => api.showBrowser())}>
+              SHOW BROWSER
+            </button>
+          {/if}
+          {#if primary !== null}
+            <button
+              type="button"
+              class="primary"
+              title="Shortcut: Space"
+              aria-keyshortcuts="Space"
+              onclick={() => runPrimary(primary)}
+            >
+              <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
+                {#if primary === "pause"}
+                  <path d="M4 2h3v12H4zM9 2h3v12H9z" />
+                {:else if primary === "resume"}
+                  <path d="M4 2l10 6-10 6z" />
+                {:else}
+                  <path
+                    d="M8 2a6 6 0 1 0 6 6h-2a4 4 0 1 1-1.2-2.8L9 7h5V2l-1.8 1.8A6 6 0 0 0 8 2z"
+                  />
+                {/if}
+              </svg>
+              {PRIMARY_LABEL[primary]}
+            </button>
+          {/if}
+          {#if extraction?.action}
+            {@const action = extraction.action}
+            <button type="button" class:primary={action !== "cancel"} onclick={() => runExtract(action)}>
+              {EXTRACT_LABEL[action]}
+            </button>
+          {/if}
+        </div>
+        <span class="divider" aria-hidden="true"></span>
+        <div class="group">
+          <button type="button" onclick={() => void run(() => api.openFolder(game.id))}>
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+              <path d="M1.75 3.75h4l1.5 1.5h7v7.5h-12.5z" />
+            </svg>
+            OPEN FOLDER
           </button>
-        {/if}
-        {#if primary !== null}
+          <button type="button" onclick={() => onAddLinks({ id: game.id, name: game.name })}>
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+              <path d="M8 2.5v11M2.5 8h11" />
+            </svg>
+            ADD LINKS
+          </button>
+          <button type="button" onclick={() => void copyAll()}>
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+              <path d="M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3" />
+            </svg>
+            {copied ? "COPIED" : "COPY ALL LINKS"}
+          </button>
+        </div>
+        <div class="group remove-group">
           <button
             type="button"
-            class="primary"
-            title="Shortcut: Space"
-            aria-keyshortcuts="Space"
-            onclick={() => runPrimary(primary)}
+            class="remove"
+            title="Shortcut: Delete"
+            aria-keyshortcuts="Delete"
+            onclick={() => onRemove({ target: { game: game.id }, name: game.name })}
           >
-            {PRIMARY_LABEL[primary]}
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+              <path d="M2.5 4h11M6 4V2.5h4V4M4 4l.7 9.5h6.6L12 4M6.75 6.5v5M9.25 6.5v5" />
+            </svg>
+            REMOVE
           </button>
-        {/if}
-        {#if extraction?.action}
-          {@const action = extraction.action}
-          <button type="button" class:primary={action !== "cancel"} onclick={() => runExtract(action)}>
-            {EXTRACT_LABEL[action]}
-          </button>
-        {/if}
-        <button type="button" onclick={() => void run(() => api.openFolder(game.id))}>
-          OPEN FOLDER
-        </button>
-        <button type="button" onclick={() => onAddLinks({ id: game.id, name: game.name })}>
-          ADD LINKS
-        </button>
-        <button type="button" onclick={() => void copyAll()}>
-          {copied ? "COPIED" : "COPY ALL LINKS"}
-        </button>
+        </div>
+      </div>
+      <div class="settings">
         <button
           type="button"
-          class:scheduled={game.scheduled}
+          class="switch"
+          role="switch"
+          aria-checked={game.scheduled}
           disabled={scheduleLocked}
           aria-describedby={scheduleLocked ? "schedule-hint" : undefined}
           onclick={() => void run(() => api.setGameScheduled(game.id, !game.scheduled))}
         >
-          {game.scheduled ? "SCHEDULED" : "NOT SCHEDULED"}
+          <span class="track" aria-hidden="true"></span>
+          Only download in the schedule window
           <span class="window num">{windowLabel(schedule)}</span>
         </button>
         {#if showDeleteSwitch}
           <button
             type="button"
-            class:armed={game.delete_archives}
-            aria-pressed={game.delete_archives}
-            aria-describedby="delete-archives-hint"
+            class="switch"
+            role="switch"
+            aria-checked={game.delete_archives}
+            use:tooltip={"Permanently deletes the archive files once extraction succeeds."}
             onclick={() => void run(() => api.setGameDeleteArchives(game.id, !game.delete_archives))}
           >
-            DELETE ARCHIVES AFTER EXTRACTING
-            <span class="window num">{game.delete_archives ? "ON" : "OFF"}</span>
+            <span class="track" aria-hidden="true"></span>
+            Delete archives after extracting
           </button>
+          {#if game.delete_archives}
+            <select
+              class="mode"
+              aria-label="When to delete archives"
+              value={game.delete_mode}
+              onchange={(event) =>
+                void run(() => api.setGameDeleteMode(game.id, event.currentTarget.value as DeleteMode))}
+            >
+              {#each DELETE_MODES as option (option.mode)}
+                <option value={option.mode}>{option.label}</option>
+              {/each}
+            </select>
+          {/if}
         {/if}
-        <button
-          type="button"
-          title="Shortcut: Delete"
-          aria-keyshortcuts="Delete"
-          onclick={() => onRemove({ target: { game: game.id }, name: game.name })}
-        >
-          REMOVE
-        </button>
       </div>
       {#if scheduleLocked}
         <p class="hint" id="schedule-hint">Turn on the download window in Settings first</p>
-      {/if}
-      {#if showDeleteSwitch}
-        <p class="hint" id="delete-archives-hint">
-          Permanently deletes the archive files once extraction succeeds.
-        </p>
-      {/if}
-      {#if showDeleteSwitch && game.delete_archives}
-        <fieldset class="delete-mode">
-          <legend>Delete archives</legend>
-          {#each DELETE_MODES as option (option.mode)}
-            <label>
-              <input
-                type="radio"
-                name="delete-mode-{game.id}"
-                value={option.mode}
-                checked={game.delete_mode === option.mode}
-                onchange={() => void run(() => api.setGameDeleteMode(game.id, option.mode))}
-              />
-              {option.label}
-            </label>
-          {/each}
-          <p class="hint">
-            After each archive set frees space sooner, but an earlier set stays deleted if a later one fails.
-          </p>
-        </fieldset>
       {/if}
     </div>
 
@@ -495,46 +521,90 @@
     border-color: var(--game);
   }
 
-  /* The game's main action, filled in the game colour with dark text (spec). */
-  .buttons .primary,
-  .buttons .primary:hover {
+  .actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .group {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-2);
+  }
+
+  .divider {
+    align-self: stretch;
+    width: 1px;
+    background: var(--rule-strong);
+  }
+
+  .remove-group {
+    margin-left: auto;
+  }
+
+  .actions button {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-2);
+    min-height: 32px;
+    padding: var(--sp-2) var(--sp-4);
+    border: 1px solid var(--game-edge);
+    border-radius: var(--radius);
+    color: var(--text-muted);
+    font-family: var(--font-display);
+    font-weight: 600;
+    letter-spacing: 0.06em;
+    transition:
+      color var(--dur-fast) linear,
+      border-color var(--dur-fast) linear,
+      background-color var(--dur-fast) linear;
+  }
+
+  .actions button:hover {
+    color: var(--text);
+    border-color: var(--game);
+  }
+
+  .actions .primary,
+  .actions .primary:hover {
+    min-height: 40px;
     border-color: var(--game);
     background: var(--game);
     color: var(--bg);
   }
 
-  .buttons .primary:hover {
+  .actions .primary:hover {
     background: color-mix(in oklab, var(--game) 82%, var(--text));
   }
 
-  .buttons .amber,
-  .buttons .amber:hover {
+  .actions .amber,
+  .actions .amber:hover {
     border-color: var(--st-waiting);
     color: var(--st-waiting-text);
   }
 
-  .buttons .amber:hover {
+  .actions .amber:hover {
     background: color-mix(in srgb, var(--st-waiting) 14%, transparent);
   }
 
-  /* Scheduled: orchid outline, the same way the amber button marks "waiting for you". */
-  .buttons .scheduled,
-  .buttons .scheduled:hover {
-    border-color: var(--st-scheduled);
-    color: var(--st-scheduled-text);
-  }
-
-  .buttons button:disabled {
+  /* Same danger style as the remove dialog's confirm button. */
+  .actions .remove {
     border-color: var(--rule-strong);
-    color: var(--text-faint);
-    cursor: not-allowed;
   }
 
-  .window {
-    margin-left: var(--sp-2);
-    font-family: var(--font-figures);
-    font-weight: 500;
-    letter-spacing: 0;
+  .actions .remove:hover,
+  .actions .remove:focus-visible {
+    border-color: var(--st-failed);
+    color: var(--st-failed-text);
+  }
+
+  .icon {
+    flex: none;
+    width: 14px;
+    height: 14px;
   }
 
   .hint {
@@ -544,34 +614,86 @@
     font-size: var(--fs-small);
   }
 
-  /* Switch on: a full-strength outline, neutral because status colours mark state, not options. */
-  .buttons .armed,
-  .buttons .armed:hover {
-    border-color: var(--text);
-    color: var(--text);
-  }
-
-  .delete-mode {
+  .settings {
     display: flex;
     flex-wrap: wrap;
     align-items: center;
-    gap: var(--sp-2) var(--sp-4);
-    margin: 0;
-    padding: 0;
-    border: 0;
+    gap: var(--sp-2) var(--sp-5);
+    padding-top: var(--sp-3);
+    border-top: 1px solid var(--rule-strong);
   }
 
-  .delete-mode legend {
-    padding: 0;
-    margin-bottom: var(--sp-1);
-    color: var(--text-muted);
-    font-size: var(--fs-small);
-  }
-
-  .delete-mode label {
+  .switch {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
+    min-height: 32px;
+    color: var(--text);
+  }
+
+  .switch:disabled {
+    color: var(--text-faint);
+    cursor: not-allowed;
+  }
+
+  .track {
+    position: relative;
+    flex: none;
+    width: 30px;
+    height: 16px;
+    border: 1px solid var(--game-edge);
+    border-radius: 8px;
+    transition: background-color var(--dur-fast) linear;
+  }
+
+  .track::after {
+    content: "";
+    position: absolute;
+    top: 2px;
+    left: 2px;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    transition:
+      transform var(--dur-fast) linear,
+      background-color var(--dur-fast) linear;
+  }
+
+  .switch[aria-checked="true"] .track {
+    border-color: var(--game);
+    background: var(--game);
+  }
+
+  .switch[aria-checked="true"] .track::after {
+    background: var(--bg);
+    transform: translateX(14px);
+  }
+
+  .switch:disabled .track {
+    border-color: var(--rule-strong);
+  }
+
+  .window {
+    color: var(--text-muted);
+    font-family: var(--font-figures);
+  }
+
+  .mode {
+    min-height: 32px;
+    padding: 0 var(--sp-2);
+    border: 1px solid var(--game-edge);
+    border-radius: var(--radius);
+    background: var(--bg);
+    color: var(--text);
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .actions button,
+    .track,
+    .track::after {
+      transition: none;
+    }
   }
 
   .extraction {
