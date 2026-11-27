@@ -93,6 +93,33 @@ async fn search_sends_the_expected_query() {
 }
 
 #[tokio::test]
+async fn a_search_asks_for_relevance_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(POSTS_PATH))
+        .and(query_param("search", "witcher"))
+        .and(query_param("orderby", "relevance"))
+        .respond_with(json_response(SEARCH_JSON))
+        .expect(1)
+        .mount(&server)
+        .await;
+    fetcher_for(&server).search("witcher", 1).await.unwrap();
+}
+
+#[tokio::test]
+async fn the_latest_posts_keep_date_order() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(POSTS_PATH))
+        .and(query_param_is_missing("orderby"))
+        .respond_with(json_response(SEARCH_JSON))
+        .expect(1)
+        .mount(&server)
+        .await;
+    fetcher_for(&server).search("", 1).await.unwrap();
+}
+
+#[tokio::test]
 async fn an_empty_query_sends_no_search_parameter() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))
@@ -121,7 +148,7 @@ async fn special_characters_in_the_query_arrive_as_one_encoded_value() {
     let searches: Vec<&(String, String)> = pairs.iter().filter(|pair| pair.0 == "search").collect();
     assert_eq!(searches.len(), 1);
     assert_eq!(searches[0].1, query);
-    assert_eq!(pairs.len(), 4, "no other parameter may appear: {pairs:?}");
+    assert_eq!(pairs.len(), 5, "no other parameter may appear: {pairs:?}");
 }
 
 #[tokio::test]
