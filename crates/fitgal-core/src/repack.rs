@@ -9,7 +9,7 @@ use std::collections::HashMap;
 
 use serde::{Deserialize, Serialize};
 
-use crate::links::release_name;
+use crate::links::{SITE_TAG, SITE_TAG_AT_START, release_name};
 
 /// What role a file plays in a repack.
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq, Eq)]
@@ -37,16 +37,29 @@ pub struct FileGroup {
 }
 
 /// If `name` ends in `.partN.rar` (any case, `N` a positive number), returns
-/// the text before it and `N`.
+/// the text before `.part` and `N`.
+///
+/// Only ASCII is compared, and `str::get` refuses to cut inside a multi-byte
+/// character, so names like `日本1.rar` are safe.
 fn split_part(name: &str) -> Option<(&str, u64)> {
-    let lower = name.to_ascii_lowercase();
-    let without_rar = lower.strip_suffix(".rar")?;
-    let digits_start = without_rar.rfind(|c: char| !c.is_ascii_digit())? + 1;
-    let digits = &without_rar[digits_start..];
-    let stem_lower = without_rar[..digits_start].strip_suffix(".part")?;
-    let number: u64 = digits.parse().ok().filter(|n| *n > 0)?;
-    // Lower-casing ASCII keeps byte lengths, so the same cut fits the original.
-    Some((&name[..stem_lower.len()], number))
+    let rar_start = name.len().checked_sub(".rar".len())?;
+    if !name.get(rar_start..)?.eq_ignore_ascii_case(".rar") {
+        return None;
+    }
+    let without_rar = &name[..rar_start];
+    let before_digits = without_rar.trim_end_matches(|c: char| c.is_ascii_digit());
+    let number: u64 = without_rar[before_digits.len()..]
+        .parse()
+        .ok()
+        .filter(|n| *n > 0)?;
+    let part_start = before_digits.len().checked_sub(".part".len())?;
+    if !before_digits
+        .get(part_start..)?
+        .eq_ignore_ascii_case(".part")
+    {
+        return None;
+    }
+    Some((&before_digits[..part_start], number))
 }
 
 /// Names holding a path separator are never merged with anything.
@@ -54,9 +67,14 @@ fn is_path_like(name: &str) -> bool {
     name.contains('/') || name.contains('\\')
 }
 
+/// True when the file name carries the site tag.
+fn is_tagged(name: &str) -> bool {
+    name.contains(SITE_TAG) || name.starts_with(SITE_TAG_AT_START)
+}
+
 /// Role of a file from its name: the site tag means main, then known prefixes.
 fn kind_of(name: &str) -> FileKind {
-    if release_name(name).is_some() {
+    if is_tagged(name) {
         return FileKind::Main;
     }
     let lower = name.to_ascii_lowercase();
@@ -69,16 +87,32 @@ fn kind_of(name: &str) -> FileKind {
     }
 }
 
+/// Friendly name: the release name for tagged files, else the stem. Whenever
+/// no usable name exists the full file name is shown.
+fn display_name(first_file: &str, stem: Option<&str>) -> String {
+    let found = if is_tagged(first_file) {
+        release_name(first_file)
+    } else {
+        stem.filter(|stem| !stem.is_empty()).map(str::to_string)
+    };
+    found.unwrap_or_else(|| first_file.to_string())
+}
+
+/// A group while it is being built: pieces are `(piece number, input index)`.
+struct Building {
+    name: String,
+    kind: FileKind,
+    pieces: Vec<(u64, usize)>,
+}
+
 /// Groups file names into real files, ordered by first appearance.
 ///
 /// Pieces `X.part1.rar`, `X.part2.rar`, ... join one group (case-insensitive),
 /// listed in piece order. Every other name stays in a group of its own.
 pub fn group_files(names: &[&str]) -> Vec<FileGroup> {
-    let mut groups: Vec<FileGroup> = Vec::new();
-    // Lower-cased stem -> position in `groups`.
+    let mut building: Vec<Building> = Vec::new();
+    // Lower-cased stem -> position in `building`.
     let mut by_stem: HashMap<String, usize> = HashMap::new();
-    // Piece numbers per group, parallel to `groups`, used to sort members.
-    let mut piece_numbers: Vec<Vec<u64>> = Vec::new();
 
     for (index, name) in names.iter().enumerate() {
         let part = if is_path_like(name) {
@@ -88,42 +122,38 @@ pub fn group_files(names: &[&str]) -> Vec<FileGroup> {
         };
 
         let Some((stem, number)) = part else {
-            let display = release_name(name).unwrap_or_else(|| (*name).to_string());
-            groups.push(FileGroup {
-                name: display,
+            building.push(Building {
+                name: display_name(name, None),
                 kind: kind_of(name),
-                members: vec![index],
+                pieces: vec![(0, index)],
             });
-            piece_numbers.push(vec![0]);
             continue;
         };
 
-        let key = stem.to_ascii_lowercase();
+        let key = stem.to_lowercase();
         if let Some(&position) = by_stem.get(&key) {
-            groups[position].members.push(index);
-            piece_numbers[position].push(number);
+            building[position].pieces.push((number, index));
         } else {
-            by_stem.insert(key, groups.len());
-            let display = release_name(name).unwrap_or_else(|| stem.to_string());
-            groups.push(FileGroup {
-                name: display,
+            by_stem.insert(key, building.len());
+            building.push(Building {
+                name: display_name(name, Some(stem)),
                 kind: kind_of(name),
-                members: vec![index],
+                pieces: vec![(number, index)],
             });
-            piece_numbers.push(vec![number]);
         }
     }
 
-    for (group, numbers) in groups.iter_mut().zip(&piece_numbers) {
-        let mut pieces: Vec<(u64, usize)> = numbers
-            .iter()
-            .copied()
-            .zip(group.members.iter().copied())
-            .collect();
-        pieces.sort_by_key(|(number, _)| *number);
-        group.members = pieces.into_iter().map(|(_, index)| index).collect();
-    }
-    groups
+    building
+        .into_iter()
+        .map(|mut group| {
+            group.pieces.sort_by_key(|(number, _)| *number);
+            FileGroup {
+                name: group.name,
+                kind: group.kind,
+                members: group.pieces.into_iter().map(|(_, index)| index).collect(),
+            }
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -188,6 +218,11 @@ mod tests {
             ["fg-optional-opt.bin", "Main", "fg-selective-sel.bin"]
         );
         assert_eq!(groups[1].members, vec![1, 3]);
+        let kinds: Vec<FileKind> = groups.iter().map(|g| g.kind).collect();
+        assert_eq!(
+            kinds,
+            [FileKind::Optional, FileKind::Main, FileKind::Selective]
+        );
     }
 
     #[test]
@@ -225,5 +260,42 @@ mod tests {
             groups[0].name,
             "Phantom Blade Zero CHANGED SETUP FILES ONLY"
         );
+    }
+
+    #[test]
+    fn non_ascii_names_do_not_panic() {
+        let groups = group_files(&["café2.rar", "日本1.rar", "日本.part1.rar", "日本.part2.rar"]);
+        assert_eq!(groups.len(), 3);
+        assert_eq!(groups[2].name, "日本");
+        assert_eq!(groups[2].members, vec![2, 3]);
+        assert_eq!(groups[0].members, vec![0]);
+        assert_eq!(groups[1].members, vec![1]);
+    }
+
+    #[test]
+    fn tagged_name_without_a_release_is_still_main() {
+        let name = format!("{TAG}.part01.rar");
+        let groups = group_files(&[&name]);
+        assert_eq!(groups[0].kind, FileKind::Main);
+        assert_eq!(groups[0].name, name);
+    }
+
+    #[test]
+    fn empty_stem_falls_back_to_the_file_name() {
+        let groups = group_files(&[".part1.rar"]);
+        assert_eq!(groups[0].name, ".part1.rar");
+    }
+
+    #[test]
+    fn optional_pieces_group_and_prefix_ignores_case() {
+        let groups = group_files(&[
+            "fg-optional-x.bin.part2.rar",
+            "fg-optional-x.bin.part1.rar",
+            "FG-Optional-x.bin",
+        ]);
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].kind, FileKind::Optional);
+        assert_eq!(groups[0].members, vec![1, 0]);
+        assert_eq!(groups[1].kind, FileKind::Optional);
     }
 }
