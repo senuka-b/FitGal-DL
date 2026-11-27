@@ -7,7 +7,7 @@
 //! model. Size limits (text per node, blocks per post, spoiler depth, walk depth)
 //! bound what a hostile body can cost.
 
-use scraper::{CaseSensitivity, ElementRef, Html, Node};
+use scraper::{CaseSensitivity, ElementRef, Html, Node, Selector};
 use url::Url;
 
 use super::model::{Block, PostCard, PostDetail, Run, Section};
@@ -85,6 +85,36 @@ pub fn parse_post(link: &str, title_html: &str, date: &str, content_html: &str) 
             .collect(),
         has_paste: post_paste_link(content_html).is_some(),
     }
+}
+
+/// Reads a whole post page (the HTML the site serves at the post's address)
+/// into a [`PostDetail`].
+///
+/// The title comes from the first `h1.entry-title`, the date from the
+/// `datetime` of the first `time.entry-date`, and the body from the first
+/// `div.entry-content`. A page without that body (an error page, a paste, a
+/// layout the reader does not know) is `None`, not an empty post.
+pub fn page_detail(url: &str, page_html: &str) -> Option<PostDetail> {
+    let page: Html = Html::parse_document(page_html);
+    let content: ElementRef = page.select(&selector("div.entry-content")).next()?;
+    let title: String = page
+        .select(&selector("h1.entry-title"))
+        .next()
+        .map(|heading| heading.inner_html())
+        .unwrap_or_default();
+    let date: &str = page
+        .select(&selector("time.entry-date"))
+        .next()
+        .and_then(|time| time.value().attr("datetime"))
+        .unwrap_or_default();
+    Some(parse_post(url, &title, date, &content.inner_html()))
+}
+
+/// A CSS selector from a fixed, known-good string.
+fn selector(css: &'static str) -> Selector {
+    // The strings are literals in this file, so a failure is a bug caught by
+    // the first test that runs it.
+    Selector::parse(css).unwrap_or_else(|_| unreachable!("invalid selector {css}"))
 }
 
 /// Resolves an image address found in a post: against `base` when relative,
@@ -1073,5 +1103,31 @@ mod tests {
         assert!(!json.contains("Repack Size"));
         assert!(!json.contains("1.2 GB"));
         assert!(json.contains("after"));
+    }
+
+    const POST_PAGE: &str = include_str!("../../tests/fixtures/post-page.html");
+
+    #[test]
+    fn page_detail_reads_title_date_and_facts_from_a_post_page() {
+        let detail = page_detail("https://fitgirl-repacks.site/cyberpunk-2077/", POST_PAGE)
+            .expect("the fixture has an entry-content");
+        assert_eq!(
+            detail.card.title,
+            "Cyberpunk 2077: Ultimate Edition \u{2013} v2.5 + All DLCs + Bonus Content + REDmod"
+        );
+        assert_eq!(detail.card.date, "2026-10-25");
+        assert_eq!(detail.card.repack_size.as_deref(), Some("from 49.5 GB"));
+        assert_eq!(detail.card.original_size.as_deref(), Some("140.3 GB"));
+        assert_eq!(
+            detail.card.cover.as_deref(),
+            Some("https://i1.imageban.ru/out/2023/12/07/4045364e148cf4383f193e18b5bf405c.jpg")
+        );
+        assert_eq!(detail.files.len(), 2);
+    }
+
+    #[test]
+    fn a_page_without_entry_content_has_no_detail() {
+        let page = "<html><body><h1 class=\"entry-title\">Hi</h1><p>nothing</p></body></html>";
+        assert!(page_detail(SITE, page).is_none());
     }
 }

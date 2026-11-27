@@ -5,7 +5,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import * as api from "../api";
-  import type { BatchRow, FetchedPage, GameId, Origin, ParseResult, Schedule } from "../api";
+  import type { BatchRow, FetchedPage, GameId, Origin, ParseResult, PostCard, Schedule } from "../api";
   import { nextSource } from "../origin";
   import { buildReview, chosen, isOptional, plan } from "../choose";
   import type { ReviewGame } from "../choose";
@@ -59,6 +59,8 @@
   const known = new Map<string, FetchedPage>();
   /** Pages already requested, so each is fetched once. */
   const asked = new Set<string>();
+  /** The card of each post page that gave one, by page URL, for the dialog session. */
+  const cards = new Map<string, PostCard>();
   /** Bumped by `reset()`; a page answer from an older session is dropped. */
   let session = 0;
 
@@ -147,13 +149,17 @@
   async function fetchOne(url: string): Promise<void> {
     const started = session;
     let page: FetchedPage;
+    let card: PostCard | null = null;
     try {
-      page = { ...(await api.fetchPage(url)), url };
+      const reply = await api.fetchPage(url);
+      page = { ...reply.page, url };
+      card = reply.card;
     } catch (failure) {
       page = { url, error: api.errorMessage(failure) };
     }
     if (started !== session) return;
     known.set(url, page);
+    if (card) cards.set(url, card);
     void parse();
   }
 
@@ -241,6 +247,7 @@
     session++;
     known.clear();
     asked.clear();
+    cards.clear();
     text = "";
     result = null;
     name = "";
