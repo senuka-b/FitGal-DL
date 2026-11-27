@@ -16,6 +16,7 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
 mod browse;
 
+const POST_PAGE: &str = include_str!("../fixtures/post-page.html");
 const PASTE_JSON: &str = include_str!("../fixtures/paste-tlou.json");
 const PASTE_KEY: &str = include_str!("../fixtures/paste-tlou.key");
 const PASTE_ID: &str = "4e9d5110a8fd8f09";
@@ -73,7 +74,8 @@ async fn post_200_gives_its_links() {
     let links = fetcher_for(&server)
         .fetch(&url_on(&server, "/game/"))
         .await
-        .unwrap();
+        .unwrap()
+        .links;
     assert_eq!(links, vec!["https://fuckingfast.co/aaa111#one.rar"]);
 }
 
@@ -168,7 +170,8 @@ async fn paste_request_sends_the_header_and_no_fragment() {
     let links = fetcher_for(&server)
         .fetch(&url_on(&server, "/game/"))
         .await
-        .unwrap();
+        .unwrap()
+        .links;
     assert_eq!(links.len(), 112);
 
     let requests: Vec<Request> = server.received_requests().await.unwrap();
@@ -233,19 +236,96 @@ async fn paste_status_1_is_gone() {
 #[tokio::test]
 async fn post_without_links_follows_its_paste_link() {
     let server = MockServer::start().await;
-    mount_post(&server, &post_with_paste_link()).await;
+    mount_post(
+        &server,
+        &format!(
+            r#"<div class="entry-content">{}</div>"#,
+            post_with_paste_link()
+        ),
+    )
+    .await;
     Mock::given(method("GET"))
         .and(path("/"))
         .and(query_param_is_missing("other"))
         .respond_with(ResponseTemplate::new(200).set_body_string(PASTE_JSON))
         .mount(&server)
         .await;
-    let links = fetcher_for(&server)
+    let page = fetcher_for(&server)
         .fetch(&url_on(&server, "/game/"))
         .await
         .unwrap();
-    assert_eq!(links.len(), 112);
-    assert!(links[0].starts_with("https://fuckingfast.co/"));
+    assert_eq!(page.links.len(), 112);
+    assert!(page.links[0].starts_with("https://fuckingfast.co/"));
+    assert!(page.card.is_some());
+}
+
+#[tokio::test]
+async fn a_post_page_gives_its_links_and_a_card() {
+    let server = MockServer::start().await;
+    mount_post(&server, POST_PAGE).await;
+    let page = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap();
+    assert_eq!(page.links.len(), 2);
+    let card = page.card.unwrap();
+    assert!(card.title.starts_with("Cyberpunk 2077: Ultimate Edition"));
+    assert_eq!(card.date, "2026-10-25");
+}
+
+#[tokio::test]
+async fn a_post_without_links_keeps_its_card_after_the_paste() {
+    let server = MockServer::start().await;
+    let body: String = format!(
+        r#"<h1 class="entry-title">Paste game</h1><div class="entry-content"><p>Repack Size: 1 GB</p>{}</div>"#,
+        post_with_paste_link()
+    );
+    mount_post(&server, &body).await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(PASTE_JSON))
+        .mount(&server)
+        .await;
+    let page = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap();
+    assert_eq!(page.links.len(), 112);
+    assert_eq!(page.card.unwrap().title, "Paste game");
+}
+
+#[tokio::test]
+async fn a_page_without_entry_content_returns_its_links_and_no_card() {
+    let server = MockServer::start().await;
+    mount_post(
+        &server,
+        r#"<a href="https://fuckingfast.co/aaa111#one.rar">one</a>"#,
+    )
+    .await;
+    let page = fetcher_for(&server)
+        .fetch(&url_on(&server, "/game/"))
+        .await
+        .unwrap();
+    assert_eq!(page.links.len(), 1);
+    assert!(page.card.is_none());
+}
+
+#[tokio::test]
+async fn a_paste_url_has_no_card() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(PASTE_JSON))
+        .mount(&server)
+        .await;
+    let paste: Url = Url::parse(&format!(
+        "https://paste.fitgirl-repacks.site/?{PASTE_ID}#{}",
+        PASTE_KEY.trim()
+    ))
+    .unwrap();
+    let page = fetcher_for(&server).fetch(&paste).await.unwrap();
+    assert_eq!(page.links.len(), 112);
+    assert!(page.card.is_none());
 }
 
 #[tokio::test]

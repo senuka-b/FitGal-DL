@@ -36,6 +36,7 @@ use crate::trust::{self, Untrusted};
 mod browse;
 
 pub use crate::browse::BrowseImage;
+use crate::browse::{PostCard, PostDetail};
 
 /// How long one request may take, redirects and body included.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
@@ -56,6 +57,17 @@ pub struct CoverImage {
     pub bytes: Vec<u8>,
     /// `png`, `jpg`, `webp` or `gif`, from the bytes themselves.
     pub ext: &'static str,
+}
+
+/// What importing a page gives: the download links and, for a post page, its
+/// card.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PageImport {
+    /// The `fuckingfast.co` links, in page order.
+    pub links: Vec<String>,
+    /// The post's card, when the page is a post with a body to read. A paste
+    /// has none.
+    pub card: Option<PostCard>,
 }
 
 /// The header that makes the paste site answer with JSON instead of HTML.
@@ -164,13 +176,17 @@ impl PageFetcher {
         self
     }
 
-    /// The `fuckingfast.co` links of a post or paste, in page order.
+    /// The `fuckingfast.co` links of a post or paste, in page order, and the
+    /// post's card when the page has one.
     ///
-    /// A paste-host URL is read as a paste; any other URL as a post, which
-    /// falls back to the paste it links to when it lists nothing itself.
-    pub async fn fetch(&self, url: &Url) -> Result<Vec<String>, ImportError> {
-        let result: Result<Vec<String>, ImportError> = if url.host_str() == Some(PASTE_HOST) {
-            self.fetch_paste(url).await
+    /// A paste-host URL is read as a paste (no card); any other URL as a post,
+    /// which falls back to the paste it links to when it lists nothing itself.
+    /// The card stays the post's when the paste supplies the links.
+    pub async fn fetch(&self, url: &Url) -> Result<PageImport, ImportError> {
+        let result: Result<PageImport, ImportError> = if url.host_str() == Some(PASTE_HOST) {
+            self.fetch_paste(url)
+                .await
+                .map(|links: Vec<String>| PageImport { links, card: None })
         } else {
             self.fetch_post(url).await
         };
@@ -185,20 +201,18 @@ impl PageFetcher {
     }
 
     /// Reads a post: its own links, else the links of the paste it points at.
-    async fn fetch_post(&self, url: &Url) -> Result<Vec<String>, ImportError> {
-        let html: String = match self.cached_post_html(url) {
-            Some(cached) => cached,
-            None => {
-                let body: Vec<u8> = self.get_body(url, false).await?;
-                String::from_utf8_lossy(&body).into_owned()
-            }
-        };
+    async fn fetch_post(&self, url: &Url) -> Result<PageImport, ImportError> {
+        let (html, detail): (String, Option<PostDetail>) = self.read_post(url).await?;
+        let card: Option<PostCard> = detail.map(|detail: PostDetail| detail.card);
         let links: Vec<String> = post_links(&html);
         if !links.is_empty() {
-            return Ok(links);
+            return Ok(PageImport { links, card });
         }
         match post_paste_link(&html) {
-            Some(paste_url) => self.fetch_paste(&paste_url).await,
+            Some(paste_url) => Ok(PageImport {
+                links: self.fetch_paste(&paste_url).await?,
+                card,
+            }),
             None => Err(ImportError::NoLinks),
         }
     }

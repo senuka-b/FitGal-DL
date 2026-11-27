@@ -8,9 +8,9 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use fitgal_core::browse::{ListPage, PostDetail, SearchPage, TopList};
+use fitgal_core::browse::{ListPage, PostCard, PostDetail, SearchPage, TopList};
 use fitgal_core::extract::{DeleteMode, Extraction};
-use fitgal_core::import::fetcher::{PageKind, page_kind};
+use fitgal_core::import::fetcher::{PageFetcher, PageImport, PageKind, page_kind};
 use fitgal_core::library::{LaunchSettings, LibraryView, RunnerReport};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
@@ -96,20 +96,49 @@ fn checked_page_url(text: &str) -> Result<Url, String> {
     Ok(url)
 }
 
-/// Fetches one FitGirl post or paste and returns its links. A failure is
-/// part of the result (never an `Err`), so the dialog can show it on that
-/// page's row.
+/// What `fetch_page` returns: the page's links (or its failure) and, for a
+/// post page, its card.
+#[derive(Debug, Serialize)]
+pub struct PageReply {
+    /// The links of the page, or why there are none.
+    page: FetchedPage,
+    /// The post's card; `None` for a paste, a failure or a page with no body.
+    card: Option<PostCard>,
+}
+
+/// Fetches one FitGirl post or paste and returns its links and card. A
+/// failure is part of the result (never an `Err`), so the dialog can show it
+/// on that page's row.
 #[tauri::command]
-pub async fn fetch_page(state: State<'_, AppState>, url: String) -> Result<FetchedPage, AppError> {
-    let result: Result<Vec<String>, String> = match checked_page_url(&url) {
-        Ok(checked) => state
-            .pages
+pub async fn fetch_page(state: State<'_, AppState>, url: String) -> Result<PageReply, AppError> {
+    Ok(page_reply(&state.pages, url).await)
+}
+
+/// The work of `fetch_page`: checks the address, then fetches it.
+async fn page_reply(pages: &PageFetcher, url: String) -> PageReply {
+    let fetched: Result<PageImport, String> = match checked_page_url(&url) {
+        Ok(checked) => pages
             .fetch(&checked)
             .await
             .map_err(|error| error.to_string()),
         Err(message) => Err(message),
     };
-    Ok(FetchedPage { url, result })
+    match fetched {
+        Ok(import) => PageReply {
+            page: FetchedPage {
+                url,
+                result: Ok(import.links),
+            },
+            card: import.card,
+        },
+        Err(message) => PageReply {
+            page: FetchedPage {
+                url,
+                result: Err(message),
+            },
+            card: None,
+        },
+    }
 }
 
 /// The highest search page the app asks for (the fetcher refuses more).
@@ -968,6 +997,20 @@ mod tests {
         assert!(
             checked_page_url("https://paste.fitgirl-repacks.site/?0123456789abcdef#key").is_ok()
         );
+    }
+
+    #[tokio::test]
+    async fn fetch_page_gives_a_refused_address_as_a_failed_page_with_no_card() {
+        let pages: PageFetcher = PageFetcher::new().unwrap();
+
+        let reply: PageReply = page_reply(&pages, "https://evil.example/some-game/".into()).await;
+
+        assert_eq!(reply.page.url, "https://evil.example/some-game/");
+        assert_eq!(
+            reply.page.result,
+            Err("That is not a FitGirl page.".to_string())
+        );
+        assert!(reply.card.is_none());
     }
 
     #[test]

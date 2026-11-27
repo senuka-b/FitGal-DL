@@ -13,4 +13,4 @@ pub use lists::{ListEntry, ListSource, MAX_LIST_ENTRIES, TopList, parse_lists};
 pub use model::{
     Block, BrowseImage, ListHit, ListPage, PostCard, PostDetail, Run, SearchPage, Section,
 };
-pub use parse::{parse_post, upgrade_image_url};
+pub use parse::{page_detail, parse_post, upgrade_image_url};

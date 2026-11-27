@@ -38,7 +38,7 @@ use crate::browse::cache::{
 };
 use crate::browse::{
     BrowseImage, ListEntry, ListHit, ListPage, ListSource, PostCard, PostDetail, SearchPage,
-    TopList, parse_lists, parse_post,
+    TopList, page_detail, parse_lists, parse_post,
 };
 use crate::import::ImportError;
 use crate::trust::{self, Untrusted};
@@ -218,14 +218,45 @@ impl PageFetcher {
         self.browse.lock().registry.add(url);
     }
 
-    /// The cached HTML body of a post the app already read while browsing.
+    /// Reads the post at `url` for an import: its HTML and its parsed detail.
     ///
-    /// Only addresses that passed the page check as a reply's own link are in
-    /// the cache, so a hit needs no second check.
-    pub(super) fn cached_post_html(&self, url: &Url) -> Option<String> {
-        let cached: Option<Arc<CachedPost>> =
-            self.browse.lock().posts.get(&post_key(url), Instant::now());
-        cached.map(|post: Arc<CachedPost>| post.content.clone())
+    /// A post the app already read while browsing comes from the cache and
+    /// makes no request (its addresses passed the page check as a reply's own
+    /// link, so a hit needs no second check). Any other address is fetched
+    /// like a page (page check on every hop, 4 MiB cap). The detail is `None`
+    /// when the page has no `div.entry-content`.
+    ///
+    /// Only the detail's cover and screenshots (already `https`) join the
+    /// picture registry; nothing else on the page can be fetched later.
+    pub(super) async fn read_post(
+        &self,
+        url: &Url,
+    ) -> Result<(String, Option<PostDetail>), ImportError> {
+        let key: String = post_key(url);
+        let (html, detail): (String, Option<PostDetail>) = match self.cached_post(&key) {
+            Some(cached) => tokio::task::spawn_blocking(move || {
+                let detail: PostDetail = detail_of(&key, &cached);
+                (cached.content.clone(), Some(detail))
+            })
+            .await
+            .map_err(|_| ImportError::BadResponse)?,
+            None => {
+                let body: Vec<u8> = self.get_body(url, false).await?;
+                let html: String = String::from_utf8_lossy(&body).into_owned();
+                // Reading a page of several MiB is too much work for an
+                // async worker; the page text comes back with the detail.
+                tokio::task::spawn_blocking(move || {
+                    let detail: Option<PostDetail> = page_detail(&key, &html);
+                    (html, detail)
+                })
+                .await
+                .map_err(|_| ImportError::BadResponse)?
+            }
+        };
+        if let Some(detail) = &detail {
+            self.refresh_pictures(detail.card.cover.iter().chain(&detail.screenshots));
+        }
+        Ok((html, detail))
     }
 
     async fn search_inner(&self, query: &str, page: u32) -> Result<SearchPage, ImportError> {
