@@ -242,6 +242,55 @@ export interface Settings {
   proton_path: string | null;
 }
 
+/** A run of text inside a FitGirl post; `bold` marks emphasis. */
+export interface Run {
+  text: string;
+  bold: boolean;
+}
+
+/** A block of post content: a paragraph, a list, or a collapsible spoiler. */
+export type Block =
+  | { kind: "paragraph"; runs: Run[] }
+  | { kind: "list"; ordered: boolean; items: Run[][] }
+  | { kind: "spoiler"; title: string; blocks: Block[] };
+
+/** A heading (or none) with the blocks under it. */
+export interface Section {
+  heading: string | null;
+  blocks: Block[];
+}
+
+/** The summary of a FitGirl post, as shown on a search card. */
+export interface PostCard {
+  url: string;
+  title: string;
+  date: string;
+  cover: string | null;
+  genres: string[];
+  company: string | null;
+  languages: string | null;
+  original_size: string | null;
+  repack_size: string | null;
+  selective: boolean;
+}
+
+/** A whole FitGirl post opened for reading. */
+export interface PostDetail {
+  card: PostCard;
+  sections: Section[];
+  screenshots: string[];
+  files: string[];
+  has_paste: boolean;
+}
+
+/** One page of search (or latest) results. */
+export interface SearchPage {
+  hits: PostCard[];
+  page: number;
+  total_pages: number;
+  total: number;
+}
+
 /** What every failing command rejects with. */
 export interface AppError {
   kind: string;
@@ -295,6 +344,10 @@ export const snapshot = (): Promise<QueueSnapshot> => invoke("snapshot");
 export const parseLinks = (text: string, pages: FetchedPage[]): Promise<ParseResult> =>
   invoke("parse_links", { text, pages });
 export const fetchPage = (url: string): Promise<FetchedPage> => invoke("fetch_page", { url });
+export const browseSearch = (query: string, page: number): Promise<SearchPage> =>
+  invoke("browse_search", { query, page });
+export const browsePost = (url: string): Promise<PostDetail> => invoke("browse_post", { url });
+export const browseImage = (url: string): Promise<string> => invoke("browse_image", { url });
 export const addGame = (
   name: string,
   folder: string,

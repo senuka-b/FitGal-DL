@@ -8,6 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
+use fitgal_core::browse::{PostDetail, SearchPage};
 use fitgal_core::extract::{DeleteMode, Extraction};
 use fitgal_core::import::fetcher::{PageKind, page_kind};
 use fitgal_core::library::{LaunchSettings, LibraryView, RunnerReport};
@@ -109,6 +110,61 @@ pub async fn fetch_page(state: State<'_, AppState>, url: String) -> Result<Fetch
         Err(message) => Err(message),
     };
     Ok(FetchedPage { url, result })
+}
+
+/// The highest search page the app asks for (the fetcher refuses more).
+const MAX_BROWSE_PAGE: u32 = 500;
+
+/// Checks a post address before any request: a URL on a trusted page host
+/// that names a post, not a paste or the home page. The message never
+/// repeats the address.
+fn checked_post_url(text: &str) -> Result<Url, AppError> {
+    let url: Url = Url::parse(text.trim())
+        .map_err(|_| AppError::new("invalid_url", "That is not a web address."))?;
+    if check_page_trusted(&url).is_err() || page_kind(&url) != Some(PageKind::Post) {
+        return Err(AppError::new("invalid_url", "That is not a FitGirl post."));
+    }
+    Ok(url)
+}
+
+/// Checks a search page number: 1 to 500.
+fn checked_page_number(page: u32) -> Result<u32, AppError> {
+    if (1..=MAX_BROWSE_PAGE).contains(&page) {
+        Ok(page)
+    } else {
+        Err(AppError::new("invalid_page", "That page does not exist."))
+    }
+}
+
+/// Checks a picture address is a URL. Whether a post named it is for the
+/// fetcher to decide. The message never repeats the address.
+fn checked_image_url(text: &str) -> Result<Url, AppError> {
+    Url::parse(text.trim()).map_err(|_| AppError::new("invalid_url", "That is not a web address."))
+}
+
+/// One page of the site's search, or of the latest posts when `query` is empty.
+#[tauri::command]
+pub async fn browse_search(
+    state: State<'_, AppState>,
+    query: String,
+    page: u32,
+) -> Result<SearchPage, AppError> {
+    let page: u32 = checked_page_number(page)?;
+    Ok(state.pages.search(&query, page).await?)
+}
+
+/// One FitGirl post, read for browsing.
+#[tauri::command]
+pub async fn browse_post(state: State<'_, AppState>, url: String) -> Result<PostDetail, AppError> {
+    let checked: Url = checked_post_url(&url)?;
+    Ok(state.pages.post(&checked).await?)
+}
+
+/// A picture a post named, as a `data:` URL.
+#[tauri::command]
+pub async fn browse_image(state: State<'_, AppState>, url: String) -> Result<String, AppError> {
+    let checked: Url = checked_image_url(&url)?;
+    Ok(state.pages.image(&checked).await?.data_url)
 }
 
 /// The suggested folder for a new game: the download root plus the suggested name.
@@ -889,6 +945,41 @@ mod tests {
         assert!(
             checked_page_url("https://paste.fitgirl-repacks.site/?0123456789abcdef#key").is_ok()
         );
+    }
+
+    #[test]
+    fn browse_post_refuses_an_untrusted_host_http_and_a_paste() {
+        for refused in [
+            "not a url",
+            "http://fitgirl-repacks.site/some-game/",
+            "https://evil.example/some-game/",
+            "https://fitgirl-repacks.site/",
+            "https://paste.fitgirl-repacks.site/?0123456789abcdef#key",
+        ] {
+            let error: AppError = checked_post_url(refused).unwrap_err();
+
+            assert_eq!(error.kind, "invalid_url");
+            assert!(!error.message.contains("some-game"), "{}", error.message);
+            assert!(!error.message.contains("key"), "{}", error.message);
+        }
+        assert!(checked_post_url(" https://fitgirl-repacks.site/some-game/ ").is_ok());
+    }
+
+    #[test]
+    fn browse_search_refuses_page_zero_and_501() {
+        assert_eq!(checked_page_number(0).unwrap_err().kind, "invalid_page");
+        assert_eq!(checked_page_number(501).unwrap_err().kind, "invalid_page");
+        assert_eq!(checked_page_number(1), Ok(1));
+        assert_eq!(checked_page_number(500), Ok(500));
+    }
+
+    #[test]
+    fn browse_image_refuses_a_non_url() {
+        let error: AppError = checked_image_url("not a url").unwrap_err();
+
+        assert_eq!(error.kind, "invalid_url");
+        assert!(!error.message.contains("not a url"));
+        assert!(checked_image_url("https://cdn.example/a.png").is_ok());
     }
 
     #[test]

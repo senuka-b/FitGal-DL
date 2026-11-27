@@ -27,6 +27,9 @@
     /** Whether the Dashboard is the open view. */
     dashboardOpen: boolean;
     onDashboard: () => void;
+    /** Whether the Browse view is open. */
+    browseOpen: boolean;
+    onBrowse: () => void;
     /** Drawn as a narrow rail: no names, tiles and bars only. */
     collapsed: boolean;
     onToggleCollapsed: () => void;
@@ -42,6 +45,8 @@
     onPaste,
     dashboardOpen,
     onDashboard,
+    browseOpen,
+    onBrowse,
     collapsed,
     onToggleCollapsed,
   }: Props = $props();
@@ -176,6 +181,24 @@
         <span class="grid-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
       {:else}
         <span class="name">Dashboard</span>
+      {/if}
+    </button>
+  </div>
+
+  <div class="dash-row">
+    <button
+      type="button"
+      class="dash"
+      class:selected={browseOpen}
+      aria-pressed={browseOpen}
+      aria-label="Browse"
+      title="Browse"
+      onclick={onBrowse}
+    >
+      {#if collapsed}
+        <span class="search-mark" aria-hidden="true"></span>
+      {:else}
+        <span class="name">Browse</span>
       {/if}
     </button>
   </div>
@@ -653,6 +676,27 @@
   .grid-mark i {
     height: 5px;
     background: currentColor;
+  }
+
+  /* A magnifier drawn in CSS: the lens and its handle. */
+  .search-mark {
+    position: relative;
+    width: 12px;
+    height: 12px;
+    border: 2px solid currentColor;
+    border-radius: 50%;
+  }
+
+  .search-mark::after {
+    content: "";
+    position: absolute;
+    left: 8px;
+    top: 8px;
+    width: 6px;
+    height: 2px;
+    background: currentColor;
+    transform-origin: 0 50%;
+    transform: rotate(45deg);
   }
 
   /* Rail entries: the tile over its thin bar, centred. */

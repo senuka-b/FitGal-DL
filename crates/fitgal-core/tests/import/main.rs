@@ -14,6 +14,8 @@ use url::Url;
 use wiremock::matchers::{header, method, path, query_param_is_missing};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
+mod browse;
+
 const PASTE_JSON: &str = include_str!("../fixtures/paste-tlou.json");
 const PASTE_KEY: &str = include_str!("../fixtures/paste-tlou.key");
 const PASTE_ID: &str = "4e9d5110a8fd8f09";

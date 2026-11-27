@@ -66,6 +66,16 @@ describe("shortcutFor", () => {
   it("escapes in the settings view", () => {
     expect(shortcutFor(press("Escape", { view: "settings" }))).toBe("escape");
   });
+  it("ignores game shortcuts in the browse view", () => {
+    expect(shortcutFor(press("r", { view: "browse" }))).toBeNull();
+    expect(shortcutFor(press(" ", { view: "browse" }))).toBeNull();
+    expect(shortcutFor(press("ArrowDown", { view: "browse" }))).toBeNull();
+    expect(shortcutFor(press("Delete", { view: "browse" }))).toBeNull();
+  });
+  it("escapes and pastes in the browse view", () => {
+    expect(shortcutFor(press("Escape", { view: "browse" }))).toBe("escape");
+    expect(shortcutFor(press("v", { ctrl: true, view: "browse" }))).toBe("paste");
+  });
   it("escapes in the dashboard view", () => {
     expect(shortcutFor(press("Escape", { view: "dashboard" }))).toBe("escape");
   });

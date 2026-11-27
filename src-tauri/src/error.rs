@@ -6,6 +6,7 @@
 //! from core errors happens here, so no command words an error by itself.
 
 use fitgal_core::error::{LinkError, StoreError};
+use fitgal_core::import::ImportError;
 use fitgal_core::library::LibraryError;
 use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
 use serde::Serialize;
@@ -126,6 +127,23 @@ impl From<LibraryError> for AppError {
             }
             LibraryError::Stopped => AppError::new("library_stopped", "The app is closing."),
         }
+    }
+}
+
+impl From<ImportError> for AppError {
+    /// The message is fixed text: the core error may carry a host, and an
+    /// address the user typed is never repeated.
+    fn from(error: ImportError) -> AppError {
+        let message: &str = match error {
+            ImportError::Untrusted { .. } => "That address is not a FitGirl page.",
+            ImportError::Network => "FitGirl could not be reached.",
+            ImportError::Http(_) => "FitGirl answered with an error.",
+            ImportError::TooLarge => "The answer from FitGirl is too large.",
+            ImportError::NotFound => "That post or page was not found.",
+            ImportError::NotAnImage => "That picture is not a supported image.",
+            _ => "FitGirl answered in an unexpected form.",
+        };
+        AppError::new("browse_failed", message)
     }
 }
 
@@ -268,6 +286,16 @@ mod tests {
         assert_eq!(error.message, "Install Wine.");
     }
 
+    #[test]
+    fn import_errors_map_to_browse_failed_without_the_host() {
+        let error = AppError::from(ImportError::Untrusted {
+            host: "evil.example".to_string(),
+        });
+
+        assert_eq!(error.kind, "browse_failed");
+        assert!(!error.message.contains("evil"));
+        assert_eq!(AppError::from(ImportError::Network).kind, "browse_failed");
+    }
     #[test]
     fn app_error_serializes_as_kind_and_message() {
         let error = AppError::from(QueueError::Stopped);

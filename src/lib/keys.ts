@@ -14,7 +14,7 @@ export interface KeyPress {
   alt: boolean;
   place: FocusPlace;
   dialogOpen: boolean;
-  view: "library" | "dashboard" | "settings";
+  view: "library" | "dashboard" | "settings" | "browse";
 }
 
 /** Returns the shortcut a key press triggers, or `null` when it is not ours. */
@@ -26,7 +26,7 @@ export function shortcutFor(press: KeyPress): Shortcut | null {
   const command = press.ctrl || press.meta;
   if (command && !press.alt && press.key.toLowerCase() === "v") return "paste";
   if (command || press.alt) return null;
-  if (press.view === "settings") return null;
+  if (press.view === "settings" || press.view === "browse") return null;
 
   switch (press.key) {
     case " ":

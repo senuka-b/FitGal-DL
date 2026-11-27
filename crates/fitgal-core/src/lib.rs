@@ -6,7 +6,9 @@
 //!
 //! The [`extract`] module unpacks finished downloads with the system 7-Zip or unrar.
 //! The [`library`] module checks, installs and plays extracted games.
+//! The [`browse`] module reads FitGirl posts into a typed model for the Browse view.
 
+pub mod browse;
 pub mod download;
 pub mod error;
 pub mod extract;
