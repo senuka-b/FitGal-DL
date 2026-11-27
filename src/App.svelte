@@ -178,8 +178,9 @@
       flushSync(() => openPaste(null));
       void pasteDialog?.pasteClipboard();
     } else if (shortcut === "escape") {
-      if (view === "browse" && browseStore.detail !== null) browseStore.closePost();
-      else if (view === "library") return;
+      if (view === "browse" && (browseStore.detail !== null || browseStore.opening)) {
+        browseStore.closePost();
+      } else if (view === "library") return;
       else view = "library";
     } else if (shortcut === "up" || shortcut === "down") {
       move(shortcut === "up" ? -1 : 1);

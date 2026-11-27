@@ -2,7 +2,16 @@
 
 import { describe, expect, it } from "vitest";
 import type { PostCard, PostDetail } from "./api";
-import { canDownload, cardMeta, factRows, hasMore, ImageQueue, mergeHits, statusLine } from "./browse";
+import {
+  canDownload,
+  cardMeta,
+  factRows,
+  hasMore,
+  ImageQueue,
+  mergeHits,
+  statusLine,
+  withoutFailed,
+} from "./browse";
 
 function card(over: Partial<PostCard> = {}): PostCard {
   return {
@@ -76,13 +85,31 @@ describe("canDownload", () => {
 
 describe("statusLine", () => {
   it("says Latest repacks for an empty query", () => {
-    expect(statusLine({ query: "", total: 10, loading: false })).toBe("Latest repacks");
+    expect(statusLine({ query: "", total: 10, loading: false, error: "" })).toBe("Latest repacks");
   });
   it("uses the singular for one result", () => {
-    expect(statusLine({ query: "doom", total: 1, loading: false })).toBe('1 result for "doom"');
+    expect(statusLine({ query: "doom", total: 1, loading: false, error: "" })).toBe('1 result for "doom"');
   });
   it("counts many results", () => {
-    expect(statusLine({ query: "doom", total: 12, loading: false })).toBe('12 results for "doom"');
+    expect(statusLine({ query: "doom", total: 12, loading: false, error: "" })).toBe('12 results for "doom"');
+  });
+  it("says Searching while a search has no results yet", () => {
+    expect(statusLine({ query: "doom", total: 0, loading: true, error: "" })).toBe("Searching…");
+  });
+  it("keeps Latest repacks while the latest posts load", () => {
+    expect(statusLine({ query: "", total: 0, loading: true, error: "" })).toBe("Latest repacks");
+  });
+  it("shows no count after an error", () => {
+    expect(statusLine({ query: "doom", total: 0, loading: false, error: "offline" })).toBe('Results for "doom"');
+  });
+  it("keeps the count while more pages load", () => {
+    expect(statusLine({ query: "doom", total: 12, loading: true, error: "" })).toBe('12 results for "doom"');
+  });
+});
+
+describe("withoutFailed", () => {
+  it("drops null entries and keeps loaded images", () => {
+    expect(withoutFailed({ a: "data:a", b: null })).toEqual({ a: "data:a" });
   });
 });
 

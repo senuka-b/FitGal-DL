@@ -28,10 +28,22 @@ export function canDownload(detail: PostDetail): boolean {
 }
 
 /** The line above the results: what is shown and how many there are. */
-export function statusLine(state: { query: string; total: number; loading: boolean }): string {
+export function statusLine(state: {
+  query: string;
+  total: number;
+  loading: boolean;
+  error: string;
+}): string {
   if (state.query === "") return "Latest repacks";
+  if (state.error) return `Results for "${state.query}"`;
+  if (state.loading && state.total === 0) return "Searching…";
   const noun = state.total === 1 ? "result" : "results";
   return `${state.total} ${noun} for "${state.query}"`;
+}
+
+/** The images that loaded, without the failed (`null`) ones, so those are tried again. */
+export function withoutFailed(images: Record<string, string | null>): Record<string, string | null> {
+  return Object.fromEntries(Object.entries(images).filter(([, data]) => data !== null));
 }
 
 /** The cards of `more` that are not already in `shown`, appended in order. */

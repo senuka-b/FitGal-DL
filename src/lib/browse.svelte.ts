@@ -3,7 +3,7 @@
 
 import * as api from "./api";
 import type { PostCard, PostDetail } from "./api";
-import { hasMore, ImageQueue, mergeHits } from "./browse";
+import { hasMore, ImageQueue, mergeHits, withoutFailed } from "./browse";
 
 class BrowseStore {
   /** What the search box holds; applied only by `search()`. */
@@ -118,6 +118,12 @@ class BrowseStore {
     if (url in this.images) return;
     const data = await this.queue.request(url);
     this.images[url] = data;
+  }
+
+  /** Forgets failed image loads so the cards ask for them again. */
+  retryFailedImages(): void {
+    this.queue.reset();
+    this.images = withoutFailed(this.images);
   }
 }
 

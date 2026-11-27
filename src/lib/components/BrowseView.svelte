@@ -22,6 +22,7 @@
   let hadDetail = false;
 
   $effect(() => {
+    store.retryFailedImages();
     store.open();
   });
 
@@ -52,9 +53,20 @@
   const status = $derived(
     store.opening
       ? "Opening post…"
-      : statusLine({ query: store.query, total: store.total, loading: store.loading }),
+      : statusLine({
+          query: store.query,
+          total: store.total,
+          loading: store.loading,
+          error: store.error,
+        }),
   );
-  const empty = $derived(!store.loading && store.error === "" && store.page > 0 && store.hits.length === 0);
+  const empty = $derived(
+    store.error === "" &&
+      store.page > 0 &&
+      store.hits.length === 0 &&
+      !store.loading &&
+      !store.canLoadMore,
+  );
 </script>
 
 <section class="browse" aria-label="Browse FitGirl repacks">
@@ -72,7 +84,7 @@
         autocomplete="off"
         spellcheck="false"
       />
-      <button type="submit" class="secondary">Search</button>
+      <button type="submit" class="secondary" disabled={store.loading}>Search</button>
     </form>
 
     <p class="status num" role="status">{status}</p>
@@ -96,7 +108,9 @@
           <button type="button" class="secondary" onclick={() => store.retry()}>Try again</button>
         </div>
       {:else if empty}
-        <div class="note"><p>Nothing found for "{store.query}".</p></div>
+        <div class="note">
+          <p>{store.query === "" ? "Nothing new right now." : `Nothing found for "${store.query}".`}</p>
+        </div>
       {:else}
         <div class="grid" aria-busy={store.loading}>
           {#each store.hits as card (card.url)}

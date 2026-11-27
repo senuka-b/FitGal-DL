@@ -42,6 +42,9 @@
     {#if meta}
       <span class="meta num">{meta}</span>
     {/if}
+    {#if card.company}
+      <span class="meta">{card.company}</span>
+    {/if}
   </div>
 </article>
 

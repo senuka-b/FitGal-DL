@@ -118,9 +118,11 @@
         <details class="files">
           <summary>Files ({detail.files.length})</summary>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-          <ul class="names" role="region" aria-label="File names" tabindex="0">
-            {#each detail.files as file, index (index)}<li>{file}</li>{/each}
-          </ul>
+          <div class="names" role="region" aria-label="File names" tabindex="0">
+            <ul>
+              {#each detail.files as file, index (index)}<li>{file}</li>{/each}
+            </ul>
+          </div>
         </details>
       </div>
     {/if}
@@ -301,11 +303,15 @@
 
   .names {
     max-height: 320px;
-    margin: 0;
-    padding: var(--sp-2) var(--sp-3) var(--sp-2) 1.8em;
+    padding: var(--sp-2) var(--sp-3);
     overflow-y: auto;
     border: 1px solid var(--rule-strong);
     font-size: var(--fs-small);
     overflow-wrap: anywhere;
+  }
+
+  .names ul {
+    margin: 0;
+    padding: 0 0 0 1.8em;
   }
 </style>
