@@ -2,6 +2,7 @@
 // It listens to `library-event` and `library-resync`, like the queue store.
 
 import * as api from "./api";
+import { SvelteSet } from "svelte/reactivity";
 import type { GameId, LibraryEvent, LibraryView } from "./api";
 
 /** Applies one event to the map and returns the next map; the input is not changed. */
@@ -29,7 +30,14 @@ export const libraryStore: { views: Record<GameId, LibraryView> } = $state({ vie
 
 /** Cover data URLs by game id, fetched once per cover; absent while a game has none. */
 export const coverCache: Record<GameId, string> = $state({});
-const loadingCovers = new Set<GameId>();
+/** Games whose cover is being fetched right now; reactive so a cover can shimmer. */
+const loadingCovers = new SvelteSet<GameId>();
+
+/** True while the game's cover is being fetched. */
+export function coverLoading(id: GameId): boolean {
+  return loadingCovers.has(id);
+}
+
 const staleCovers = new Set<GameId>();
 /** Games whose cover fetch came back empty; not asked again until `has_cover` flips. */
 const emptyCovers = new Set<GameId>();

@@ -195,6 +195,7 @@
               {card}
               {rank}
               image={card.cover ? (store.images[card.cover] ?? null) : null}
+              loading={!!card.cover && store.imageLoading(card.cover)}
               onVisible={() => card.cover && void store.image(card.cover)}
               onOpen={openPost}
             />

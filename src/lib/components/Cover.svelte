@@ -1,5 +1,6 @@
 <!-- Cover: the game's own image (a data URL) when it has one, otherwise a
-     generated one: diagonal stripes in two tones of the game colour. The
+     generated one: diagonal stripes in two tones of the game colour. While the
+     image is still loading, the stripes carry the shared shimmer sweep. The
      "backdrop" variant also fades into the page background at the bottom;
      the "card" variant fills its parent with no fade (the card draws its own
      name strip). -->
@@ -16,9 +17,11 @@
     variant: "tile" | "backdrop" | "card";
     /** The cover image as a data URL; none draws the generated cover. */
     src?: string | null;
+    /** True while the image is being fetched: the stripes shimmer. */
+    loading?: boolean;
   }
 
-  let { name, variant, src = null }: Props = $props();
+  let { name, variant, src = null, loading = false }: Props = $props();
 
   const patternId = `cover-${nextId++}`;
   const pattern = $derived(coverPattern(name));
@@ -43,6 +46,7 @@
     </defs>
     <rect width="100%" height="100%" fill="url(#{patternId})" />
   </svg>
+  {#if loading}<span class="sweep shimmer"></span>{/if}
   {/if}
 </div>
 
@@ -55,6 +59,21 @@
   svg,
   img {
     display: block;
+  }
+
+  /* The sweep fills the cover; .shimmer supplies the moving band. */
+  .sweep {
+    position: absolute;
+    inset: 0;
+  }
+
+  /* Reduced motion: no sweep (the shared rule), so the stripes dim to show it is pending. */
+  @media (prefers-reduced-motion: reduce) {
+    .sweep {
+      display: block;
+      background: var(--bg);
+      opacity: 0.4;
+    }
   }
 
   img {
