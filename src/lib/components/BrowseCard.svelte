@@ -11,6 +11,8 @@
 
   interface Props {
     card: PostCard;
+    /** Its place in a top list; `null` outside the lists. */
+    rank: number | null;
     /** The cover image as a data URL; none draws the generated cover. */
     image: string | null;
     /** Called once when the card first scrolls into view. */
@@ -18,7 +20,7 @@
     onOpen: (url: string) => void;
   }
 
-  let { card, image, onVisible, onOpen }: Props = $props();
+  let { card, rank, image, onVisible, onOpen }: Props = $props();
 
   const accent = $derived(gameAccent({ name: card.title }));
   const meta = $derived(cardMeta(card));
@@ -27,6 +29,8 @@
 <article class="card" style="--game: {accent}" use:whenVisible={onVisible}>
   <div class="media">
     <Cover name={card.title} variant="card" src={image} />
+    {#if rank !== null}<span class="chip rank num">#{rank}</span>{/if}
+    {#if card.repack_size}<span class="chip size num">{card.repack_size}</span>{/if}
     <span class="view" aria-hidden="true">VIEW</span>
   </div>
   <div class="strip">
@@ -161,6 +165,31 @@
     pointer-events: none;
   }
 
+  .chip {
+    position: absolute;
+    left: var(--sp-2);
+    z-index: 3;
+    padding: 2px var(--sp-2);
+    background: var(--bg);
+    color: var(--text);
+    font-size: var(--fs-small);
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+    pointer-events: none;
+  }
+
+  .rank {
+    top: var(--sp-2);
+    font-family: var(--font-display);
+    font-weight: 700;
+    letter-spacing: 0.06em;
+  }
+
+  .size {
+    bottom: var(--sp-2);
+    transition: bottom var(--dur-slow) var(--ease-out);
+  }
+
   .card:hover,
   .card:focus-within {
     transform: translateY(-4px);
@@ -180,10 +209,19 @@
     transform: none;
   }
 
+  .card:hover .size,
+  .card:focus-within .size {
+    bottom: calc(40px + var(--sp-2));
+  }
+
   @media (hover: none), (prefers-reduced-motion: reduce) {
     .view {
       opacity: 1;
       transform: none;
+    }
+
+    .size {
+      bottom: calc(40px + var(--sp-2));
     }
 
     .card:hover,

@@ -8,8 +8,10 @@ import {
   factRows,
   hasMore,
   ImageQueue,
-  mergeHits,
+  mergeRankedHits,
+  nextTab,
   statusLine,
+  type BrowseTab,
   withoutFailed,
 } from "./browse";
 
@@ -34,18 +36,17 @@ function detail(over: Partial<PostDetail> = {}): PostDetail {
 }
 
 describe("cardMeta", () => {
-  it("joins repack size and up to two genres", () => {
+  it("joins up to two genres, without the size", () => {
     const c = card({ repack_size: "37.3 GB", genres: ["RPG", "Open world", "Action"] });
-    expect(cardMeta(c)).toBe("37.3 GB · RPG, Open world");
-  });
-  it("skips missing genres", () => {
-    expect(cardMeta(card({ repack_size: "1 GB" }))).toBe("1 GB");
+    expect(cardMeta(c)).toBe("RPG, Open world");
   });
   it("appends Selective", () => {
-    expect(cardMeta(card({ repack_size: "1 GB", selective: true }))).toBe("1 GB · Selective");
+    expect(cardMeta(card({ genres: ["RPG", "Open world"], selective: true }))).toBe(
+      "RPG, Open world · Selective",
+    );
   });
-  it("is empty when there is nothing", () => {
-    expect(cardMeta(card())).toBe("");
+  it("is empty with no genres", () => {
+    expect(cardMeta(card({ repack_size: "1 GB" }))).toBe("");
   });
 });
 
@@ -84,26 +85,54 @@ describe("canDownload", () => {
 });
 
 describe("statusLine", () => {
-  it("says Latest repacks for an empty query", () => {
-    expect(statusLine({ query: "", total: 10, loading: false, error: "" })).toBe("Latest repacks");
+  const base = { query: "", total: 0, loading: false, error: "" };
+  it("names each list", () => {
+    expect(statusLine({ ...base, tab: "latest", total: 10 })).toBe("Latest repacks");
+    expect(statusLine({ ...base, tab: "today" })).toBe("Top repacks today");
+    expect(statusLine({ ...base, tab: "week" })).toBe("Top repacks this week");
+    expect(statusLine({ ...base, tab: "month" })).toBe("Top 50 repacks this month");
+    expect(statusLine({ ...base, tab: "year" })).toBe("Top 150 repacks this year");
+  });
+  it("keeps the list name while loading or after an error", () => {
+    expect(statusLine({ ...base, tab: "latest", loading: true })).toBe("Latest repacks");
+    expect(statusLine({ ...base, tab: "week", error: "offline" })).toBe("Top repacks this week");
   });
   it("uses the singular for one result", () => {
-    expect(statusLine({ query: "doom", total: 1, loading: false, error: "" })).toBe('1 result for "doom"');
+    expect(statusLine({ ...base, tab: "results", query: "doom", total: 1 })).toBe('1 result for "doom"');
   });
   it("counts many results", () => {
-    expect(statusLine({ query: "doom", total: 12, loading: false, error: "" })).toBe('12 results for "doom"');
+    expect(statusLine({ ...base, tab: "results", query: "witcher", total: 12 })).toBe(
+      '12 results for "witcher"',
+    );
   });
   it("says Searching while a search has no results yet", () => {
-    expect(statusLine({ query: "doom", total: 0, loading: true, error: "" })).toBe("Searching…");
-  });
-  it("keeps Latest repacks while the latest posts load", () => {
-    expect(statusLine({ query: "", total: 0, loading: true, error: "" })).toBe("Latest repacks");
+    expect(statusLine({ ...base, tab: "results", query: "doom", loading: true })).toBe("Searching…");
   });
   it("shows no count after an error", () => {
-    expect(statusLine({ query: "doom", total: 0, loading: false, error: "offline" })).toBe('Results for "doom"');
+    expect(statusLine({ ...base, tab: "results", query: "doom", error: "offline" })).toBe(
+      'Results for "doom"',
+    );
   });
   it("keeps the count while more pages load", () => {
-    expect(statusLine({ query: "doom", total: 12, loading: true, error: "" })).toBe('12 results for "doom"');
+    expect(statusLine({ ...base, tab: "results", query: "doom", total: 12, loading: true })).toBe(
+      '12 results for "doom"',
+    );
+  });
+});
+
+describe("nextTab", () => {
+  const tabs: BrowseTab[] = ["latest", "today", "week"];
+  it("moves right and left, wrapping", () => {
+    expect(nextTab(tabs, "latest", "ArrowRight")).toBe("today");
+    expect(nextTab(tabs, "week", "ArrowRight")).toBe("latest");
+    expect(nextTab(tabs, "latest", "ArrowLeft")).toBe("week");
+  });
+  it("jumps to the ends", () => {
+    expect(nextTab(tabs, "today", "Home")).toBe("latest");
+    expect(nextTab(tabs, "today", "End")).toBe("week");
+  });
+  it("ignores other keys", () => {
+    expect(nextTab(tabs, "today", "a")).toBeNull();
   });
 });
 
@@ -113,18 +142,19 @@ describe("withoutFailed", () => {
   });
 });
 
-describe("mergeHits", () => {
-  it("appends new cards in order", () => {
-    const a = card({ url: "a" });
-    const b = card({ url: "b" });
-    const c = card({ url: "c" });
-    expect(mergeHits([a], [b, c]).map((x) => x.url)).toEqual(["a", "b", "c"]);
-  });
-  it("drops URLs already shown, also repeated inside the new page", () => {
-    const a = card({ url: "a" });
-    const b = card({ url: "b" });
-    const merged = mergeHits([a, b], [b, card({ url: "c" }), card({ url: "c" })]);
-    expect(merged.map((x) => x.url)).toEqual(["a", "b", "c"]);
+describe("mergeRankedHits", () => {
+  it("keeps rank order and drops duplicate URLs", () => {
+    const a = { rank: 1, card: card({ url: "a" }) };
+    const b = { rank: 2, card: card({ url: "b" }) };
+    const merged = mergeRankedHits(
+      [a, b],
+      [
+        { rank: 2, card: card({ url: "b" }) },
+        { rank: 3, card: card({ url: "c" }) },
+        { rank: 4, card: card({ url: "c" }) },
+      ],
+    );
+    expect(merged.map((x) => x.rank)).toEqual([1, 2, 3]);
     expect(merged[1]).toBe(b);
   });
 });

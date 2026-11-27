@@ -1,11 +1,10 @@
 // Pure helpers for the Browse view: card text, status line, download rule, image queue.
 
-import type { PostCard, PostDetail } from "./api";
+import type { PostCard, PostDetail, TopList } from "./api";
 
-/** One-line summary for a card: repack size, up to two genres, then `Selective`. */
+/** One-line summary for a card: up to two genres, then `Selective`. */
 export function cardMeta(card: PostCard): string {
   const parts: string[] = [];
-  if (card.repack_size) parts.push(card.repack_size);
   if (card.genres.length > 0) parts.push(card.genres.slice(0, 2).join(", "));
   if (card.selective) parts.push("Selective");
   return parts.join(" · ");
@@ -27,18 +26,56 @@ export function canDownload(detail: PostDetail): boolean {
   return detail.files.length > 0 || detail.has_paste;
 }
 
-/** The line above the results: what is shown and how many there are. */
+/** The tabs of the Browse view: the latest posts, the four top lists, and search results. */
+export type BrowseTab = "latest" | TopList | "results";
+
+/** The tab labels, in display order (the results tab is added while a search is open). */
+export const TAB_TITLES: Record<Exclude<BrowseTab, "results">, string> = {
+  latest: "LATEST",
+  today: "TOP TODAY",
+  week: "TOP THIS WEEK",
+  month: "TOP 50 THIS MONTH",
+  year: "TOP 150 THIS YEAR",
+};
+
+/** A card in a tab, with its place in the ranking (`null` outside the top lists). */
+export interface RankedHit {
+  rank: number | null;
+  card: PostCard;
+}
+
+const LIST_LINES: Record<Exclude<BrowseTab, "results">, string> = {
+  latest: "Latest repacks",
+  today: "Top repacks today",
+  week: "Top repacks this week",
+  month: "Top 50 repacks this month",
+  year: "Top 150 repacks this year",
+};
+
+/** The line above the cards: what the tab shows and, for a search, how many there are. */
 export function statusLine(state: {
+  tab: BrowseTab;
   query: string;
   total: number;
   loading: boolean;
   error: string;
 }): string {
-  if (state.query === "") return "Latest repacks";
+  if (state.tab !== "results") return LIST_LINES[state.tab];
   if (state.error) return `Results for "${state.query}"`;
   if (state.loading && state.total === 0) return "Searching…";
   const noun = state.total === 1 ? "result" : "results";
   return `${state.total} ${noun} for "${state.query}"`;
+}
+
+/** The tab a left/right/home/end key moves to within `tabs`, or `null` for other keys. */
+export function nextTab(tabs: BrowseTab[], current: BrowseTab, key: string): BrowseTab | null {
+  const at = tabs.indexOf(current);
+  if (at < 0 || tabs.length === 0) return null;
+  if (key === "ArrowRight") return tabs[(at + 1) % tabs.length];
+  if (key === "ArrowLeft") return tabs[(at - 1 + tabs.length) % tabs.length];
+  if (key === "Home") return tabs[0];
+  if (key === "End") return tabs[tabs.length - 1];
+  return null;
 }
 
 /** The images that loaded, without the failed (`null`) ones, so those are tried again. */
@@ -46,14 +83,14 @@ export function withoutFailed(images: Record<string, string | null>): Record<str
   return Object.fromEntries(Object.entries(images).filter(([, data]) => data !== null));
 }
 
-/** The cards of `more` that are not already in `shown`, appended in order. */
-export function mergeHits(shown: PostCard[], more: PostCard[]): PostCard[] {
-  const seen = new Set(shown.map((card) => card.url));
+/** The hits of `more` whose URL is not already in `shown`, appended in order. */
+export function mergeRankedHits(shown: RankedHit[], more: RankedHit[]): RankedHit[] {
+  const seen = new Set(shown.map((hit) => hit.card.url));
   const merged = [...shown];
-  for (const card of more) {
-    if (seen.has(card.url)) continue;
-    seen.add(card.url);
-    merged.push(card);
+  for (const hit of more) {
+    if (seen.has(hit.card.url)) continue;
+    seen.add(hit.card.url);
+    merged.push(hit);
   }
   return merged;
 }
