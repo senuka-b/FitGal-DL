@@ -220,6 +220,7 @@ impl PageFetcher {
             .to_owned();
         let key: (String, u32) = (query.to_lowercase(), page);
         if let Some(cached) = self.cached_search(&key) {
+            self.refresh_covers(&cached);
             return Ok(cached);
         }
 
@@ -232,6 +233,7 @@ impl PageFetcher {
         // A search that was waiting for its turn may have been answered by
         // the one ahead of it.
         if let Some(cached) = self.cached_search(&key) {
+            self.refresh_covers(&cached);
             return Ok(cached);
         }
 
@@ -252,7 +254,7 @@ impl PageFetcher {
         let result: SearchPage = if status == 400 {
             page_past_the_end(&headers, &body, page)?
         } else {
-            let fetched: Vec<Fetched> = parse_reply(&body)?;
+            let fetched: Vec<Fetched> = parse_off_thread(body).await?;
             self.remember(&fetched);
             SearchPage {
                 hits: fetched
@@ -286,7 +288,7 @@ impl PageFetcher {
         }
         let key: String = post_key(url);
         if let Some(cached) = self.cached_post(&key) {
-            return Ok(detail_of(&key, &cached));
+            return self.cached_detail(key, cached).await;
         }
         let slug: String = last_segment(url).ok_or(ImportError::NotFound)?;
 
@@ -297,7 +299,7 @@ impl PageFetcher {
             .await
             .map_err(|_| ImportError::Network)?;
         if let Some(cached) = self.cached_post(&key) {
-            return Ok(detail_of(&key, &cached));
+            return self.cached_detail(key, cached).await;
         }
 
         let mut request_url: Url = self.rest_posts_url()?;
@@ -308,7 +310,7 @@ impl PageFetcher {
         let (_, _, body): (u16, HeaderMap, Vec<u8>) = self
             .rest_get(&request_url, MAX_SEARCH_BYTES, &[200])
             .await?;
-        let fetched: Vec<Fetched> = parse_reply(&body)?;
+        let fetched: Vec<Fetched> = parse_off_thread(body).await?;
         self.remember(&fetched);
         // Only the post that was asked for: the slug is the last path
         // segment, so `/other/reka/` must not answer with `/reka/`.
@@ -317,6 +319,29 @@ impl PageFetcher {
             .find(|item: &Fetched| item.key == key)
             .map(|item: Fetched| item.detail)
             .ok_or(ImportError::NotFound)
+    }
+
+    /// A cached post parsed, with its pictures made known again.
+    async fn cached_detail(
+        &self,
+        key: String,
+        cached: Arc<CachedPost>,
+    ) -> Result<PostDetail, ImportError> {
+        let detail: PostDetail = tokio::task::spawn_blocking(move || detail_of(&key, &cached))
+            .await
+            .map_err(|_| ImportError::BadResponse)?;
+        let card: &PostCard = &detail.card;
+        self.refresh_pictures(card.cover.iter().chain(&detail.screenshots));
+        Ok(detail)
+    }
+
+    /// Makes the covers of a cached search page known again.
+    fn refresh_covers(&self, page: &SearchPage) {
+        self.refresh_pictures(
+            page.hits
+                .iter()
+                .filter_map(|card: &PostCard| card.cover.as_ref()),
+        );
     }
 
     fn cached_post(&self, key: &str) -> Option<Arc<CachedPost>> {
@@ -380,13 +405,17 @@ impl PageFetcher {
                 .posts
                 .insert(item.key.clone(), Arc::clone(&item.post), now);
             let card: &PostCard = &item.detail.card;
-            let pictures = card.cover.iter().chain(&item.detail.screenshots);
-            for picture in pictures {
-                if let Ok(url) = Url::parse(picture) {
-                    caches.registry.add(url);
-                }
-            }
+            register_pictures(
+                &mut caches.registry,
+                card.cover.iter().chain(&item.detail.screenshots),
+            );
         }
+    }
+
+    /// Makes the pictures of an answer that came from a cache known again, so
+    /// a picture the registry has forgotten since can still be fetched.
+    fn refresh_pictures<'a>(&self, pictures: impl Iterator<Item = &'a String>) {
+        register_pictures(&mut self.browse.lock().registry, pictures);
     }
 
     /// GETs `url` after the page check and returns the status (one of
@@ -426,6 +455,23 @@ impl PageFetcher {
     fn log_failure(&self, message: &'static str, host: &str, error: &ImportError) {
         tracing::warn!(host = host, error = error_kind(error), "{message}");
     }
+}
+
+/// Adds the addresses that parse as URLs to the registry.
+fn register_pictures<'a>(registry: &mut UrlRegistry, pictures: impl Iterator<Item = &'a String>) {
+    for picture in pictures {
+        if let Ok(url) = Url::parse(picture) {
+            registry.add(url);
+        }
+    }
+}
+
+/// [`parse_reply`] on a blocking thread: reading ten large posts is too much
+/// work to do on an async worker. A task that did not finish is a bad reply.
+async fn parse_off_thread(body: Vec<u8>) -> Result<Vec<Fetched>, ImportError> {
+    tokio::task::spawn_blocking(move || parse_reply(&body))
+        .await
+        .map_err(|_| ImportError::BadResponse)?
 }
 
 /// The answer to a page past the last one: an empty page. Any other 400 is an

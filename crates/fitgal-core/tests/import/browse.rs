@@ -456,6 +456,78 @@ async fn http_image_addresses_are_fetched_over_https() {
     );
 }
 
+/// Pushes every earlier picture address out of the registry.
+fn flood_registry(fetcher: &PageFetcher) {
+    for index in 0..2_000 {
+        fetcher.register_image(Url::parse(&format!("https://flood.test/{index}.png")).unwrap());
+    }
+}
+
+#[tokio::test]
+async fn a_cached_search_makes_its_covers_known_again() {
+    let server = MockServer::start().await;
+    let port: u16 = server.address().port();
+    let body: String = json!([post_json(
+        "https://fitgirl-repacks.site/good/",
+        &game_content(&format!("http://127.0.0.1:{port}/box.png"))
+    )])
+    .to_string();
+    Mock::given(method("GET"))
+        .respond_with(json_response(&body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    let page = fetcher.search("", 1).await.unwrap();
+    let cover: Url = Url::parse(page.hits[0].cover.as_deref().unwrap()).unwrap();
+    flood_registry(&fetcher);
+    assert!(matches!(
+        fetcher.image(&cover).await,
+        Err(ImportError::Untrusted { .. })
+    ));
+
+    // The cache answers, and the cover is known again.
+    fetcher.search("", 1).await.unwrap();
+    assert_eq!(
+        fetcher.image(&cover).await.unwrap_err(),
+        ImportError::Network
+    );
+}
+
+#[tokio::test]
+async fn a_cached_post_makes_its_pictures_known_again() {
+    let server = MockServer::start().await;
+    let port: u16 = server.address().port();
+    let content: String = format!(
+        r#"{}<h3>Screenshots (Click to enlarge)</h3><p><img src="http://127.0.0.1:{port}/shot.jpg"></p>"#,
+        game_content(&format!("http://127.0.0.1:{port}/box.png"))
+    );
+    let body: String =
+        json!([post_json("https://fitgirl-repacks.site/good/", &content)]).to_string();
+    Mock::given(method("GET"))
+        .respond_with(json_response(&body))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    let good: Url = Url::parse("https://fitgirl-repacks.site/good/").unwrap();
+    let detail = fetcher.post(&good).await.unwrap();
+    assert_eq!(detail.screenshots.len(), 1);
+    let cover: Url = Url::parse(detail.card.cover.as_deref().unwrap()).unwrap();
+    let shot: Url = Url::parse(&detail.screenshots[0]).unwrap();
+    flood_registry(&fetcher);
+
+    fetcher.post(&good).await.unwrap();
+    assert_eq!(
+        fetcher.image(&cover).await.unwrap_err(),
+        ImportError::Network
+    );
+    assert_eq!(
+        fetcher.image(&shot).await.unwrap_err(),
+        ImportError::Network
+    );
+}
+
 #[tokio::test]
 async fn a_registered_image_is_fetched_once_and_cached() {
     let server = MockServer::start().await;

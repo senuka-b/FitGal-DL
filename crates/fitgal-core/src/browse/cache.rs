@@ -159,9 +159,14 @@ impl UrlRegistry {
         }
     }
 
-    /// Remembers `url`. One already known keeps its place.
+    /// Remembers `url`. One already known becomes the newest.
     pub fn add(&mut self, url: Url) {
-        if self.capacity == 0 || self.known.contains(&url) {
+        if self.capacity == 0 {
+            return;
+        }
+        if self.known.contains(&url) {
+            self.order.retain(|other: &Url| other != &url);
+            self.order.push_back(url);
             return;
         }
         while self.known.len() >= self.capacity {
@@ -277,6 +282,18 @@ mod tests {
         registry.add(url("https://a.test/3.png"));
         assert!(!registry.contains(&url("https://a.test/1.png")));
         assert!(registry.contains(&url("https://a.test/2.png")));
+        assert!(registry.contains(&url("https://a.test/3.png")));
+    }
+
+    #[test]
+    fn adding_a_known_address_again_makes_it_the_newest() {
+        let mut registry: UrlRegistry = UrlRegistry::new(2);
+        registry.add(url("https://a.test/1.png"));
+        registry.add(url("https://a.test/2.png"));
+        registry.add(url("https://a.test/1.png"));
+        registry.add(url("https://a.test/3.png"));
+        assert!(registry.contains(&url("https://a.test/1.png")));
+        assert!(!registry.contains(&url("https://a.test/2.png")));
         assert!(registry.contains(&url("https://a.test/3.png")));
     }
 
