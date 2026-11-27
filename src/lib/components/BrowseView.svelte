@@ -3,7 +3,7 @@
      The results stay mounted while a post is open, so the scroll position and
      the focused card survive going back. -->
 <script lang="ts">
-  import { tick } from "svelte";
+  import { onMount, tick } from "svelte";
   import { browseStore as store } from "../browse.svelte";
   import { statusLine } from "../browse";
   import BrowseCard from "./BrowseCard.svelte";
@@ -21,7 +21,7 @@
   let lastOpened: string | null = null;
   let hadDetail = false;
 
-  $effect(() => {
+  onMount(() => {
     store.retryFailedImages();
     store.open();
   });
