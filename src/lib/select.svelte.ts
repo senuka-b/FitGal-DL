@@ -3,7 +3,7 @@
 // reach it from anywhere. The tick rules live in checks.ts.
 
 import type { FileId, GameId } from "./api";
-import { applyClick, prune, setAll } from "./checks";
+import { applyClick, prune, setAll, setSome } from "./checks";
 
 /** Select-mode state for games (the Dashboard) and for files (the focus panel). */
 class SelectStore {
@@ -77,6 +77,11 @@ class SelectStore {
   setAllFiles(order: FileId[], on: boolean): void {
     this.files = setAll(order, on);
     this.fileAnchor = null;
+  }
+
+  /** Ticks `ids` when `on`, else clears them; the other ticks stay (a group row's box). */
+  setSomeFiles(ids: FileId[], on: boolean): void {
+    this.files = setSome(this.files, ids, on);
   }
 
   /** Drops ticks for files that are no longer in `order`. */

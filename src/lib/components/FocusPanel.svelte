@@ -360,6 +360,8 @@
     </div>
 
     <FileList
+      gameId={game.id}
+      groups={game.file_groups}
       {files}
       {speeds}
       {opensAt}

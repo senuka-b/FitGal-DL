@@ -107,6 +107,17 @@ export type Origin =
 /** When a game's archives are deleted after a successful extraction. */
 export type DeleteMode = "after_all" | "after_each_set";
 
+/** What role a real file plays in a repack. */
+export type FileKind = "main" | "optional" | "selective" | "other";
+
+/** One real file of a game: the archive pieces that belong together. */
+export interface FileGroupView {
+  name: string;
+  kind: FileKind;
+  /** The pieces, in piece order. */
+  file_ids: FileId[];
+}
+
 export interface GameView {
   id: GameId;
   name: string;
@@ -116,6 +127,8 @@ export interface GameView {
   bytes_done: number;
   bytes_total: number | null;
   files: FileView[];
+  /** The files folded into the real files they are pieces of; every file id is in exactly one group. */
+  file_groups: FileGroupView[];
   origin: Origin | null;
   release: string | null;
   /** Whether the game only downloads inside the schedule window. */

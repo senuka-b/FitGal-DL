@@ -28,6 +28,7 @@ function game(id: string, files: FileView[]): GameView {
     bytes_done: 0,
     bytes_total: null,
     files: files.map((f) => ({ ...f, game_id: id })),
+    file_groups: [],
     origin: null,
     release: null,
     scheduled: false,

@@ -19,6 +19,7 @@ use super::{FileId, FileStatus, GameId, Origin};
 use crate::download::RetryPolicy;
 use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor, Password};
 use crate::links::ParsedLink;
+use crate::repack::FileKind;
 use crate::window::{Clock, Schedule};
 
 /// What a command applies to.
@@ -319,6 +320,18 @@ pub struct FileView {
     pub last_error: Option<String>,
 }
 
+/// One real file of a game: the archive pieces a person thinks of as a single
+/// file, named and labelled by [`crate::repack::group_files`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct FileGroupView {
+    /// Friendly name shown to the user.
+    pub name: String,
+    /// Role of the file in the repack.
+    pub kind: FileKind,
+    /// The pieces, in piece order. Every file of the game is in exactly one group.
+    pub file_ids: Vec<FileId>,
+}
+
 /// A copy of one game, with the values derived from its files.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GameView {
@@ -338,6 +351,8 @@ pub struct GameView {
     pub bytes_total: Option<u64>,
     /// The files, in paste order.
     pub files: Vec<FileView>,
+    /// The files, folded into the real files they are pieces of.
+    pub file_groups: Vec<FileGroupView>,
     /// Where the links came from; `None` for a game saved before origins were recorded.
     pub origin: Option<Origin>,
     /// The release name taken from the tagged file names, if any carries one.
