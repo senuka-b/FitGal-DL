@@ -115,6 +115,29 @@ pub struct SearchPage {
     pub total: u32,
 }
 
+/// One game of a top list, with its place in the ranking.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ListHit {
+    /// The place in the whole list, starting at 1.
+    pub rank: u32,
+    /// The game's card.
+    pub card: PostCard,
+}
+
+/// One page of a top list.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct ListPage {
+    /// The games of this page, in rank order. A post that could not be
+    /// fetched or is not a game is left out and keeps its rank gap.
+    pub hits: Vec<ListHit>,
+    /// This page's number, starting at 1.
+    pub page: u32,
+    /// How many pages the list has.
+    pub total_pages: u32,
+    /// How many entries the list has.
+    pub total: u32,
+}
+
 /// A picture fetched for a post, ready for the UI.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BrowseImage {

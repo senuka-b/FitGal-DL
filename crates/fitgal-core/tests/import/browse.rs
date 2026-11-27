@@ -5,6 +5,7 @@
 
 use std::time::{Duration, Instant};
 
+use fitgal_core::browse::{ListPage, TopList, parse_lists};
 use fitgal_core::import::ImportError;
 use fitgal_core::import::fetcher::PageFetcher;
 use fitgal_core::trust::Untrusted;
@@ -807,4 +808,238 @@ async fn at_most_three_images_are_fetched_at_once() {
     results.3.unwrap();
     // Three at once take one delay; the fourth waits for a free place.
     assert!(started.elapsed() >= delay * 2, "{:?}", started.elapsed());
+}
+
+const POPULAR_HTML: &str = include_str!("../fixtures/browse-popular.html");
+const POPULAR_YEAR_HTML: &str = include_str!("../fixtures/browse-popular-year.html");
+const POPULAR_PATH: &str = "/popular-repacks/";
+const POPULAR_YEAR_PATH: &str = "/popular-repacks-of-the-year/";
+
+/// The post slugs of one list of a fixture, in rank order.
+fn slugs_of(html: &str, list: TopList) -> Vec<String> {
+    let (_, entries) = parse_lists(html)
+        .into_iter()
+        .find(|(found, _)| *found == list)
+        .unwrap();
+    entries
+        .iter()
+        .map(|entry| {
+            entry
+                .url
+                .path_segments()
+                .unwrap()
+                .rev()
+                .find(|segment| !segment.is_empty())
+                .unwrap()
+                .to_owned()
+        })
+        .collect()
+}
+
+/// A REST reply with one game post for each slug asked, except `skip`.
+fn slug_reply(skip: &[&str]) -> impl Fn(&Request) -> ResponseTemplate + use<> {
+    let skip: Vec<String> = skip.iter().map(|slug| (*slug).to_owned()).collect();
+    move |request: &Request| {
+        let slugs: String = request
+            .url
+            .query_pairs()
+            .find(|(key, _)| key == "slug")
+            .map(|(_, value)| value.into_owned())
+            .unwrap_or_default();
+        let posts: Vec<Value> = slugs
+            .split(',')
+            .filter(|slug| !skip.iter().any(|skipped| skipped == slug))
+            .map(|slug| {
+                post_json(
+                    &format!("https://fitgirl-repacks.site/{slug}/"),
+                    "<p>Repack Size: 1 GB</p>",
+                )
+            })
+            .collect();
+        json_response(&Value::Array(posts).to_string())
+    }
+}
+
+async fn mount_list_page(server: &MockServer, page_path: &str, html: &str, times: u64) {
+    Mock::given(method("GET"))
+        .and(path(page_path))
+        .respond_with(ResponseTemplate::new(200).set_body_string(html))
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+async fn mount_slug_posts(server: &MockServer, skip: &[&str], times: u64) {
+    Mock::given(method("GET"))
+        .and(path(POSTS_PATH))
+        .and(query_param("orderby", "include_slugs"))
+        .and(query_param("per_page", "10"))
+        .respond_with(slug_reply(skip))
+        .expect(times)
+        .mount(server)
+        .await;
+}
+
+fn ranks(page: &ListPage) -> Vec<u32> {
+    page.hits.iter().map(|hit| hit.rank).collect()
+}
+
+#[tokio::test]
+async fn a_top_list_page_is_one_list_fetch_and_one_post_request() {
+    let server = MockServer::start().await;
+    mount_list_page(&server, POPULAR_PATH, POPULAR_HTML, 1).await;
+    let slugs: String = slugs_of(POPULAR_HTML, TopList::Month).join(",");
+    Mock::given(method("GET"))
+        .and(path(POSTS_PATH))
+        .and(query_param("orderby", "include_slugs"))
+        .and(query_param("per_page", "10"))
+        .and(query_param("_fields", "id,link,date,title,content"))
+        .and(query_param("slug", slugs.as_str()))
+        .respond_with(slug_reply(&[]))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let page = fetcher_for(&server)
+        .top_list(TopList::Month, 1)
+        .await
+        .unwrap();
+    assert_eq!(ranks(&page), vec![1, 2, 3, 4]);
+    assert_eq!(page.total, 4);
+    assert_eq!(page.total_pages, 1);
+    assert_eq!(page.page, 1);
+}
+
+#[tokio::test]
+async fn a_post_missing_from_the_reply_keeps_the_others_ranks() {
+    let server = MockServer::start().await;
+    mount_list_page(&server, POPULAR_PATH, POPULAR_HTML, 1).await;
+    let second: String = slugs_of(POPULAR_HTML, TopList::Month)[1].clone();
+    mount_slug_posts(&server, &[second.as_str()], 1).await;
+
+    let page = fetcher_for(&server)
+        .top_list(TopList::Month, 1)
+        .await
+        .unwrap();
+    assert_eq!(ranks(&page), vec![1, 3, 4]);
+}
+
+#[tokio::test]
+async fn today_after_month_fetches_no_list_page_again() {
+    let server = MockServer::start().await;
+    mount_list_page(&server, POPULAR_PATH, POPULAR_HTML, 1).await;
+    mount_slug_posts(&server, &[], 2).await;
+
+    let fetcher = fetcher_for(&server);
+    fetcher.top_list(TopList::Month, 1).await.unwrap();
+    let today = fetcher.top_list(TopList::Today, 1).await.unwrap();
+    assert!(!today.hits.is_empty());
+}
+
+#[tokio::test]
+async fn the_year_list_comes_from_its_own_page() {
+    let server = MockServer::start().await;
+    mount_list_page(&server, POPULAR_YEAR_PATH, POPULAR_YEAR_HTML, 1).await;
+    mount_slug_posts(&server, &[], 1).await;
+
+    let page = fetcher_for(&server)
+        .top_list(TopList::Year, 1)
+        .await
+        .unwrap();
+    assert_eq!(ranks(&page), vec![1, 2, 3, 4]);
+}
+
+#[tokio::test]
+async fn the_second_page_reuses_the_list() {
+    let entries: String = (1..=12)
+        .map(|n| {
+            format!(
+                r#"<div class="widget-grid-view-image"><a href="https://fitgirl-repacks.site/game-{n}/" title="Game {n}"></a></div>"#
+            )
+        })
+        .collect();
+    let html: String = format!(
+        r#"<html><body><div class="jetpack_top_posts_widget"><h2 class="widgettitle">Most Popular Repacks of the Month</h2>{entries}</div></body></html>"#
+    );
+    let server = MockServer::start().await;
+    mount_list_page(&server, POPULAR_PATH, &html, 1).await;
+    mount_slug_posts(&server, &[], 2).await;
+
+    let fetcher = fetcher_for(&server);
+    let first = fetcher.top_list(TopList::Month, 1).await.unwrap();
+    let second = fetcher.top_list(TopList::Month, 2).await.unwrap();
+    assert_eq!(ranks(&first), (1..=10).collect::<Vec<u32>>());
+    assert_eq!(ranks(&second), vec![11, 12]);
+    assert_eq!(second.total, 12);
+    assert_eq!(second.total_pages, 2);
+}
+
+#[tokio::test]
+async fn a_page_past_the_end_is_empty_without_a_post_request() {
+    let server = MockServer::start().await;
+    mount_list_page(&server, POPULAR_PATH, POPULAR_HTML, 1).await;
+    Mock::given(method("GET"))
+        .and(path(POSTS_PATH))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+
+    let page = fetcher_for(&server)
+        .top_list(TopList::Month, 2)
+        .await
+        .unwrap();
+    assert!(page.hits.is_empty());
+    assert_eq!(page.page, 2);
+    assert_eq!(page.total, 4);
+    assert_eq!(page.total_pages, 1);
+}
+
+#[tokio::test]
+async fn a_missing_list_is_a_bad_response() {
+    let server = MockServer::start().await;
+    mount_list_page(&server, POPULAR_PATH, "<html></html>", 1).await;
+    let error = fetcher_for(&server)
+        .top_list(TopList::Month, 1)
+        .await
+        .unwrap_err();
+    assert_eq!(error, ImportError::BadResponse);
+}
+
+#[tokio::test]
+async fn a_list_page_redirect_to_an_untrusted_host_is_refused() {
+    let untouched = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&untouched)
+        .await;
+    let target: String = format!("http://localhost:{}/loot", untouched.address().port());
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path(POPULAR_PATH))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", target.as_str()))
+        .mount(&server)
+        .await;
+    let error = fetcher_for(&server)
+        .top_list(TopList::Month, 1)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, ImportError::Untrusted { .. }), "{error:?}");
+}
+
+#[tokio::test]
+async fn page_zero_and_twenty_one_are_not_found() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    let fetcher = fetcher_for(&server);
+    for page in [0, 21] {
+        let error = fetcher.top_list(TopList::Month, page).await.unwrap_err();
+        assert_eq!(error, ImportError::NotFound);
+    }
 }

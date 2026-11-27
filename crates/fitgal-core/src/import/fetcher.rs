@@ -41,7 +41,7 @@ pub use crate::browse::BrowseImage;
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(20);
 
 /// The largest page or paste response we read, in bytes.
-const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
+pub(super) const MAX_BODY_BYTES: u64 = 4 * 1024 * 1024;
 
 /// The most redirect hops a page fetch follows.
 const MAX_REDIRECTS: usize = 5;
