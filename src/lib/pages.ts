@@ -38,11 +38,6 @@ export function groupName(group: BatchGroup): string {
   return group.suggested_name ?? group.release ?? "Untitled";
 }
 
-/** `These links are N games: A, B`. */
-export function groupsSummary(groups: BatchGroup[]): string {
-  return `These links are ${groups.length} games: ${groups.map(groupName).join(", ")}`;
-}
-
 /** A game's origin: the page that supplied its links, else where the batch came from. */
 export function originForGroup(group: BatchGroup, source: Origin): Origin {
   return group.origin_url === null ? source : { kind: "page", url: group.origin_url };
