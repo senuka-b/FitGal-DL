@@ -8,6 +8,7 @@
   import { onDestroy } from "svelte";
   import type { FileBulkAction } from "../checks";
   import { allState, fileBulk, indeterminate } from "../checks";
+  import { menuRequest } from "../menuRequest.svelte";
   import { selectStore } from "../select.svelte";
   import { countSummary } from "../status";
   import type { Speeds } from "../status";
@@ -35,6 +36,14 @@
   $effect(() => {
     selectStore.pruneFiles(order);
     if (replacingId !== null && !order.includes(replacingId)) replacingId = null;
+  });
+
+  // The right-click menu's Replace link asks for the same form.
+  $effect(() => {
+    const id = menuRequest.replaceFile;
+    if (id === null || !order.includes(id)) return;
+    menuRequest.replaceFile = null;
+    replacingId = id;
   });
 
   // The panel is keyed per game, so leaving the game unmounts it and ends the mode.

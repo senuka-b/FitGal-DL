@@ -3,6 +3,11 @@
 <script lang="ts">
   import type { Snippet } from "svelte";
   import { closesOnRelease, isOutside } from "../outsideClick";
+  import { cornerOf, isMenuKey, runTextAction, suppressNativeMenu, textMenuAt } from "../menuDom";
+  import type { TextMenu } from "../menuDom";
+  import { menuItems } from "../menus";
+  import type { MenuItem } from "../menus";
+  import ContextMenu from "./ContextMenu.svelte";
 
   interface Props {
     open: boolean;
@@ -53,6 +58,39 @@
     if (closesOnRelease(pressedOutside, releasedOutside)) onClose();
     pressedOutside = false;
   }
+
+  /** The dialog's own menu: text fields and selected text only. */
+  let menu = $state.raw<{ items: MenuItem[]; x: number; y: number; text: TextMenu } | null>(null);
+
+  function openMenu(element: Element | null, x: number, y: number): void {
+    const text = textMenuAt(element);
+    const items = text ? menuItems(text.target, true) : [];
+    menu = text && items.length > 0 ? { items, x, y, text } : null;
+  }
+
+  /** The page's listener ignores events inside a dialog, so this one cancels the webview's menu itself. */
+  function onContextmenu(event: MouseEvent): void {
+    if (!suppressNativeMenu(event)) return;
+    event.stopPropagation();
+    openMenu(event.target instanceof Element ? event.target : null, event.clientX, event.clientY);
+  }
+
+  /** The Menu key and Shift+F10 open the menu of the focused field. */
+  function onKeydown(event: KeyboardEvent): void {
+    if (!isMenuKey(event)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const focused = document.activeElement;
+    if (focused === null) return;
+    const corner = cornerOf(focused);
+    openMenu(focused, corner.x, corner.y);
+  }
+
+  function runMenuItem(id: string): void {
+    const current = menu;
+    if (!current) return;
+    runTextAction(id, current.text.field, current.text.text).catch((error: unknown) => console.error(error));
+  }
 </script>
 
 <dialog
@@ -62,10 +100,17 @@
   oncancel={onCancel}
   onpointerdown={onPointerDown}
   onclick={onClick}
+  oncontextmenu={onContextmenu}
+  onkeydown={onKeydown}
 >
   {#if open}
     {@render children()}
   {/if}
+  {#key menu}
+    {#if menu}
+      <ContextMenu items={menu.items} x={menu.x} y={menu.y} onRun={runMenuItem} onClose={() => (menu = null)} />
+    {/if}
+  {/key}
 </dialog>
 
 <style>

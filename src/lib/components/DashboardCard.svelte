@@ -54,6 +54,8 @@
 </script>
 
 <article
+  data-menu="game"
+  data-menu-id={card.id}
   class="card fade-up {card.kind}"
   class:selected
   class:selecting

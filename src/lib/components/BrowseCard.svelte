@@ -26,7 +26,13 @@
   const meta = $derived(cardMeta(card));
 </script>
 
-<article class="card" style="--game: {accent}" use:whenVisible={onVisible}>
+<article
+  class="card"
+  style="--game: {accent}"
+  data-menu="browse-card"
+  data-menu-id={card.url}
+  use:whenVisible={onVisible}
+>
   <div class="media">
     <Cover name={card.title} variant="card" src={image} />
     {#if rank !== null}<span class="chip rank num">#{rank}</span>{/if}

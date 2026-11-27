@@ -15,12 +15,13 @@
     gameSecondsLeft,
     gameSpeed,
     gameStatus,
-    hasArchive,
     primaryAction,
+    showDeleteSwitch,
   } from "../status";
   import type { BarSegment, ExtractAction, PrimaryAction, Speeds } from "../status";
   import { completionStage, gameCompleted, prefersReducedMotion } from "../motion";
   import { linksText } from "../checks";
+  import { menuRequest } from "../menuRequest.svelte";
   import { originLine, originTooltip } from "../origin";
   import { windowLabel } from "../window";
   import { filesOf } from "../ui";
@@ -62,13 +63,17 @@
   const fraction = $derived(extraction?.percent != null ? extraction.percent / 100 : gamePercent(files));
   const failureMessage = $derived(game.extraction.state === "failed" ? game.extraction.message : null);
   /** The delete switch only matters while there is something to delete. */
-  const showDeleteSwitch = $derived(
-    hasArchive(files) && !(game.extraction.state === "done" && game.extraction.archives_removed),
-  );
+  const deleteSwitch = $derived(showDeleteSwitch(game));
   let passwordOpen = $state(false);
   // The dialog only makes sense while the backend asks for a password.
   $effect(() => {
     if (extraction?.action !== "password") passwordOpen = false;
+  });
+  // The right-click menu's Enter password asks for the same dialog.
+  $effect(() => {
+    if (menuRequest.password !== game.id) return;
+    menuRequest.password = null;
+    if (extraction?.action === "password") passwordOpen = true;
   });
   const bytes = $derived(gameBytes(files));
   const primary = $derived(primaryAction(files));
@@ -140,7 +145,14 @@
 </script>
 
 <section class="panel" style="--game: {accent}">
-  <div class="hero" class:flash={flashing} style="--flash: var(--game)" onanimationend={endFlash}>
+  <div
+    class="hero"
+    class:flash={flashing}
+    style="--flash: var(--game)"
+    data-menu="game-page"
+    data-menu-id={game.id}
+    onanimationend={endFlash}
+  >
     <div class="cover"><Cover name={game.name} variant="backdrop" src={coverCache[game.id]} /></div>
     <div class="heading">
       <p class="folder" title={game.folder}>{game.folder}</p>
@@ -314,7 +326,7 @@
           Only download in the schedule window
           <span class="window num">{windowLabel(schedule)}</span>
         </button>
-        {#if showDeleteSwitch}
+        {#if deleteSwitch}
           <button
             type="button"
             class="switch"

@@ -66,7 +66,7 @@
   {/each}
 {/snippet}
 
-<article class="detail" style="--game: {accent}">
+<article class="detail" style="--game: {accent}" data-menu="browse-post">
   <div class="bar">
     <button type="button" class="secondary back" bind:this={back} onclick={onBack}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
