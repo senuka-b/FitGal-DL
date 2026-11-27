@@ -85,6 +85,7 @@ fn main() {
             commands::parse_links,
             commands::fetch_page,
             commands::browse_search,
+            commands::browse_list,
             commands::browse_post,
             commands::browse_image,
             commands::add_game,

@@ -8,7 +8,7 @@
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
-use fitgal_core::browse::{PostDetail, SearchPage};
+use fitgal_core::browse::{ListPage, PostDetail, SearchPage, TopList};
 use fitgal_core::extract::{DeleteMode, Extraction};
 use fitgal_core::import::fetcher::{PageKind, page_kind};
 use fitgal_core::library::{LaunchSettings, LibraryView, RunnerReport};
@@ -115,6 +115,9 @@ pub async fn fetch_page(state: State<'_, AppState>, url: String) -> Result<Fetch
 /// The highest search page the app asks for (the fetcher refuses more).
 const MAX_BROWSE_PAGE: u32 = 500;
 
+/// The highest top-list page number (ten games a page, 200 at most).
+const MAX_LIST_PAGE: u32 = 20;
+
 /// Checks a post address before any request: a URL on a trusted page host
 /// that names a post, not a paste or the home page. The message never
 /// repeats the address.
@@ -136,6 +139,15 @@ fn checked_page_number(page: u32) -> Result<u32, AppError> {
     }
 }
 
+/// Checks a top-list page number: 1 to 20.
+fn checked_list_page(page: u32) -> Result<u32, AppError> {
+    if (1..=MAX_LIST_PAGE).contains(&page) {
+        Ok(page)
+    } else {
+        Err(AppError::new("invalid_page", "That page does not exist."))
+    }
+}
+
 /// Checks a picture address is a URL. Whether a post named it is for the
 /// fetcher to decide. The message never repeats the address.
 fn checked_image_url(text: &str) -> Result<Url, AppError> {
@@ -151,6 +163,17 @@ pub async fn browse_search(
 ) -> Result<SearchPage, AppError> {
     let page: u32 = checked_page_number(page)?;
     Ok(state.pages.search(&query, page).await?)
+}
+
+/// One page of a top list, ranked.
+#[tauri::command]
+pub async fn browse_list(
+    state: State<'_, AppState>,
+    list: TopList,
+    page: u32,
+) -> Result<ListPage, AppError> {
+    let page: u32 = checked_list_page(page)?;
+    Ok(state.pages.top_list(list, page).await?)
 }
 
 /// One FitGirl post, read for browsing.
@@ -971,6 +994,14 @@ mod tests {
         assert_eq!(checked_page_number(501).unwrap_err().kind, "invalid_page");
         assert_eq!(checked_page_number(1), Ok(1));
         assert_eq!(checked_page_number(500), Ok(500));
+    }
+
+    #[test]
+    fn browse_list_refuses_page_zero_and_21() {
+        assert_eq!(checked_list_page(0).unwrap_err().kind, "invalid_page");
+        assert_eq!(checked_list_page(21).unwrap_err().kind, "invalid_page");
+        assert_eq!(checked_list_page(1), Ok(1));
+        assert_eq!(checked_list_page(20), Ok(20));
     }
 
     #[test]

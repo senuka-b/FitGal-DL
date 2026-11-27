@@ -12,6 +12,7 @@
     "allow-parse-links",
     "allow-fetch-page",
     "allow-browse-search",
+    "allow-browse-list",
     "allow-browse-post",
     "allow-browse-image",
     "allow-add-game",
