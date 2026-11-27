@@ -23,7 +23,11 @@ import {
   gameSidebarLine,
   sidebarLine,
   totalSpeed,
+  groupPercent,
+  groupStatus,
+  groupStatusText,
 } from "./status";
+import { formatSpeed } from "./format";
 
 let counter = 0;
 function file(
@@ -593,5 +597,35 @@ describe("tile edge tokens", () => {
     expect(keys.has("extracting")).toBe(true);
     expect(keys.has("scheduled")).toBe(true);
     for (const key of keys) expect(hasToken(key), `--st-${key}`).toBe(true);
+  });
+});
+
+describe("groups", () => {
+  it("groupStatus: a failed piece makes the group failed", () => {
+    const files = [file("Done"), file(failed), file("Done")];
+    expect(gameStatusKey(groupStatus(files))).toBe("failed");
+    expect(groupStatus(files)).toEqual({ Failed: { count: 1 } });
+  });
+  it("groupStatus: a failed piece beats an active one on the collapsed group", () => {
+    expect(groupStatus([file("Downloading"), file(failed)])).toEqual({ Failed: { count: 1 } });
+  });
+  it("groupStatus: without failures it matches gameStatus", () => {
+    const files = [file("Done"), file("Paused")];
+    expect(groupStatus(files)).toEqual(gameStatus(files));
+    const active = [file("Done"), file("Downloading")];
+    expect(groupStatus(active)).toEqual(gameStatus(active));
+  });
+  it("groupPercent is null when any total is unknown", () => {
+    expect(groupPercent([file("Paused", 50, 100), file("Paused", 0, null)])).toBeNull();
+  });
+  it("groupPercent is the whole percent of the summed bytes", () => {
+    expect(groupPercent([file("Paused", 50, 100), file("Paused", 25, 100)])).toBe(37);
+    expect(groupPercent([file("Done", 100, 100), file("Done", 100, 100)])).toBe(100);
+  });
+  it("groupStatusText says how many pieces failed, else the percent and speed", () => {
+    expect(groupStatusText([file(failed), file("Done")], 0)).toBe("1 failed");
+    const files = [file("Downloading", 50, 100), file("Queued", 0, 100)];
+    expect(groupStatusText(files, 2_000_000)).toBe(`downloading · 25% · ${formatSpeed(2_000_000)}`);
+    expect(groupStatusText([file("Done"), file("Done")], 0)).toBe("done");
   });
 });

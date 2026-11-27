@@ -23,9 +23,9 @@ mod api;
 mod manager;
 
 pub use api::{
-    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileProgress, FileView, GameView,
-    LinkEditError, QueueConfig, QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection,
-    Target,
+    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
+    FileView, GameView, LinkEditError, QueueConfig, QueueError, QueueEvent, QueueHandle,
+    QueueSnapshot, Selection, Target,
 };
 pub use manager::spawn_queue;
 

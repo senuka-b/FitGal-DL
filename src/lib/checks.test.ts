@@ -11,6 +11,7 @@ import {
   prune,
   rangeTo,
   setAll,
+  setSome,
   toggle,
 } from "./checks";
 
@@ -109,6 +110,13 @@ describe("allState", () => {
 
   it("is all when every row is checked, ignoring ids not in the list", () => {
     expect(allState(order, new Set([...order, "gone"]))).toBe("all");
+  });
+});
+
+describe("setSome", () => {
+  it("ticks or clears only the given ids and keeps the other ticks", () => {
+    expect([...setSome(new Set(["x"]), ["a", "b"], true)].sort()).toEqual(["a", "b", "x"]);
+    expect([...setSome(new Set(["a", "b", "x"]), ["a", "b"], false)]).toEqual(["x"]);
   });
 });
 

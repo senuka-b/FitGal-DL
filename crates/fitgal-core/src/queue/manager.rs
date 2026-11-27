@@ -40,9 +40,9 @@ use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor};
 use extraction::{ExtractFinished, RunningExtraction};
 
 use super::api::{
-    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileProgress, FileView, GameView,
-    LinkEditError, QueueConfig, QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection,
-    Target,
+    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
+    FileView, GameView, LinkEditError, QueueConfig, QueueError, QueueEvent, QueueHandle,
+    QueueSnapshot, Selection, Target,
 };
 use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
 use super::state::{FileEvent, apply, game_status};
@@ -53,6 +53,7 @@ use crate::download::{
 };
 use crate::error::{DownloadError, StoreError};
 use crate::links::batch_release;
+use crate::repack::group_files;
 use crate::store::{
     MAX_CONCURRENT, MIN_CONCURRENT, STATE_FILE, encode_state, is_unreadable_link, load_state,
     write_atomic,
@@ -1573,12 +1574,31 @@ fn game_view(game: &Game) -> GameView {
         extraction: game.extraction.clone(),
         delete_archives: game.delete_archives,
         delete_mode: game.delete_mode,
+        file_groups: file_groups(game),
         files: game
             .files
             .iter()
             .map(|file| file_view(game.id, file))
             .collect(),
     }
+}
+
+/// Folds the game's files into the real files they are pieces of. Every file
+/// lands in exactly one group.
+fn file_groups(game: &Game) -> Vec<FileGroupView> {
+    let names: Vec<&str> = game.files.iter().map(|file| file.link.filename()).collect();
+    group_files(&names)
+        .into_iter()
+        .map(|group| FileGroupView {
+            name: group.name,
+            kind: group.kind,
+            file_ids: group
+                .members
+                .iter()
+                .map(|&index| game.files[index].id)
+                .collect(),
+        })
+        .collect()
 }
 
 #[cfg(test)]
@@ -1670,6 +1690,37 @@ mod tests {
         game.delete_mode = DeleteMode::AfterEachSet;
 
         assert_eq!(game_view(&game).delete_mode, DeleteMode::AfterEachSet);
+    }
+
+    #[test]
+    fn game_view_groups_every_file_once_in_list_order() {
+        use crate::repack::FileKind;
+
+        let names = [
+            "opt.bin",
+            "G_--_fitgirl-repacks.site_--_.part01.rar",
+            "G_--_fitgirl-repacks.site_--_.part02.rar",
+        ];
+        let files: Vec<File> = names
+            .iter()
+            .enumerate()
+            .map(|(index, name)| {
+                let mut file = crate::queue::test_support::file(FileStatus::Paused);
+                file.link =
+                    parse_link(&format!("https://fuckingfast.co/id{index}abc#{name}")).unwrap();
+                file
+            })
+            .collect();
+        let ids: Vec<FileId> = files.iter().map(|file| file.id).collect();
+        let game = crate::queue::test_support::game(files);
+
+        let groups = game_view(&game).file_groups;
+
+        assert_eq!(groups.len(), 2);
+        assert_eq!(groups[0].name, "opt.bin");
+        assert_eq!(groups[0].file_ids, vec![ids[0]]);
+        assert_eq!(groups[1].kind, FileKind::Main);
+        assert_eq!(groups[1].file_ids, vec![ids[1], ids[2]]);
     }
 
     /// One file with this status, whose task has `stop` recorded and whose

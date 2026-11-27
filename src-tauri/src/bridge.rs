@@ -406,6 +406,7 @@ mod tests {
             bytes_done: 0,
             bytes_total: None,
             files: Vec::new(),
+            file_groups: Vec::new(),
             origin: None,
             release: None,
             scheduled: false,

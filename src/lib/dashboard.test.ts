@@ -30,6 +30,7 @@ function game(id: string, status: GameStatus = "Done", files: FileView[] = [file
     bytes_done: 0,
     bytes_total: null,
     files,
+    file_groups: [],
     origin: null,
     release: null,
     scheduled: false,
