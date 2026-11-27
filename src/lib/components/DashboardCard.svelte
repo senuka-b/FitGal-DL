@@ -9,6 +9,7 @@
   import { gameAccent } from "../color";
   import type { DashboardCard } from "../dashboard";
   import { staggerDelayMs } from "../motion";
+  import { coverLoading } from "../library.svelte";
   import type { Run } from "../ui";
   import Cover from "./Cover.svelte";
 
@@ -63,7 +64,7 @@
   style="--game: {accent}; --delay: {staggerDelayMs(index)}ms"
 >
   <div class="media">
-    <Cover name={card.name} variant="card" src={cover} />
+    <Cover name={card.name} variant="card" src={cover} loading={coverLoading(card.id)} />
     {#if selecting}
       <span class="box" aria-hidden="true">
         {#if ticked}

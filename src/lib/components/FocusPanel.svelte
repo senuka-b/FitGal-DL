@@ -30,7 +30,7 @@
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
   import PasswordDialog from "./PasswordDialog.svelte";
-  import { coverCache } from "../library.svelte";
+  import { coverCache, coverLoading } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
@@ -153,7 +153,7 @@
     data-menu-id={game.id}
     onanimationend={endFlash}
   >
-    <div class="cover"><Cover name={game.name} variant="backdrop" src={coverCache[game.id]} /></div>
+    <div class="cover"><Cover name={game.name} variant="backdrop" src={coverCache[game.id]} loading={coverLoading(game.id)} /></div>
     <div class="heading">
       <p class="folder" title={game.folder}>{game.folder}</p>
       <p class="origin" title={lineTip}>{line}</p>

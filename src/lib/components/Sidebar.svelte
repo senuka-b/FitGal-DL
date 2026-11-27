@@ -9,7 +9,7 @@
   import { railLabel } from "../sidebar";
   import Cover from "./Cover.svelte";
   import { libraryLine } from "../library";
-  import { coverCache, libraryStore } from "../library.svelte";
+  import { coverCache, coverLoading, libraryStore } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
@@ -108,7 +108,7 @@
           onclick={() => onSelect(game.id)}
           onanimationend={(event) => endFlash(event, game.id)}
         >
-          <Cover name={game.name} variant="tile" src={coverCache[game.id]} />
+          <Cover name={game.name} variant="tile" src={coverCache[game.id]} loading={coverLoading(game.id)} />
           {#if collapsed}
             <span class="rail-bar">
               <ProgressBar

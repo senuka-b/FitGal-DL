@@ -20,6 +20,7 @@
   let { card, title, files }: Props = $props();
 
   const image = $derived(card?.cover ? (browseStore.images[card.cover] ?? null) : null);
+  const loading = $derived(!!card?.cover && browseStore.imageLoading(card.cover));
 
   function load(): void {
     if (card?.cover) void browseStore.image(card.cover);
@@ -27,7 +28,7 @@
 </script>
 
 <div class="header" use:whenVisible={load}>
-  <div class="thumb"><Cover name={title} variant="card" src={image} /></div>
+  <div class="thumb"><Cover name={title} variant="card" src={image} {loading} /></div>
   <div class="text">
     <h3>{title}</h3>
     <p>{factsLine(card, files)}</p>

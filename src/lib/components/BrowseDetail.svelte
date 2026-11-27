@@ -92,7 +92,7 @@
   {@const card = detail.card}
   <div class="scroll">
     <header class="head">
-      <div class="cover"><Cover name={card.title} variant="card" src={cover} /></div>
+      <div class="cover"><Cover name={card.title} variant="card" src={cover} loading={!!card.cover && store.imageLoading(card.cover)} /></div>
       <div class="info">
         <h1>{card.title}</h1>
         {#if card.date}<p class="date num">{card.date}</p>{/if}
@@ -140,7 +140,7 @@
               {#if data}
                 <img src={data} alt="Screenshot {index + 1}" draggable="false" />
               {:else}
-                <Cover name="Screenshot {index + 1}" variant="card" />
+                <Cover name="Screenshot {index + 1}" variant="card" loading={store.imageLoading(url)} />
                 <span class="sr-only">Screenshot {index + 1}</span>
               {/if}
             </div>

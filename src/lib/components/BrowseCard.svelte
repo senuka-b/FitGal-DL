@@ -15,12 +15,14 @@
     rank: number | null;
     /** The cover image as a data URL; none draws the generated cover. */
     image: string | null;
+    /** True while the cover image is being fetched; the generated cover shimmers. */
+    loading: boolean;
     /** Called once when the card first scrolls into view. */
     onVisible: () => void;
     onOpen: (url: string) => void;
   }
 
-  let { card, rank, image, onVisible, onOpen }: Props = $props();
+  let { card, rank, image, loading, onVisible, onOpen }: Props = $props();
 
   const accent = $derived(gameAccent({ name: card.title }));
   const meta = $derived(cardMeta(card));
@@ -34,7 +36,7 @@
   use:whenVisible={onVisible}
 >
   <div class="media">
-    <Cover name={card.title} variant="card" src={image} />
+    <Cover name={card.title} variant="card" src={image} {loading} />
     {#if rank !== null}<span class="chip rank num">#{rank}</span>{/if}
     {#if card.repack_size}<span class="chip size num">{card.repack_size}</span>{/if}
     <span class="view" aria-hidden="true">VIEW</span>
