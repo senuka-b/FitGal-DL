@@ -28,6 +28,7 @@ This feature adds **multi-select with bulk actions** on the file list and the si
 - A single text-box editor that shows all links and applies a diff. The owner rejected it: it is ambiguous and can silently lose progress. **[owner]**
 - Bulk REDOWNLOAD, bulk "replace links", bulk copy of only the checked links, drag-select, and selection across several games' file lists.
 - Bulk REMOVE of games from the sidebar (the focus panel's REMOVE and the Delete shortcut stay the way to remove a game).
+- Bulk REMOVE of games: now in B11 (docs/specs/2026-11-27-ux-feedback.md §5.7).
 - Remembering checks across game switches, restarts or sessions.
 - Changing a game's folder or name.
 - Network lookups at edit time (the app makes none at add time either: FR-2a). Sizes are checked by the engine when the file next downloads (section 6.2).
