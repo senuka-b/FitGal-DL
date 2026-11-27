@@ -2,6 +2,7 @@
      the page inert, which traps focus; closing puts focus back where it was. -->
 <script lang="ts">
   import type { Snippet } from "svelte";
+  import { closesOnRelease, isOutside } from "../outsideClick";
 
   interface Props {
     open: boolean;
@@ -36,6 +37,22 @@
     event.preventDefault();
     onClose();
   }
+
+  /** Whether the last pointer press landed outside the dialog box (on the backdrop). */
+  let pressedOutside = false;
+
+  function onPointerDown(event: PointerEvent): void {
+    if (!dialog) return;
+    pressedOutside = isOutside(dialog.getBoundingClientRect(), event.clientX, event.clientY);
+  }
+
+  /** A click on the backdrop closes like Esc, unless a drag began inside the dialog. */
+  function onClick(event: MouseEvent): void {
+    if (!dialog) return;
+    const releasedOutside = isOutside(dialog.getBoundingClientRect(), event.clientX, event.clientY);
+    if (closesOnRelease(pressedOutside, releasedOutside)) onClose();
+    pressedOutside = false;
+  }
 </script>
 
 <dialog
@@ -43,6 +60,8 @@
   class:large={size === "large"}
   aria-label={label}
   oncancel={onCancel}
+  onpointerdown={onPointerDown}
+  onclick={onClick}
 >
   {#if open}
     {@render children()}
