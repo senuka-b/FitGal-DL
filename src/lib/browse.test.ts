@@ -74,7 +74,7 @@ describe("factRows", () => {
 
 describe("canDownload", () => {
   it("is true with links", () => {
-    expect(canDownload(detail({ files: ["a"] }))).toBe(true);
+    expect(canDownload(detail({ files: [{ name: "a", kind: "main", parts: 1, note: null }] }))).toBe(true);
   });
   it("is true with a paste only", () => {
     expect(canDownload(detail({ has_paste: true }))).toBe(true);

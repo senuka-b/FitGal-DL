@@ -280,12 +280,20 @@ export interface PostCard {
   selective: boolean;
 }
 
+/** One real file of a post: its archive pieces folded together. */
+export interface PostFile {
+  name: string;
+  kind: "main" | "optional" | "selective" | "other";
+  parts: number;
+  note: string | null;
+}
+
 /** A whole FitGirl post opened for reading. */
 export interface PostDetail {
   card: PostCard;
   sections: Section[];
   screenshots: string[];
-  files: string[];
+  files: PostFile[];
   has_paste: boolean;
 }
 
