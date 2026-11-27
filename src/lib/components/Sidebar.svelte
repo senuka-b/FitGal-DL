@@ -11,9 +11,6 @@
   import { libraryLine } from "../library";
   import { coverCache, libraryStore } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
-  import * as api from "../api";
-  import { allState, applyClick, gameBulk, indeterminate, prune, setAll } from "../checks";
-  import type { Run } from "../ui";
 
   interface Props {
     games: GameView[];
@@ -21,7 +18,6 @@
     speeds: Speeds;
     /** Opening time of the download window (`HH:MM`), or null when it is off. */
     opensAt: string | null;
-    run: Run;
     onSelect: (id: GameId) => void;
     onPaste: () => void;
     /** Whether the Dashboard is the open view. */
@@ -40,7 +36,6 @@
     selectedId,
     speeds,
     opensAt,
-    run,
     onSelect,
     onPaste,
     dashboardOpen,
@@ -77,82 +72,15 @@
     rest.delete(id);
     flashing = rest;
   }
-
-  // Checked games: the check boxes' state, kept apart from the opened game.
-  let checked = $state(new Set<GameId>());
-  let anchor: GameId | null = null;
-  const order = $derived(games.map((game) => game.id));
-  const allChecked = $derived(allState(order, checked));
-  const bulk = $derived(gameBulk(games.filter((game) => checked.has(game.id))));
-
-  // Drop checks for games that left the list.
-  $effect(() => {
-    const kept = prune(checked, order);
-    if (kept.size !== checked.size) checked = kept;
-  });
-
-  /** A game's box was toggled; with `shift` the range from the anchor takes the box's new state. */
-  function check(id: GameId, shift: boolean): void {
-    ({ checked, anchor } = applyClick(checked, anchor, order, id, shift));
-  }
-
-  // Set by Shift+Space so the click the browser then sends on key release is ignored.
-  let skipClick = false;
-
-  /** Plain click or Shift-click on a game's box. */
-  function click(id: GameId, event: MouseEvent & { currentTarget: HTMLInputElement }): void {
-    if (skipClick) {
-      skipClick = false;
-      // The key release toggled the box again; put it back to the state kept here.
-      event.currentTarget.checked = checked.has(id);
-      return;
-    }
-    check(id, event.shiftKey);
-  }
-
-  /** Shift+Space extends the range like Shift-click; a bare Space is the native toggle. */
-  function keydown(id: GameId, event: KeyboardEvent): void {
-    if (event.key !== " " || !event.shiftKey) return;
-    event.preventDefault();
-    skipClick = true;
-    check(id, true);
-  }
-
-  /** The click for a Space press comes right after its key release; drop the flag once it has passed. */
-  function keyup(event: KeyboardEvent): void {
-    if (event.key === " " && skipClick) setTimeout(() => (skipClick = false), 0);
-  }
-
-  function checkAll(): void {
-    checked = setAll(order, allChecked !== "all");
-    anchor = null;
-  }
-
-  function bulkRun(action: "pause" | "start"): void {
-    const games = order.filter((id) => checked.has(id));
-    void run(() => api.bulkAction(action, { games }));
-  }
 </script>
 
-<aside aria-label="Library" class:collapsed class:any={checked.size > 0}>
+<aside aria-label="Library" class:collapsed>
   <div class="inner">
   <div class="brand">
     {#if !collapsed}
       <span class="id">
         <span class="logo">FITGAL</span>
-        <span class="all">
-          {#if games.length > 0}
-            <input
-              type="checkbox"
-              class="selall"
-              aria-label="Select all games"
-              checked={allChecked === "all"}
-              use:indeterminate={allChecked === "some"}
-              onclick={checkAll}
-            />
-          {/if}
-          <span class="count num">{games.length} {games.length === 1 ? "game" : "games"}</span>
-        </span>
+        <span class="count num">{games.length} {games.length === 1 ? "game" : "games"}</span>
       </span>
     {/if}
     <button
@@ -203,22 +131,12 @@
     </button>
   </div>
 
-  <ul aria-label="Games" class:any={checked.size > 0}>
+  <ul aria-label="Games">
     {#each games as game, index (game.id)}
       {@const line = gameSidebarLine(game, speeds, opensAt)}
       {@const lib = libraryLine(libraryStore.views[game.id], game.extraction.state === "done")}
       {@const accent = gameAccent(game)}
       <li class="fade-up" style="--delay: {staggerDelayMs(index)}ms">
-        <label class="check">
-          <input
-            type="checkbox"
-            aria-label="Select {game.name}"
-            checked={checked.has(game.id)}
-            onclick={(event) => click(game.id, event)}
-            onkeydown={(event) => keydown(game.id, event)}
-            onkeyup={keyup}
-          />
-        </label>
         <button
           type="button"
           class="entry"
@@ -271,21 +189,6 @@
       </li>
     {/each}
   </ul>
-
-  <!-- Always rendered, so the live region is announced when it first fills. -->
-  <span class="sr-only" aria-live="polite">{checked.size > 0 ? `${checked.size} selected` : ""}</span>
-  {#if checked.size > 0}
-    <div class="bar">
-      <span class="picked num" aria-hidden="true">{collapsed ? checked.size : `${checked.size} selected`}</span>
-      {#if bulk.pause}
-        <button type="button" onclick={() => bulkRun("pause")}>Pause</button>
-      {/if}
-      {#if bulk.start}
-        <button type="button" onclick={() => bulkRun("start")}>Resume</button>
-      {/if}
-      <button type="button" onclick={() => (checked = new Set())}>Clear</button>
-    </div>
-  {/if}
 
   <button type="button" class="paste" aria-label="Paste links" title="Paste links (Ctrl V)" onclick={onPaste}>
     <span>{collapsed ? "+" : "+ Paste links"}</span>
@@ -458,103 +361,6 @@
   .line {
     font-size: var(--fs-small);
     overflow-wrap: anywhere;
-  }
-
-  /* Game check boxes: hidden until the row is hovered or focused, or while any game is checked. */
-  li {
-    position: relative;
-  }
-
-  .check {
-    position: absolute;
-    left: 2px;
-    top: 50%;
-    z-index: 1;
-    display: flex;
-    padding: 3px;
-    transform: translateY(-50%);
-    background: var(--bg-sidebar);
-    opacity: 0;
-    transition: opacity var(--dur-fast) linear;
-  }
-
-  li:hover .check,
-  li:focus-within .check,
-  ul.any .check {
-    opacity: 1;
-  }
-
-  input[type="checkbox"] {
-    accent-color: var(--text);
-    cursor: pointer;
-  }
-
-  .all {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-  }
-
-  /* Select-all follows the row boxes' reveal rule: hover, focus, or any game checked. */
-  .selall {
-    opacity: 0;
-    transition: opacity var(--dur-fast) linear;
-  }
-
-  .brand:hover .selall,
-  .brand:focus-within .selall,
-  aside.any .selall {
-    opacity: 1;
-  }
-
-  .bar {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-3);
-    margin: 0 var(--sp-4);
-    padding: var(--sp-2) 0;
-    border-top: 1px solid var(--rule);
-    font-size: var(--fs-small);
-    animation: bar-in var(--dur-fade) var(--ease-out);
-  }
-
-  @keyframes bar-in {
-    from {
-      opacity: 0;
-    }
-  }
-
-  .bar .picked {
-    flex: 1;
-    color: var(--text-muted);
-  }
-
-  .bar button {
-    color: var(--text-muted);
-    text-transform: uppercase;
-    letter-spacing: 0.08em;
-    transition: color var(--dur-fast) linear;
-  }
-
-  .bar button:hover {
-    color: var(--text);
-  }
-
-  /* In the rail the bar stacks: the count over its actions, centred in the narrow column. */
-  .collapsed .bar {
-    flex-direction: column;
-    gap: var(--sp-1);
-    margin: 0 6px;
-    text-align: center;
-  }
-
-  .collapsed .bar .picked {
-    flex: none;
-  }
-
-  .collapsed .bar button {
-    letter-spacing: 0.02em;
-    font-size: 11px;
   }
 
   .paste {

@@ -206,7 +206,6 @@
       {selectedId}
       speeds={queue.speeds}
       {opensAt}
-      {run}
       onSelect={select}
       onPaste={() => openPaste(null)}
       dashboardOpen={view === "dashboard"}
@@ -234,7 +233,14 @@
       {:else if view === "browse"}
         <BrowseView onDownload={downloadPost} />
       {:else if view === "dashboard"}
-        <Dashboard games={queue.games} speeds={queue.speeds} {run} onOpen={select} {selectedId} />
+        <Dashboard
+          games={queue.games}
+          speeds={queue.speeds}
+          {run}
+          onOpen={select}
+          {selectedId}
+          onRemove={(request) => (removeRequest = request)}
+        />
       {:else if selectedGame}
         {#key selectedGame.id}
           <FocusPanel
@@ -268,7 +274,12 @@
     {schedule}
   />
 
-  <RemoveDialog request={removeRequest} {run} onClose={() => (removeRequest = null)} />
+  <RemoveDialog
+    request={removeRequest}
+    liveGames={queue.games.map((game) => game.id)}
+    {run}
+    onClose={() => (removeRequest = null)}
+  />
 </div>
 
 <style>

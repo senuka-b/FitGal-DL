@@ -1,7 +1,8 @@
 <!-- One Dashboard card: the cover in 2:3 portrait, a play button that rises from
      the bottom edge, and a strip with the name and the one-line status.
      The name button covers the whole card (it opens the game); the play button
-     sits above it, so they never nest. -->
+     sits above it, so they never nest. In select mode the same button ticks the
+     card instead (Enter, Space and Shift-click included), and Play and the lift go. -->
 <script lang="ts">
   import * as api from "../api";
   import type { GameId, GameView } from "../api";
@@ -21,9 +22,26 @@
     onOpen: (id: GameId) => void;
     /** The game selected in the library gets the colour stripe on top. */
     selected?: boolean;
+    /** Select mode: the card shows a box and a click ticks it instead of opening the game. */
+    selecting?: boolean;
+    /** Whether the card is ticked; only drawn in select mode. */
+    ticked?: boolean;
+    /** The card was clicked in select mode; `shift` extends the range. */
+    onTick?: (id: GameId, shift: boolean) => void;
   }
 
-  let { card, game, cover, index, run, onOpen, selected = false }: Props = $props();
+  let {
+    card,
+    game,
+    cover,
+    index,
+    run,
+    onOpen,
+    selected = false,
+    selecting = false,
+    ticked = false,
+    onTick,
+  }: Props = $props();
 
   const accent = $derived(gameAccent(game));
   const badgeColor = $derived(
@@ -38,11 +56,21 @@
 <article
   class="card fade-up {card.kind}"
   class:selected
+  class:selecting
+  class:ticked={selecting && ticked}
   style="--game: {accent}; --delay: {staggerDelayMs(index)}ms"
 >
   <div class="media">
     <Cover name={card.name} variant="card" src={cover} />
-    {#if card.kind !== "locked"}
+    {#if selecting}
+      <span class="box" aria-hidden="true">
+        {#if ticked}
+          <svg viewBox="0 0 12 12" width="12" height="12" focusable="false" aria-hidden="true">
+            <path d="M2 6.5 L5 9.5 L10 3" fill="none" stroke="currentColor" stroke-width="2" />
+          </svg>
+        {/if}
+      </span>
+    {:else if card.kind !== "locked"}
       <button
         type="button"
         class="play"
@@ -62,7 +90,8 @@
       class="open"
       title={card.name}
       aria-describedby={card.error ? `error-${card.id}` : undefined}
-      onclick={() => onOpen(card.id)}
+      aria-pressed={selecting ? ticked : undefined}
+      onclick={(event) => (selecting ? onTick?.(card.id, event.shiftKey) : onOpen(card.id))}
     >
       <span class="name">{card.name}</span>
     </button>
@@ -225,16 +254,16 @@
     background: color-mix(in srgb, var(--game) 40%, var(--bg-sidebar));
   }
 
-  .card:not(.locked):hover,
-  .card:not(.locked):focus-within {
+  .card:not(.locked):not(.selecting):hover,
+  .card:not(.locked):not(.selecting):focus-within {
     transform: translateY(-4px);
     box-shadow:
       0 0 0 1px var(--game-edge),
       0 8px 24px color-mix(in srgb, var(--game) 25%, transparent);
   }
 
-  .card:not(.locked):hover :global(.cover img),
-  .card:not(.locked):focus-within :global(.cover img) {
+  .card:not(.locked):not(.selecting):hover :global(.cover img),
+  .card:not(.locked):not(.selecting):focus-within :global(.cover img) {
     transform: scale(1.04);
   }
 
@@ -246,6 +275,40 @@
 
   .card.locked .open {
     cursor: default;
+  }
+
+  /* Select mode: no lift, no text selection while Shift-clicking a range. */
+  .card.selecting {
+    user-select: none;
+  }
+
+  .card.selecting .open {
+    cursor: pointer;
+  }
+
+  .card.ticked {
+    box-shadow: 0 0 0 2px var(--text);
+  }
+
+  /* The 20 px tick box at the cover's top-left. Clicks pass through to the stretched button. */
+  .box {
+    position: absolute;
+    left: var(--sp-2);
+    top: var(--sp-2);
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 20px;
+    height: 20px;
+    border: 2px solid var(--text);
+    border-radius: 2px;
+    background: color-mix(in srgb, var(--bg) 70%, transparent);
+    color: var(--bg);
+    pointer-events: none;
+  }
+
+  .card.ticked .box {
+    background: var(--text);
   }
 
   @media (hover: none), (prefers-reduced-motion: reduce) {
