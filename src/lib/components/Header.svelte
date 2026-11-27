@@ -26,13 +26,13 @@
 <header>
   <nav aria-label="Main" class="tabs">
     <button type="button" class="tab" aria-current={tab === "games" ? "page" : undefined} onclick={onGames}>
-      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
         <path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z" fill="currentColor" />
       </svg>
       My games
     </button>
     <button type="button" class="tab" aria-current={tab === "browse" ? "page" : undefined} onclick={onBrowse}>
-      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+      <svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
         <circle cx="6.5" cy="6.5" r="4" fill="none" stroke="currentColor" stroke-width="1.5" />
         <path d="M9.5 9.5L14 14" fill="none" stroke="currentColor" stroke-width="1.5" />
       </svg>

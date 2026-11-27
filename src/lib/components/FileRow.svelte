@@ -211,6 +211,8 @@
      way in); clicks on the row's buttons and form keep their own meaning. -->
 <!-- svelte-ignore a11y_click_events_have_key_events, a11y_no_noninteractive_element_interactions -->
 <li
+  data-menu="file"
+  data-menu-id={file.id}
   class="row fade-up"
   class:failed={key === "failed"}
   class:waiting={key === "waiting"}

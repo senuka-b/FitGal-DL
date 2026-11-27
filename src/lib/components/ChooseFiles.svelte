@@ -13,12 +13,18 @@
     toggle,
   } from "../choose";
   import type { ReviewGame } from "../choose";
+  import type { PostCard } from "../api";
+  import { sizeTotal, totalLine } from "../size";
+  import BackIcon from "./BackIcon.svelte";
   import FileName from "./FileName.svelte";
+  import GameHeader from "./GameHeader.svelte";
   import Modal from "./Modal.svelte";
 
   interface Props {
     open: boolean;
     games: ReviewGame[];
+    /** The post card of each page that gave one, by page URL. */
+    cards: ReadonlyMap<string, PostCard>;
     several: boolean;
     /** Links the user unchecked; every other link is checked. */
     unchecked: ReadonlySet<string>;
@@ -35,6 +41,7 @@
   let {
     open,
     games,
+    cards,
     several,
     unchecked,
     busy,
@@ -50,6 +57,22 @@
   const gameCount = $derived(games.filter((game) => count(game.files, unchecked) > 0).length);
   const hasOptional = $derived(files.some((file) => file.optional));
   const singleLine = $derived([singleName, singleFolder].filter((part) => part !== "").join(" · "));
+
+  /** The post card of a game, by the page that supplied its links. */
+  function cardOf(game: ReviewGame): PostCard | null {
+    return game.group.origin_url === null ? null : (cards.get(game.group.origin_url) ?? null);
+  }
+
+  const total = $derived(
+    totalLine(
+      sizeTotal(
+        games
+          .filter((game) => count(game.files, unchecked) > 0)
+          .map((game) => cardOf(game)?.repack_size ?? null),
+      ),
+      files.length - chosenCount,
+    ),
+  );
 </script>
 
 <Modal {open} label="Choose files" size="large" onClose={onBack}>
@@ -91,7 +114,7 @@
       {#each games as game, gi (game.group.links[0])}
         {#if several}
           <div class="game">
-            <h3>{game.name}</h3>
+            <GameHeader card={cardOf(game)} title={game.name} files={game.files.length} />
             <p>
               {count(game.files, unchecked)} of {game.files.length}
               {game.files.length === 1 ? "file" : "files"}{game.folder ? ` · ${game.folder}` : ""}
@@ -120,11 +143,11 @@
       {/each}
     </div>
 
+    {#if total}<p class="total">{total}</p>{/if}
+
     <footer>
       <button type="button" class="secondary back" onclick={onBack}>
-        <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
-          <path d="M13 8H3M7.5 3.5L3 8l4.5 4.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
-        </svg>
+        <BackIcon />
         Back
       </button>
       <button
@@ -193,9 +216,9 @@
     background: var(--bg);
   }
 
-  /* A focused row scrolls clear of the sticky game heading (about 58px tall). */
+  /* A focused row scrolls clear of the sticky game heading (about 100px tall). */
   .list.multi {
-    scroll-padding-top: 64px;
+    scroll-padding-top: 108px;
   }
 
   .game {
@@ -211,21 +234,17 @@
     border-top: 1px solid var(--rule-strong);
   }
 
-  h3 {
-    margin: 0;
-    font-family: var(--font-display);
-    font-size: 18px;
-    font-weight: 600;
-    letter-spacing: 0.04em;
-    text-transform: uppercase;
-    overflow-wrap: anywhere;
-  }
-
   .game p {
-    margin: 0;
+    margin: var(--sp-1) 0 0;
     color: var(--text-muted);
     font-size: var(--fs-small);
     overflow-wrap: anywhere;
+  }
+
+  .total {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--fs-body);
   }
 
   ul {
@@ -303,10 +322,6 @@
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
-  }
-
-  .back svg {
-    flex: none;
   }
 
   footer {

@@ -567,6 +567,32 @@ async fn a_cached_post_makes_its_pictures_known_again() {
 }
 
 #[tokio::test]
+async fn an_image_outside_the_cover_and_screenshots_is_not_registered() {
+    let server = MockServer::start().await;
+    let port: u16 = server.address().port();
+    let content: String = format!(
+        r#"{}<p><img src="https://127.0.0.1:{port}/decoy.png"></p><h3>Screenshots (Click to enlarge)</h3><p><img src="http://127.0.0.1:{port}/shot.jpg"></p>"#,
+        game_content(&format!("http://127.0.0.1:{port}/box.png"))
+    );
+    let body: String =
+        json!([post_json("https://fitgirl-repacks.site/good/", &content)]).to_string();
+    mount_search(&server, &body).await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    let good: Url = Url::parse("https://fitgirl-repacks.site/good/").unwrap();
+    let detail = fetcher.post(&good).await.unwrap();
+    let shot: Url = Url::parse(&detail.screenshots[0]).unwrap();
+    let decoy: Url = Url::parse(&format!("https://127.0.0.1:{port}/decoy.png")).unwrap();
+    assert!(matches!(
+        fetcher.image(&decoy).await,
+        Err(ImportError::Untrusted { .. })
+    ));
+    assert!(!matches!(
+        fetcher.image(&shot).await,
+        Err(ImportError::Untrusted { .. })
+    ));
+}
+
+#[tokio::test]
 async fn a_registered_image_is_fetched_once_and_cached() {
     let server = MockServer::start().await;
     Mock::given(method("GET"))

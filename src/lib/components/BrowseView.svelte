@@ -5,7 +5,7 @@
 <script lang="ts">
   import { onMount, tick } from "svelte";
   import { browseStore as store } from "../browse.svelte";
-  import { statusLine } from "../browse";
+  import { nextTab, statusLine, TAB_TITLES, type BrowseTab } from "../browse";
   import BrowseCard from "./BrowseCard.svelte";
   import BrowseDetail from "./BrowseDetail.svelte";
 
@@ -17,6 +17,8 @@
   let { onDownload }: Props = $props();
 
   const SKELETONS = 8;
+  const MORE_SKELETONS = 4;
+  let scroller: HTMLElement | undefined = $state();
   /** The card that opened the post, so focus can return to it. */
   let lastOpened: string | null = null;
   let hadDetail = false;
@@ -28,7 +30,7 @@
 
   // Back from a post: focus returns to the card that opened it.
   $effect(() => {
-    const open = store.detail !== null;
+    const open = store.detail !== null || store.opening;
     if (hadDetail && !open && lastOpened !== null) {
       const url = lastOpened;
       void tick().then(() => {
@@ -47,18 +49,26 @@
 
   function submit(event: SubmitEvent): void {
     event.preventDefault();
-    store.search(store.draft);
+    void switching(() => store.search(store.draft), true);
   }
 
+  const tabs = $derived<BrowseTab[]>([
+    "latest",
+    "today",
+    "week",
+    "month",
+    "year",
+    ...(store.query === "" ? [] : (["results"] as const)),
+  ]);
+
   const status = $derived(
-    store.opening
-      ? "Opening post…"
-      : statusLine({
-          query: store.query,
-          total: store.total,
-          loading: store.loading,
-          error: store.error,
-        }),
+    statusLine({
+      tab: store.tab,
+      query: store.query,
+      total: store.total,
+      loading: store.loading,
+      error: store.error,
+    }),
   );
   const empty = $derived(
     store.error === "" &&
@@ -67,39 +77,102 @@
       !store.loading &&
       !store.canLoadMore,
   );
+  const loadingMore = $derived(store.loading && store.hits.length > 0);
+
+  /** Runs `change` (a tab switch), saving this tab's scroll position and restoring the next one's. */
+  async function switching(change: () => void, fresh = false): Promise<void> {
+    if (scroller) store.scrollTop = scroller.scrollTop;
+    change();
+    await tick();
+    if (scroller) scroller.scrollTop = fresh ? 0 : store.scrollTop;
+  }
+
+  function pick(tab: BrowseTab): void {
+    if (tab !== store.tab) void switching(() => store.selectTab(tab));
+  }
+
+  function tabKey(event: KeyboardEvent): void {
+    const target = nextTab(tabs, store.tab, event.key);
+    if (target === null) return;
+    event.preventDefault();
+    pick(target);
+    void tick().then(() => document.querySelector<HTMLElement>(`[data-tab="${target}"]`)?.focus());
+  }
 </script>
 
+{#snippet skeleton()}
+  <div class="skeleton shimmer" aria-hidden="true">
+    <div class="media"></div>
+    <div class="strip"><span></span><span></span></div>
+  </div>
+{/snippet}
 <section class="browse" aria-label="Browse FitGirl repacks">
-  {#if store.detail}
+  {#if store.detail || store.opening}
     <BrowseDetail detail={store.detail} onBack={() => store.closePost()} {onDownload} />
   {/if}
 
-  <div class="results" hidden={store.detail !== null}>
-    <form class="search" role="search" onsubmit={submit}>
-      <input
-        type="text"
-        bind:value={store.draft}
-        placeholder="Search FitGirl repacks"
-        aria-label="Search FitGirl repacks"
-        autocomplete="off"
-        spellcheck="false"
-      />
-      <button type="submit" class="secondary" disabled={store.loading}>Search</button>
-    </form>
+  <div class="results" hidden={store.detail !== null || store.opening}>
+    <div class="bar">
+      <div class="tabs" role="tablist" aria-label="Browse lists">
+        {#each tabs as tab (tab)}
+          {#snippet button()}
+            <button
+              type="button"
+              role="tab"
+              class="tab"
+              id="browse-tab-{tab}"
+              aria-controls="browse-panel"
+              data-tab={tab}
+              aria-selected={store.tab === tab}
+              tabindex={store.tab === tab ? 0 : -1}
+              onclick={() => pick(tab)}
+              onkeydown={tabKey}
+            >
+              <span class="label">{tab === "results" ? `RESULTS FOR "${store.query}"` : TAB_TITLES[tab]}</span>
+            </button>
+          {/snippet}
+          {#if tab === "results"}
+            <span class="rtab">
+              {@render button()}
+              <button
+                type="button"
+                class="close"
+                aria-label="Close search results"
+                onclick={() => void switching(() => store.clearSearch())}
+              >
+                <svg viewBox="0 0 16 16" width="12" height="12" aria-hidden="true" focusable="false">
+                  <path d="M3.5 3.5l9 9M12.5 3.5l-9 9" fill="none" stroke="currentColor" stroke-width="1.5" />
+                </svg>
+              </button>
+            </span>
+          {:else}
+            {@render button()}
+          {/if}
+        {/each}
+      </div>
+      <form class="search" role="search" onsubmit={submit}>
+        <input
+          type="text"
+          bind:value={store.draft}
+          placeholder="Search FitGirl repacks"
+          aria-label="Search FitGirl repacks"
+          autocomplete="off"
+          spellcheck="false"
+        />
+        <button type="submit" class="secondary">Search</button>
+      </form>
+    </div>
 
     <p class="status num" role="status">{status}</p>
     {#if store.openError}
       <p class="problem" role="alert">{store.openError}</p>
     {/if}
 
-    <div class="scroll">
+    <div class="scroll" role="tabpanel" id="browse-panel" aria-labelledby="browse-tab-{store.tab}" bind:this={scroller}>
       {#if store.loading && store.hits.length === 0}
         <div class="grid" aria-busy="true">
           {#each { length: SKELETONS } as _, index (index)}
-            <div class="skeleton" aria-hidden="true">
-              <div class="media"></div>
-              <div class="strip"><span></span><span></span></div>
-            </div>
+            {@render skeleton()}
           {/each}
         </div>
       {:else if store.error && store.hits.length === 0}
@@ -109,18 +182,28 @@
         </div>
       {:else if empty}
         <div class="note">
-          <p>{store.query === "" ? "Nothing new right now." : `Nothing found for "${store.query}".`}</p>
+          <p>
+            {store.tab === "results"
+              ? `Nothing found for "${store.query}".`
+              : "This list is empty right now."}
+          </p>
         </div>
       {:else}
         <div class="grid" aria-busy={store.loading}>
-          {#each store.hits as card (card.url)}
+          {#each store.hits as { rank, card } (card.url)}
             <BrowseCard
               {card}
+              {rank}
               image={card.cover ? (store.images[card.cover] ?? null) : null}
               onVisible={() => card.cover && void store.image(card.cover)}
               onOpen={openPost}
             />
           {/each}
+          {#if loadingMore}
+            {#each { length: MORE_SKELETONS } as _, index (index)}
+              {@render skeleton()}
+            {/each}
+          {/if}
         </div>
         {#if store.error}
           <div class="foot">
@@ -163,10 +246,54 @@
     display: none;
   }
 
+  .bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: var(--sp-2) var(--sp-5);
+    padding: var(--sp-4) var(--sp-5) var(--sp-2);
+  }
+
+  .bar .tabs {
+    flex-wrap: wrap;
+    gap: var(--sp-2) var(--sp-4);
+  }
+
+  .rtab {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--sp-1);
+  }
+
+  .close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 32px;
+    height: 32px;
+    color: var(--text-muted);
+  }
+
+  .label {
+    display: inline-block;
+    max-width: 28ch;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    vertical-align: bottom;
+  }
+
+  .close:hover {
+    color: var(--text);
+  }
+
   .search {
     display: flex;
+    flex: 1;
     gap: var(--sp-2);
-    padding: var(--sp-4) var(--sp-5) var(--sp-2);
+    justify-content: flex-end;
+    min-width: 240px;
   }
 
   .search input {
@@ -247,7 +374,7 @@
     padding: 0;
   }
 
-  /* Placeholder cards: the same 2:3 cover and strip, flat, no shimmer. */
+  /* Placeholder cards: the same 2:3 cover and strip, with the shared shimmer. */
   .skeleton {
     background: var(--bg-sidebar);
   }

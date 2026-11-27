@@ -94,6 +94,8 @@
         <button
           type="button"
           class="entry"
+          data-menu="game"
+          data-menu-id={game.id}
           class:selected={game.id === selectedId}
           class:rail={collapsed}
           class:waiting={line.key === "waiting"}

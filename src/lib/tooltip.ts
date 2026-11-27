@@ -105,7 +105,10 @@ export function tooltip(
   }
 
   function onKeydown(event: KeyboardEvent): void {
-    if (event.key === "Escape") hide();
+    if (event.key !== "Escape" || !popover.matches(":popover-open")) return;
+    // The Escape that closes a tooltip is spent; nothing else may act on it.
+    event.preventDefault();
+    hide();
   }
 
   node.addEventListener("pointerenter", onEnter);

@@ -386,6 +386,11 @@ export function hasArchive(files: FileView[]): boolean {
   return files.some((file) => isArchiveName(file.filename));
 }
 
+/** Whether the delete-archives switch matters: the game has archives and they are not already deleted. */
+export function showDeleteSwitch(game: GameView): boolean {
+  return hasArchive(game.files) && !(game.extraction.state === "done" && game.extraction.archives_removed);
+}
+
 /** What the user can do about a game's extraction. */
 export type ExtractAction = "extract" | "cancel" | "retry" | "password";
 

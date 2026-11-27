@@ -147,6 +147,68 @@ button.secondary:disabled {
   flex: none;
 }
 
+/* Small bordered toolbar button (SELECT, DONE, bulk actions). */
+.tool {
+  min-height: 32px;
+  padding: var(--sp-1) var(--sp-3);
+  border: 1px solid var(--rule-strong);
+  border-radius: var(--radius);
+  font-family: var(--font-display);
+  font-size: var(--fs-small);
+  letter-spacing: 0.08em;
+  color: var(--text-muted);
+  transition:
+    color var(--dur-fast) linear,
+    border-color var(--dur-fast) linear;
+}
+
+.tool:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--text-faint);
+}
+
+.tool:disabled {
+  color: var(--text-faint);
+  cursor: default;
+}
+
+.tool.danger:not(:disabled) {
+  border-color: var(--st-failed);
+  color: var(--st-failed-text);
+}
+
+/* A placeholder block with a soft highlight band sweeping across it. */
+.shimmer {
+  position: relative;
+  overflow: hidden;
+}
+
+.shimmer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(
+    100deg,
+    transparent 30%,
+    color-mix(in srgb, var(--text) 8%, transparent) 50%,
+    transparent 70%
+  );
+  transform: translateX(-100%);
+  animation: shimmer 1.2s linear infinite;
+}
+
+@keyframes shimmer {
+  to {
+    transform: translateX(100%);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .shimmer::after {
+    display: none;
+  }
+}
+
 /* WebKitGTK gives a native checkbox a very wide intrinsic size, which pushes
    its label to the far side of a flex row. A fixed box keeps it next to it. */
 input[type="checkbox"] {

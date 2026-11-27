@@ -95,26 +95,26 @@ pub fn parse_post(link: &str, title_html: &str, date: &str, content_html: &str) 
 /// `div.entry-content`. A page without that body (an error page, a paste, a
 /// layout the reader does not know) is `None`, not an empty post.
 pub fn page_detail(url: &str, page_html: &str) -> Option<PostDetail> {
+    let (Ok(body_sel), Ok(title_sel), Ok(date_sel)) = (
+        Selector::parse("div.entry-content"),
+        Selector::parse("h1.entry-title"),
+        Selector::parse("time.entry-date"),
+    ) else {
+        return None;
+    };
     let page: Html = Html::parse_document(page_html);
-    let content: ElementRef = page.select(&selector("div.entry-content")).next()?;
+    let content: ElementRef = page.select(&body_sel).next()?;
     let title: String = page
-        .select(&selector("h1.entry-title"))
+        .select(&title_sel)
         .next()
         .map(|heading| heading.inner_html())
         .unwrap_or_default();
     let date: &str = page
-        .select(&selector("time.entry-date"))
+        .select(&date_sel)
         .next()
         .and_then(|time| time.value().attr("datetime"))
         .unwrap_or_default();
     Some(parse_post(url, &title, date, &content.inner_html()))
-}
-
-/// A CSS selector from a fixed, known-good string.
-fn selector(css: &'static str) -> Selector {
-    // The strings are literals in this file, so a failure is a bug caught by
-    // the first test that runs it.
-    Selector::parse(css).unwrap_or_else(|_| unreachable!("invalid selector {css}"))
 }
 
 /// Resolves an image address found in a post: against `base` when relative,

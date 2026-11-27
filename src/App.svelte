@@ -4,7 +4,7 @@
 <script lang="ts">
   import { flushSync, onMount, untrack } from "svelte";
   import * as api from "./lib/api";
-  import type { GameId, GameView, Schedule } from "./lib/api";
+  import type { FileView, GameId, GameView, Schedule } from "./lib/api";
   import { gameAccent } from "./lib/color";
   import { focusPlace, shortcutFor } from "./lib/keys";
   import { Queue } from "./lib/queue.svelte";
@@ -12,7 +12,13 @@
   import { libraryStore, startLibrary, syncCovers } from "./lib/library.svelte";
   import { pickSelection } from "./lib/selection";
   import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
-  import { activeFileCount, primaryAction, totalSpeed } from "./lib/status";
+  import { activeFileCount, primaryAction, showDeleteSwitch, totalSpeed } from "./lib/status";
+  import { linkCopyText, linksText } from "./lib/checks";
+  import { menuItems } from "./lib/menus";
+  import type { MenuItem, MenuTarget } from "./lib/menus";
+  import { cornerOf, isMenuKey, runTextAction, suppressNativeMenu, textMenuAt } from "./lib/menuDom";
+  import type { TextField } from "./lib/menuDom";
+  import { menuRequest } from "./lib/menuRequest.svelte";
   import type { RemoveRequest, Run } from "./lib/ui";
   import { escapeStep, type View } from "./lib/nav";
   import { selectStore } from "./lib/select.svelte";
@@ -23,6 +29,7 @@
   import Dashboard from "./lib/components/Dashboard.svelte";
   import Header from "./lib/components/Header.svelte";
   import PasteDialog from "./lib/components/PasteDialog.svelte";
+  import ContextMenu from "./lib/components/ContextMenu.svelte";
   import RemoveDialog from "./lib/components/RemoveDialog.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
@@ -190,13 +197,22 @@
 
   /** The one keyboard listener: maps the key to a shortcut and performs it. */
   function onKeydown(event: KeyboardEvent): void {
+    if (isMenuKey(event)) {
+      // A dialog's own menu handles the key inside it.
+      const focused = document.activeElement;
+      if (focused?.closest("dialog[open]")) return;
+      event.preventDefault();
+      if (focused === null || focused === document.body) openMenuFor(document.body, 0, 0);
+      else openMenuFor(focused, cornerOf(focused).x, cornerOf(focused).y);
+      return;
+    }
     const shortcut = shortcutFor({
       key: event.key,
       ctrl: event.ctrlKey,
       meta: event.metaKey,
       alt: event.altKey,
       place: focusPlace(event.target),
-      dialogOpen: pasteOpen || removeRequest !== null,
+      dialogOpen: pasteOpen || removeRequest !== null || document.querySelector("dialog[open]") !== null,
       view,
     });
     if (shortcut === null) return;
@@ -233,9 +249,226 @@
     }
     event.preventDefault();
   }
+
+  /** An open right-click menu: what it is for, its items and where it sits. */
+  interface OpenMenu {
+    target: MenuTarget;
+    items: MenuItem[];
+    x: number;
+    y: number;
+    /** The text field a text menu acts on. */
+    field: TextField | null;
+    /** The selected page text a selection menu copies. */
+    text: string;
+  }
+
+  let menu = $state.raw<OpenMenu | null>(null);
+
+  /** What a right-click on `element` is about: selected text or a field, else the surface that carries `data-menu`, else the app. */
+  function menuTargetAt(element: Element): Pick<OpenMenu, "target" | "field" | "text"> {
+    const found = { field: null, text: "" };
+    const textual = textMenuAt(element);
+    if (textual) return textual;
+
+    const holder = element.closest<HTMLElement>("[data-menu]");
+    const id = holder?.dataset.menuId ?? "";
+    const kind = holder?.dataset.menu;
+    if (kind === "game" || kind === "game-page") {
+      const game = queue.games.find((candidate) => candidate.id === id);
+      if (game) {
+        const onCard = kind === "game" && selectStore.gamesOn && element.closest("aside") === null;
+        if (onCard) {
+          if (!selectStore.games.has(id)) selectStore.clickGame(id, [id], false);
+          const games = queue.games.filter((candidate) => selectStore.games.has(candidate.id));
+          return { ...found, target: { kind: "game-selection", games } };
+        }
+        const page = kind === "game-page";
+        const target: MenuTarget = {
+          kind: "game",
+          game,
+          view: libraryStore.views[game.id],
+          onOwnPage: page || (view === "library" && selectedId === game.id),
+          scheduleLocked: !schedule.enabled && !game.scheduled,
+          canDeleteSwitch: showDeleteSwitch(game),
+          selectable: !page,
+        };
+        return { ...found, target };
+      }
+    } else if (kind === "file") {
+      const file = queue.games.flatMap((candidate) => candidate.files).find((candidate) => candidate.id === id);
+      if (file) {
+        if (selectStore.filesOn && selectStore.files.has(file.id)) {
+          const owner = queue.games.find((candidate) => candidate.id === file.game_id);
+          const files = (owner?.files ?? []).filter((candidate) => selectStore.files.has(candidate.id));
+          return { ...found, target: { kind: "file-selection", files } };
+        }
+        return { ...found, target: { kind: "file", file } };
+      }
+    } else if (kind === "browse-card") {
+      return { ...found, target: { kind: "browse-card", url: id } };
+    } else if (kind === "browse-post" && browseStore.detail !== null) {
+      return { ...found, target: { kind: "browse-post", detail: browseStore.detail } };
+    }
+    return { ...found, target: { kind: "app" } };
+  }
+
+  /** Opens the page's menu for `element` at (x, y); a target with no items opens nothing. */
+  function openMenuFor(element: Element, x: number, y: number): void {
+    const found = menuTargetAt(element);
+    const items = menuItems(found.target, false);
+    menu = items.length === 0 ? null : { ...found, items, x, y };
+  }
+
+  /** Right-click: always cancels the webview's menu, then opens ours unless the click is inside a dialog (which has its own). */
+  function onContextmenu(event: MouseEvent): void {
+    if (!suppressNativeMenu(event)) return;
+    if (!(event.target instanceof Element) || event.target.closest("dialog[open]")) return;
+    openMenuFor(event.target, event.clientX, event.clientY);
+  }
+
+  /** Runs a game menu item: the same calls as the visible controls. */
+  function runGameItem(id: string, game: GameView): void {
+    const target = { game: game.id };
+    switch (id) {
+      case "open":
+        select(game.id);
+        break;
+      case "play":
+        void run(() => api.libraryPlay(game.id));
+        break;
+      case "pause":
+        void run(() => api.pause(target));
+        break;
+      case "resume":
+        void run(() => api.start(target));
+        break;
+      case "retry":
+        void run(() => api.retry(target));
+        break;
+      case "extract":
+      case "retry-extract":
+        void run(() => api.extract(game.id, null));
+        break;
+      case "cancel-extract":
+        void run(() => api.cancelExtract(game.id));
+        break;
+      case "password":
+        menuRequest.password = game.id;
+        select(game.id);
+        break;
+      case "open-folder":
+        void run(() => api.openFolder(game.id));
+        break;
+      case "add-links":
+        openPaste({ id: game.id, name: game.name });
+        break;
+      case "copy-links":
+        void run(() => api.copyText(linksText(game.files)));
+        break;
+      case "scheduled":
+        void run(() => api.setGameScheduled(game.id, !game.scheduled));
+        break;
+      case "delete-archives":
+        void run(() => api.setGameDeleteArchives(game.id, !game.delete_archives));
+        break;
+      case "select":
+        selectStore.startGames(game.id);
+        view = "dashboard";
+        break;
+      case "remove":
+        removeRequest = { target, name: game.name };
+        break;
+    }
+  }
+
+  /** Runs a file menu item: the same calls as the row's buttons. */
+  function runFileItem(id: string, file: FileView): void {
+    const target = { file: file.id };
+    switch (id) {
+      case "start":
+        void run(() => api.start(target));
+        break;
+      case "pause":
+        void run(() => api.pause(target));
+        break;
+      case "retry":
+        void run(() => api.retry(target));
+        break;
+      case "redownload":
+        void run(() => api.redownload(target));
+        break;
+      case "copyLink":
+        void run(() => api.copyText(linkCopyText(file)));
+        break;
+      case "replaceLink":
+        menuRequest.replaceFile = file.id;
+        break;
+      case "copyError":
+        void run(() => api.copyText(file.last_error ?? ""));
+        break;
+      case "remove":
+        removeRequest = { target: { files: [file.id] }, name: file.filename };
+        break;
+    }
+  }
+
+  /** Runs the chosen item of the open page menu. */
+  function runMenuItem(id: string): void {
+    const current = menu;
+    if (!current) return;
+    const target = current.target;
+    switch (target.kind) {
+      case "text":
+      case "selection":
+        void run(() => runTextAction(id, current.field, current.text));
+        break;
+      case "game":
+        runGameItem(id, target.game);
+        break;
+      case "game-selection": {
+        const games = target.games.map((game) => game.id);
+        if (id === "bulk-pause") void run(() => api.bulkAction("pause", { games }));
+        else if (id === "bulk-start") void run(() => api.bulkAction("start", { games }));
+        else if (id === "bulk-remove") removeRequest = { target: { games }, name: "" };
+        break;
+      }
+      case "file":
+        runFileItem(id, target.file);
+        break;
+      case "file-selection": {
+        const files = target.files.map((file) => file.id);
+        if (id === "bulk-pause") void run(() => api.bulkAction("pause", { files }));
+        else if (id === "bulk-start") void run(() => api.bulkAction("start", { files }));
+        else if (id === "bulk-retry") void run(() => api.bulkAction("retry", { files }));
+        else if (id === "bulk-remove") {
+          const name = files.length === 1 ? target.files[0].filename : `${files.length} files`;
+          removeRequest = { target: { files }, name };
+        }
+        break;
+      }
+      case "browse-card":
+        if (id === "view") void browseStore.openPost(target.url);
+        else if (id === "download") downloadPost(target.url);
+        else if (id === "copy-address") void run(() => api.copyText(target.url));
+        break;
+      case "browse-post":
+        if (id === "download") downloadPost(target.detail.card.url);
+        else if (id === "back") browseStore.closePost();
+        else if (id === "copy-address") void run(() => api.copyText(target.detail.card.url));
+        break;
+      case "app":
+        if (id === "paste-links") openPaste(null);
+        else if (id === "games") view = "dashboard";
+        else if (id === "browse") showBrowse();
+        else if (id === "settings") toggleSettings();
+        else if (id === "pause-all") void run(() => api.pause("all"));
+        else if (id === "resume-all") void run(() => api.start("all"));
+        break;
+    }
+  }
 </script>
 
-<svelte:window onkeydown={onKeydown} />
+<svelte:window onkeydown={onKeydown} oncontextmenu={onContextmenu} />
 
 <div class="context" style="--game: {contextGame}">
   <div class="layout">
@@ -311,6 +544,12 @@
     {run}
     onClose={() => (removeRequest = null)}
   />
+
+  {#key menu}
+    {#if menu}
+      <ContextMenu items={menu.items} x={menu.x} y={menu.y} onRun={runMenuItem} onClose={() => (menu = null)} />
+    {/if}
+  {/key}
 </div>
 
 <style>

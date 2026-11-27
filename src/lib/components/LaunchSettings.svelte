@@ -14,6 +14,7 @@
     runnerKey,
     runnerOptions,
   } from "../launch";
+  import { onLinux } from "../platform";
   import type { Run } from "../ui";
 
   interface Props {
@@ -22,9 +23,6 @@
   }
 
   let { view, run }: Props = $props();
-
-  /** Wine and Proton exist on Linux only; the webview exposes the system in its user agent. */
-  const onLinux = navigator.userAgent.includes("Linux");
 
   const saved = $derived(view.launch);
   const savedKey = $derived(

@@ -1,6 +1,6 @@
 # B11: UX feedback round (navigation, menus, Browse lists, select mode, add dialog, game panel, settings)
 
-Status: draft for owner approval · Date: 2026-11-27 · Requirements: §11.1 B11 (new), changes FR-53, FR-55 to FR-58, adds FR-59 to FR-64 · Builds on: B2 (`docs/specs/2026-11-25-fitgirl-page-import.md`), B3 (`docs/specs/2026-11-26-selective-download.md`), bulk actions (`docs/specs/2026-11-26-bulk-actions-design.md`), B5 (`docs/specs/2026-11-26-launcher.md`), B8 (`docs/specs/2026-11-27-fitgirl-browse.md`), B9 (`docs/specs/2026-11-27-header-icons.md`)
+Status: approved and built · Date: 2026-11-27 · Requirements: §11.1 B11 (new), changes FR-53, FR-55 to FR-58, adds FR-59 to FR-64 · Builds on: B2 (`docs/specs/2026-11-25-fitgirl-page-import.md`), B3 (`docs/specs/2026-11-26-selective-download.md`), bulk actions (`docs/specs/2026-11-26-bulk-actions-design.md`), B5 (`docs/specs/2026-11-26-launcher.md`), B8 (`docs/specs/2026-11-27-fitgirl-browse.md`), B9 (`docs/specs/2026-11-27-header-icons.md`)
 
 ## 1. Intent
 

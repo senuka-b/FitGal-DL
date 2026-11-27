@@ -1,10 +1,18 @@
 <!-- The settings form: loads the saved settings, saves them, and shows the
      values the backend actually kept (it clamps out-of-range numbers). -->
+<script lang="ts" module>
+  import type { SettingsTab } from "../settingsTabs";
+
+  /** The tab last shown; module level so it outlives the component for the app run. */
+  let lastTab: SettingsTab = "downloads";
+</script>
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick } from "svelte";
   import * as api from "../api";
   import type { RunnerReport, Schedule, Settings } from "../api";
+  import { onLinux } from "../platform";
   import { APPLIES_NOTES, blankToNull, saveState, settingsDirty } from "../settingsForm";
+  import { TAB_LABELS, dirtyTabs, tabsFor } from "../settingsTabs";
   import {
     DAY_NAMES,
     isEmptyWindow,
@@ -23,8 +31,26 @@
 
   let { onClose, onSaved }: Props = $props();
 
-  /** Wine and Proton exist on Linux only; the webview exposes the system in its user agent. */
-  const onLinux = navigator.userAgent.includes("Linux");
+  const tabs = tabsFor(onLinux);
+  /** The remembered tab survives leaving and reopening the view, for the app run. */
+  let tab: SettingsTab = $state(lastTab);
+  $effect(() => {
+    lastTab = tab;
+  });
+
+  /** Left, Right, Home and End move between the tabs and select the one reached. */
+  function tabKey(event: KeyboardEvent): void {
+    const at = tabs.indexOf(tab);
+    let next: number;
+    if (event.key === "ArrowRight") next = (at + 1) % tabs.length;
+    else if (event.key === "ArrowLeft") next = (at - 1 + tabs.length) % tabs.length;
+    else if (event.key === "Home") next = 0;
+    else if (event.key === "End") next = tabs.length - 1;
+    else return;
+    event.preventDefault();
+    tab = tabs[next];
+    document.getElementById(`tab-${tab}`)?.focus();
+  }
 
   let settings: Settings | null = $state(null);
   let errorText = $state("");
@@ -33,6 +59,9 @@
   let failed = $state(false);
   /** The last loaded or saved settings, as plain data; "dirty" compares against it. */
   let baseline: Settings | null = $state(null);
+  const dirtySet = $derived(
+    settings !== null && baseline !== null ? dirtyTabs(settings, baseline) : new Set<SettingsTab>(),
+  );
 
   const dirty = $derived(settings !== null && baseline !== null && settingsDirty(settings, baseline));
   const saveLine = $derived(saveState({ dirty, saving, saved, failed }));
@@ -136,6 +165,17 @@
       saving = false;
     }
   }
+
+  /** A control that fails its check on a hidden tab shows no bubble, so open its tab and report it there. */
+  function revealInvalid(event: Event): void {
+    const target = event.target;
+    if (!(target instanceof HTMLInputElement)) return;
+    const panel = target.closest("[role=tabpanel]");
+    const owner = tabs.find((name) => `panel-${name}` === panel?.id);
+    if (owner === undefined || owner === tab) return;
+    tab = owner;
+    void tick().then(() => target.reportValidity());
+  }
 </script>
 
 <section class="settings">
@@ -155,10 +195,31 @@
         void save();
       }}
       oninput={touched}
+      oninvalidcapture={revealInvalid}
     >
-      <section class="group" aria-labelledby="sec-downloads">
-        <h2 id="sec-downloads">Downloads</h2>
+      <div class="tabs tablist" role="tablist" aria-label="Settings sections">
+        {#each tabs as name (name)}
+          <button
+            type="button"
+            class="tab"
+            role="tab"
+            id="tab-{name}"
+            aria-selected={tab === name}
+            aria-controls="panel-{name}"
+            tabindex={tab === name ? 0 : -1}
+            onclick={() => (tab = name)}
+            onkeydown={tabKey}
+          >
+            {TAB_LABELS[name]}
+            {#if dirtySet.has(name)}
+              <span class="dot" aria-hidden="true"></span><span class="sr">(unsaved changes)</span>
+            {/if}
+          </button>
+        {/each}
+      </div>
 
+      <div class="panels">
+      <div class="group" role="tabpanel" id="panel-downloads" aria-labelledby="tab-downloads" hidden={tab !== "downloads"}>
         <div class="field">
           <div class="line">
             <label for="max-concurrent">Concurrent downloads</label>
@@ -193,11 +254,20 @@
           </div>
           <p class="hint">Empty means not set.</p>
         </div>
-      </section>
 
-      <section class="group" aria-labelledby="sec-browser">
-        <h2 id="sec-browser">Browser</h2>
+        <div class="field">
+          <div class="line">
+            <label class="check">
+              <input type="checkbox" bind:checked={settings.notifications} />
+              Notifications
+            </label>
+            <span class="note">{APPLIES_NOTES.notifications}</span>
+          </div>
+        </div>
+      </div>
 
+
+      <div class="group" role="tabpanel" id="panel-browser" aria-labelledby="tab-browser" hidden={tab !== "browser"}>
         <div class="field">
           <div class="line">
             <label for="token-wait">Wait time for the check (seconds)</label>
@@ -239,11 +309,9 @@
             <span class="note">{APPLIES_NOTES.show_browser}</span>
           </div>
         </div>
-      </section>
+      </div>
 
-      <section class="group" aria-labelledby="sec-schedule">
-        <h2 id="sec-schedule">Schedule</h2>
-
+      <div class="group" role="tabpanel" id="panel-schedule" aria-labelledby="tab-schedule" hidden={tab !== "schedule"}>
         <div class="field" role="group" aria-labelledby="window-title">
           <div class="line">
             <span id="window-title" class="legend">Download window</span>
@@ -293,10 +361,9 @@
             {/if}
           </p>
         </div>
-      </section>
+      </div>
 
-      <section class="group" aria-labelledby="sec-extraction">
-        <h2 id="sec-extraction">Extraction</h2>
+      <div class="group" role="tabpanel" id="panel-extraction" aria-labelledby="tab-extraction" hidden={tab !== "extraction"}>
 
         <div class="field">
           <div class="line">
@@ -324,11 +391,6 @@
           </label>
           <p class="hint">The game folder mode leaves partial files after a crash.</p>
         </div>
-      </section>
-
-      <section class="group" aria-labelledby="sec-windows">
-        <h2 id="sec-windows">Windows games</h2>
-
         <div class="field">
           <div class="line">
             <label class="check">
@@ -339,8 +401,10 @@
           </div>
           <p class="hint">Compares the repack's files with its checksum list.</p>
         </div>
+      </div>
 
-        {#if onLinux}
+      {#if onLinux}
+        <div class="group" role="tabpanel" id="panel-wine" aria-labelledby="tab-wine" hidden={tab !== "wine"}>
           <div class="field">
             <div class="line">
               <label for="wine-prefix">Wine folder</label>
@@ -418,22 +482,9 @@
             </div>
             <p class="hint">Empty: Wine from the system is used.</p>
           </div>
-        {/if}
-      </section>
-
-      <section class="group" aria-labelledby="sec-notifications">
-        <h2 id="sec-notifications">Notifications</h2>
-
-        <div class="field">
-          <div class="line">
-            <label class="check">
-              <input type="checkbox" bind:checked={settings.notifications} />
-              Notifications
-            </label>
-            <span class="note">{APPLIES_NOTES.notifications}</span>
-          </div>
         </div>
-      </section>
+      {/if}
+      </div>
 
       <div class="actions">
         <button type="submit" class="save" disabled={!saveLine.canSave}>Save</button>
@@ -452,8 +503,9 @@
   .settings {
     flex: 1;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
     padding: var(--sp-5);
-    overflow-y: auto;
   }
 
   .top {
@@ -473,10 +525,50 @@
   }
 
   form {
+    flex: 1;
+    min-height: 0;
     display: flex;
     flex-direction: column;
     gap: var(--sp-4);
+    width: 100%;
     max-width: 560px;
+  }
+
+  /* Tabs: the shared .tabs/.tab rules; the button rule below must not restyle them. */
+  .tablist {
+    flex: none;
+    flex-wrap: wrap;
+    border-bottom: 1px solid var(--game-faint);
+  }
+
+  button.tab {
+    padding: var(--sp-1) 0;
+    border: 0;
+    border-radius: 0;
+    background: none;
+  }
+
+  button.tab:hover:not(:disabled) {
+    color: var(--text);
+  }
+
+  .tab .dot {
+    background: var(--text);
+  }
+
+  .sr {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .panels {
+    flex: 1;
+    min-height: 0;
+    overflow-y: auto;
   }
 
   .field {
@@ -496,13 +588,8 @@
     border-radius: var(--radius);
   }
 
-  h2 {
-    margin: 0;
-    font-family: var(--font-display);
-    font-size: var(--fs-body);
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    text-transform: uppercase;
+  .group[hidden] {
+    display: none;
   }
 
   .line {
@@ -597,15 +684,13 @@
     overflow-wrap: anywhere;
   }
 
-  /* Sticky save bar: always reachable at the bottom of the scrolling view. */
+  /* Save bar: pinned under the panels, which scroll on their own if one overflows. */
   .actions {
-    position: sticky;
-    bottom: calc(var(--sp-5) * -1);
+    flex: none;
     display: flex;
     align-items: center;
     gap: var(--sp-3);
-    margin: 0 0 calc(var(--sp-5) * -1);
-    padding: var(--sp-3) 0;
+    padding: var(--sp-3) 0 0;
     border-top: 1px solid var(--game-faint);
     background: var(--bg);
   }

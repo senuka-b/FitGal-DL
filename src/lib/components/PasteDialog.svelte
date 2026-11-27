@@ -5,21 +5,32 @@
 <script lang="ts">
   import { onDestroy, untrack } from "svelte";
   import * as api from "../api";
-  import type { BatchRow, FetchedPage, GameId, Origin, ParseResult, PostCard, Schedule } from "../api";
+  import type {
+    BatchGroup,
+    BatchRow,
+    FetchedPage,
+    GameId,
+    Origin,
+    PageRow,
+    ParseResult,
+    PostCard,
+    Schedule,
+  } from "../api";
   import { nextSource } from "../origin";
   import { buildReview, chosen, isOptional, plan } from "../choose";
   import type { ReviewGame } from "../choose";
   import {
+    fileCount,
     forget,
     groupName,
-    groupsSummary,
     isBusy,
     pageCountLine,
-    linkCount,
     pagesToFetch,
   } from "../pages";
+  import { sizeTotal, totalLine } from "../size";
   import ChooseFiles from "./ChooseFiles.svelte";
   import FileName from "./FileName.svelte";
+  import GameHeader from "./GameHeader.svelte";
   import Modal from "./Modal.svelte";
 
   interface Props {
@@ -99,6 +110,33 @@
           },
         ],
   );
+  const pageRows = $derived((result?.rows ?? []).filter((row): row is PageRow => row.kind === "page"));
+  const notAdded = $derived(
+    (result?.rows ?? []).filter(
+      (row): row is Extract<BatchRow, { kind: "rejected" }> => row.kind === "rejected",
+    ),
+  );
+  /** One block per game: its post card, its accepted rows and its page row. */
+  const blocks = $derived(
+    groups.map((group) => {
+      const links = new Set(group.links);
+      return {
+        group,
+        card: group.origin_url === null ? null : (cards.get(group.origin_url) ?? null),
+        rows: accepted.filter((row) => links.has(row.raw)),
+        page: pageRows.find((row) => row.raw === group.origin_url) ?? null,
+      };
+    }),
+  );
+  /** Pages with no game yet: still being read, failed, or giving nothing new. */
+  const orphanPages = $derived(pageRows.filter((row) => !groups.some((group) => group.origin_url === row.raw)));
+  const total = $derived(
+    totalLine(sizeTotal(blocks.map((block) => block.card?.repack_size ?? null)), 0),
+  );
+
+  function blockTitle(block: { group: BatchGroup; card: PostCard | null }): string {
+    return block.card?.title ?? block.group.suggested_name ?? "Loose links";
+  }
 
   // A dialog opened for a different target than last time starts empty.
   let lastTarget: GameId | null | undefined;
@@ -201,11 +239,12 @@
   }
 
   /**
-   * Adds a post address to the text box (on a new line when there is text) and
-   * parses at once. Used by Browse's Download button.
+   * Starts a clean batch with one post address in the text box and parses at
+   * once: whatever was there before is forgotten. Used by Browse's Download button.
    */
   export async function openWith(url: string): Promise<void> {
-    text = text === "" ? url : `${text}\n${url}`;
+    reset();
+    text = url;
     source = nextSource(source, { kind: "paste" });
     await parse();
   }
@@ -332,6 +371,21 @@
   }
 </script>
 
+{#snippet pageState(row: PageRow)}
+  {#if row.state.state === "fetching"}
+    <span class="pending" role="status">Reading the {row.page_kind === "post" ? "post" : "paste"}…</span>
+  {:else if row.state.state === "failed"}
+    <span class="problem">
+      {row.state.message}
+      <button type="button" class="retry" onclick={() => retryPage(row.raw)}>Retry</button>
+    </span>
+  {:else if !groups.some((group) => group.origin_url === row.raw)}
+    <span class="message">
+      {pageCountLine(row.state.count, accepted.filter((item) => item.from_page === row.raw).length)}
+    </span>
+  {/if}
+{/snippet}
+
 <Modal {open} label={addTo ? "Add links to game" : "Add links"} {onClose}>
   <form onsubmit={(event) => { event.preventDefault(); void submit(); }}>
     <h2>{addTo ? `Add links to ${addTo.name}` : "Add links"}</h2>
@@ -360,41 +414,57 @@
 
     {#if result}
       <p class="visually-hidden" role="status">{busy ? "Fetching pages…" : ""}</p>
-      <ul class="rows" aria-busy={busy}>
-        {#each result.rows as row, index (index)}
-          <li class={row.kind}>
-            {#if row.kind === "accepted"}
-              <span class="word"><span aria-hidden="true">✓</span> ok</span>
-              <span class="detail"><FileName name={row.filename} /></span>
-            {:else if row.kind === "rejected"}
-              <span class="word">{row.reason.replaceAll("_", " ")}</span>
-              <span class="detail">{row.raw}</span>
-              <span class="message">{row.message}</span>
-            {:else}
-              <span class="word">{row.page_kind}</span>
-              <span class="detail clip" title={row.raw}>{row.raw}</span>
-              {#if row.state.state === "fetching"}
-                <span class="message pending">fetching…</span>
-              {:else if row.state.state === "failed"}
-                <span class="message problem">
-                  {row.state.message}
-                  <button type="button" class="retry" onclick={() => retryPage(row.raw)}>
-                    Retry
-                  </button>
-                </span>
-              {:else}
-                {@const links = accepted.filter((item) => item.from_page === row.raw).length}
-                <span class="message">{pageCountLine(row.state.count, links)}</span>
-              {/if}
+      <div class="blocks" aria-busy={busy}>
+        {#each blocks as block (block.group.origin_url ?? block.group.links[0])}
+          <div class="block">
+            <GameHeader card={block.card} title={blockTitle(block)} files={block.rows.length} />
+            {#if block.page}
+              {@render pageState(block.page)}
             {/if}
-          </li>
+            <details>
+              <summary>{fileCount(block.rows.length)}</summary>
+              <ul class="rows">
+                {#each block.rows as row (row.raw)}
+                  <li class="accepted">
+                    <span class="word"><span aria-hidden="true">✓</span> ok</span>
+                    <span class="detail"><FileName name={row.filename} /></span>
+                  </li>
+                {/each}
+              </ul>
+            </details>
+          </div>
         {/each}
-      </ul>
+
+        {#each orphanPages as row (row.raw)}
+          <div class="block orphan">
+            <div class="thumb shimmer" aria-hidden="true"></div>
+            <div class="text">
+              <span class="detail clip" title={row.raw}>{row.raw}</span>
+              {@render pageState(row)}
+            </div>
+          </div>
+        {/each}
+
+        {#if notAdded.length > 0}
+          <div class="block">
+            <h3>Not added</h3>
+            <ul class="rows">
+              {#each notAdded as row, index (index)}
+                <li class="rejected">
+                  <span class="word">{row.reason.replaceAll("_", " ")}</span>
+                  <span class="detail">{row.raw}</span>
+                  <span class="message">{row.message}</span>
+                </li>
+              {/each}
+            </ul>
+          </div>
+        {/if}
+      </div>
 
       {#if addTo}
         <!-- The links all go to the chosen game: no name, folder or grouping. -->
       {:else if several}
-        <p class="summary">{groupsSummary(groups)}</p>
+        <!-- Each game is named by its own block above. -->
       {:else}
         <label class="field">
           <span>Name</span>
@@ -427,6 +497,8 @@
       {/if}
     {/if}
 
+    {#if total}<p class="total">{total}</p>{/if}
+
     {#if error || addError}
       <p class="error" role="alert">{error || addError}</p>
     {/if}
@@ -443,6 +515,7 @@
 <ChooseFiles
   open={choosing}
   games={review}
+  {cards}
   {several}
   {unchecked}
   busy={adding || busy}
@@ -491,12 +564,67 @@
     resize: vertical;
   }
 
+  /* The games scroll as one list so the fields and buttons stay in view. */
+  .blocks {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    max-height: 320px;
+    overflow-y: auto;
+  }
+
+  .block {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-2);
+    padding: var(--sp-2) var(--sp-3);
+    border: 1px solid var(--rule);
+  }
+
+  .block.orphan {
+    flex-direction: row;
+    align-items: center;
+    gap: var(--sp-3);
+  }
+
+  .orphan .thumb {
+    flex: none;
+    width: 56px;
+    aspect-ratio: 2 / 3;
+    background: var(--bg-sidebar);
+  }
+
+  .orphan .text {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    gap: var(--sp-2);
+    min-width: 0;
+  }
+
+  .block summary {
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    cursor: pointer;
+  }
+
+  .block h3 {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+    font-weight: 600;
+  }
+
+  .total {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--fs-body);
+  }
+
   .rows {
     margin: 0;
     padding: 0;
     list-style: none;
-    max-height: 200px;
-    overflow-y: auto;
     border: 1px solid var(--rule);
   }
 
