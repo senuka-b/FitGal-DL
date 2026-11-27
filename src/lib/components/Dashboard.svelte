@@ -22,9 +22,13 @@
     onRemove: (request: RemoveRequest) => void;
     /** The game selected in the library, marked on its card. */
     selectedId?: GameId | null;
+    /** The empty state's Browse FitGirl button. */
+    onBrowse: () => void;
+    /** The empty state's Paste links button. */
+    onPaste: () => void;
   }
 
-  let { games, speeds, run, onOpen, onRemove, selectedId = null }: Props = $props();
+  let { games, speeds, run, onOpen, onRemove, onBrowse, onPaste, selectedId = null }: Props = $props();
 
   const cards = $derived(dashboardCards(games, libraryStore.views, speeds, Math.floor(Date.now() / 1000)));
   const byId = $derived(new Map(games.map((game) => [game.id, game])));
@@ -55,7 +59,16 @@
 </script>
 
 {#if cards.length === 0}
-  <div class="empty"><p>No games yet. Paste links to add one.</p></div>
+  <div class="empty">
+    <p>No games yet.</p>
+    <div class="empty-actions">
+      <button type="button" onclick={onBrowse}>Browse FitGirl</button>
+      <button type="button" onclick={onPaste}>
+        <span>+ Paste links</span>
+        <kbd>Ctrl V</kbd>
+      </button>
+    </div>
+  </div>
 {:else}
   <div class="toolbar">
     <span class="count num">{cards.length} {cards.length === 1 ? "game" : "games"}</span>
@@ -184,13 +197,51 @@
   .empty {
     display: flex;
     flex: 1;
+    flex-direction: column;
     align-items: center;
     justify-content: center;
+    gap: var(--sp-5);
     padding: var(--sp-6) var(--sp-5);
+    text-align: center;
   }
 
   .empty p {
     margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--fs-stat);
+    font-weight: 600;
+    letter-spacing: 0.02em;
+  }
+
+  .empty-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: var(--sp-3);
+  }
+
+  .empty-actions button {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-5);
+    min-height: 32px;
+    padding: var(--sp-2) var(--sp-4);
+    border: 1px dashed var(--text-faint);
+    border-radius: var(--radius);
     color: var(--text-muted);
+    transition:
+      color var(--dur-fast) linear,
+      border-color var(--dur-fast) linear;
+  }
+
+  .empty-actions button:hover {
+    color: var(--text);
+    border-color: var(--text-muted);
+  }
+
+  kbd {
+    font-family: var(--font-body);
+    font-size: var(--fs-small);
+    color: var(--text-faint);
   }
 </style>

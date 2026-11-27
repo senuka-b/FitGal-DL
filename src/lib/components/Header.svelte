@@ -1,11 +1,16 @@
-<!-- Top bar of the main area: global speed, active file count, pause and resume all,
-     and the Settings toggle. -->
+<!-- Top bar of the main area: the My games and Browse FitGirl tabs on the left;
+     on the right the global speed, active file count, pause and resume all, and
+     the Settings toggle. -->
 <script lang="ts">
   import * as api from "../api";
   import { formatSpeed } from "../format";
+  import { activeTab, type View } from "../nav";
   import type { Run } from "../ui";
 
   interface Props {
+    view: View;
+    onGames: () => void;
+    onBrowse: () => void;
     /** Sum of every file's current speed, bytes per second. */
     speed: number;
     activeFiles: number;
@@ -14,15 +19,32 @@
     onToggleSettings: () => void;
   }
 
-  let { speed, activeFiles, run, settingsOpen, onToggleSettings }: Props = $props();
+  let { view, onGames, onBrowse, speed, activeFiles, run, settingsOpen, onToggleSettings }: Props = $props();
+  const tab = $derived(activeTab(view));
 </script>
 
 <header>
-  <div class="figures">
-    <span class="speed num">{formatSpeed(speed)}</span>
-    <span class="active num">{activeFiles} active</span>
-  </div>
-  <div class="actions">
+  <nav aria-label="Main" class="tabs">
+    <button type="button" class="tab" aria-current={tab === "games" ? "page" : undefined} onclick={onGames}>
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+        <path d="M2 2h5v5H2zM9 2h5v5H9zM2 9h5v5H2zM9 9h5v5H9z" fill="currentColor" />
+      </svg>
+      My games
+    </button>
+    <button type="button" class="tab" aria-current={tab === "browse" ? "page" : undefined} onclick={onBrowse}>
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+        <circle cx="6.5" cy="6.5" r="4" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <path d="M9.5 9.5L14 14" fill="none" stroke="currentColor" stroke-width="1.5" />
+      </svg>
+      Browse FitGirl
+    </button>
+  </nav>
+  <div class="right">
+    <div class="figures">
+      <span class="speed num">{formatSpeed(speed)}</span>
+      <span class="active num">{activeFiles} active</span>
+    </div>
+    <div class="actions">
     <button type="button" onclick={() => run(() => api.pause("all"))}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
         <rect x="3.5" y="3" width="3" height="10" fill="currentColor" />
@@ -44,6 +66,7 @@
       </svg>
       Settings
     </button>
+  </div>
   </div>
 </header>
 
@@ -75,12 +98,18 @@
     color: var(--text-muted);
   }
 
+  .right {
+    display: flex;
+    align-items: center;
+    gap: var(--sp-5);
+  }
+
   .actions {
     display: flex;
     gap: var(--sp-2);
   }
 
-  button {
+  .actions button {
     display: inline-flex;
     align-items: center;
     gap: var(--sp-2);
@@ -93,17 +122,17 @@
     transition: color var(--dur-fast) linear, border-color var(--dur-fast) linear;
   }
 
-  button:hover {
+  .actions button:hover {
     color: var(--text);
     border-color: var(--game);
   }
 
-  button[aria-pressed="true"] {
+  .actions button[aria-pressed="true"] {
     color: var(--text);
     border-color: var(--game);
   }
 
-  button svg {
+  .actions button svg {
     flex: none;
   }
 </style>

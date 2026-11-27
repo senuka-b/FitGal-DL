@@ -1,4 +1,5 @@
 // Keyboard shortcuts: maps a key press plus where focus sits to an action name.
+import type { View } from "./nav";
 
 /** What a key press asks the library window to do. */
 export type Shortcut = "paste" | "toggle" | "retry" | "remove" | "up" | "down" | "escape";
@@ -14,7 +15,7 @@ export interface KeyPress {
   alt: boolean;
   place: FocusPlace;
   dialogOpen: boolean;
-  view: "library" | "dashboard" | "settings" | "browse";
+  view: View;
 }
 
 /** Returns the shortcut a key press triggers, or `null` when it is not ours. */
