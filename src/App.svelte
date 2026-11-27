@@ -13,8 +13,9 @@
   import { pickSelection } from "./lib/selection";
   import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
   import { activeFileCount, primaryAction, showDeleteSwitch, totalSpeed } from "./lib/status";
-  import { linkCopyText, linksText } from "./lib/checks";
+  import { gameBulk, linkCopyText, linksText } from "./lib/checks";
   import { menuItems } from "./lib/menus";
+  import type { PaletteGame, PaletteItem } from "./lib/palette";
   import type { MenuItem, MenuTarget } from "./lib/menus";
   import { cornerOf, isMenuKey, runTextAction, suppressNativeMenu, textMenuAt } from "./lib/menuDom";
   import type { TextField } from "./lib/menuDom";
@@ -24,6 +25,7 @@
   import { selectStore } from "./lib/select.svelte";
   import { opensAtText } from "./lib/window";
   import FocusPanel from "./lib/components/FocusPanel.svelte";
+  import CommandPalette from "./lib/components/CommandPalette.svelte";
   import ErrorStrip from "./lib/components/ErrorStrip.svelte";
   import BrowseView from "./lib/components/BrowseView.svelte";
   import Dashboard from "./lib/components/Dashboard.svelte";
@@ -36,6 +38,7 @@
 
   let errorText = $state("");
   let pasteOpen = $state(false);
+  let paletteOpen = $state(false);
   let pasteDialog: PasteDialog | undefined = $state();
   /** The game the add dialog adds to; `null` starts a new game. */
   let addTo: { id: GameId; name: string } | null = $state(null);
@@ -195,6 +198,70 @@
     void pasteDialog?.openWith(url);
   }
 
+  /** The games for the palette, in the sidebar's order. Play follows the rule of the Play button; pause and resume the bulk rule. */
+  const paletteGames: PaletteGame[] = $derived(
+    queue.games.map((game) => {
+      const library = libraryStore.views[game.id];
+      const bulk = gameBulk([game]);
+      return {
+        id: game.id,
+        name: game.name,
+        canPlay: library?.install.state === "installed" && !library.playing,
+        canPause: bulk.pause,
+        canResume: bulk.start,
+      };
+    }),
+  );
+
+  /** Runs a palette row with the code the matching button already calls, then closes the palette. */
+  function runPaletteItem(item: PaletteItem): void {
+    paletteOpen = false;
+    if (item.kind === "fitgirl") {
+      view = "browse";
+      browseStore.search(item.query);
+    } else if (item.kind === "action") {
+      switch (item.action) {
+        case "games":
+          view = "dashboard";
+          break;
+        case "browse":
+          showBrowse();
+          break;
+        case "add":
+          openPaste(null);
+          break;
+        case "settings":
+          if (view !== "settings") toggleSettings();
+          break;
+        case "pause-all":
+          void run(() => api.pause("all"));
+          break;
+        case "resume-all":
+          void run(() => api.start("all"));
+          break;
+      }
+    } else {
+      const games = [item.gameId];
+      switch (item.action) {
+        case "open":
+          select(item.gameId);
+          break;
+        case "play":
+          void run(() => api.libraryPlay(item.gameId));
+          break;
+        case "folder":
+          void run(() => api.openFolder(item.gameId));
+          break;
+        case "pause":
+          void run(() => api.bulkAction("pause", { games }));
+          break;
+        case "resume":
+          void run(() => api.bulkAction("start", { games }));
+          break;
+      }
+    }
+  }
+
   /** The one keyboard listener: maps the key to a shortcut and performs it. */
   function onKeydown(event: KeyboardEvent): void {
     if (isMenuKey(event)) {
@@ -223,6 +290,9 @@
       event.preventDefault();
       flushSync(() => openPaste(null));
       void pasteDialog?.pasteClipboard();
+    } else if (shortcut === "palette") {
+      // Open only: a press while the palette is open never reaches here (it closes itself).
+      paletteOpen = true;
     } else if (shortcut === "escape") {
       // A menu or tooltip that already used this Escape keeps it.
       if (event.defaultPrevented) return;
@@ -493,6 +563,7 @@
         {run}
         settingsOpen={view === "settings"}
         onToggleSettings={toggleSettings}
+        onSearch={() => (paletteOpen = true)}
       />
       {#if errorText}
         <ErrorStrip message={errorText} onDismiss={() => (errorText = "")} />
@@ -528,6 +599,13 @@
       {/if}
     </main>
   </div>
+
+  <CommandPalette
+    open={paletteOpen}
+    games={paletteGames}
+    onRun={runPaletteItem}
+    onClose={() => (paletteOpen = false)}
+  />
 
   <PasteDialog
     bind:this={pasteDialog}

@@ -1,10 +1,11 @@
 <!-- Top bar of the main area: the My games and Browse FitGirl tabs on the left;
-     on the right the global speed, active file count, pause and resume all, and
-     the Settings toggle. -->
+     on the right the global speed, active file count, pause and resume all, the
+     Settings toggle and the search field look-alike that opens the palette. -->
 <script lang="ts">
   import * as api from "../api";
   import { formatSpeed } from "../format";
   import { activeTab, type View } from "../nav";
+  import { onMac } from "../platform";
   import type { Run } from "../ui";
 
   interface Props {
@@ -17,9 +18,10 @@
     run: Run;
     settingsOpen: boolean;
     onToggleSettings: () => void;
+    onSearch: () => void;
   }
 
-  let { view, onGames, onBrowse, speed, activeFiles, run, settingsOpen, onToggleSettings }: Props = $props();
+  let { view, onGames, onBrowse, speed, activeFiles, run, settingsOpen, onToggleSettings, onSearch }: Props = $props();
   const tab = $derived(activeTab(view));
 </script>
 
@@ -65,6 +67,14 @@
         <circle cx="6" cy="11" r="2" fill="none" stroke="currentColor" stroke-width="1.5" />
       </svg>
       Settings
+    </button>
+    <button type="button" class="search" aria-keyshortcuts={onMac ? "Meta+K" : "Control+K"} onclick={onSearch}>
+      <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
+        <circle cx="6.5" cy="6.5" r="4" fill="none" stroke="currentColor" stroke-width="1.5" />
+        <path d="M9.5 9.5L14 14" fill="none" stroke="currentColor" stroke-width="1.5" />
+      </svg>
+      Search
+      <kbd>{onMac ? "⌘K" : "Ctrl K"}</kbd>
     </button>
   </div>
   </div>
@@ -134,5 +144,23 @@
 
   .actions button svg {
     flex: none;
+  }
+
+  /* A quiet field: a recessed surface with a faint edge, not a button face. */
+  .actions button.search {
+    min-width: 180px;
+    background: var(--bg-sidebar);
+    border-color: var(--rule-strong);
+  }
+
+  .actions button.search:hover {
+    border-color: var(--game-edge);
+  }
+
+  .actions button.search kbd {
+    margin-left: auto;
+    font: inherit;
+    font-size: var(--fs-small);
+    color: var(--text-faint);
   }
 </style>
