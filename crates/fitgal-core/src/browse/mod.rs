@@ -5,8 +5,10 @@
 //! HTML-free types it produces.
 
 pub mod cache;
+pub mod lists;
 pub mod model;
 pub mod parse;
 
+pub use lists::{ListEntry, ListSource, MAX_LIST_ENTRIES, TopList, parse_lists};
 pub use model::{Block, BrowseImage, PostCard, PostDetail, Run, SearchPage, Section};
 pub use parse::{parse_post, upgrade_image_url};
