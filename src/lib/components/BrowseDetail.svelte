@@ -11,7 +11,8 @@
   import Cover from "./Cover.svelte";
 
   interface Props {
-    detail: PostDetail;
+    /** The post once it arrived; `null` while it is being fetched. */
+    detail: PostDetail | null;
     onBack: () => void;
     /** Opens the add dialog with this post's address. */
     onDownload: (url: string) => void;
@@ -19,16 +20,24 @@
 
   let { detail, onBack, onDownload }: Props = $props();
 
-  const card = $derived(detail.card);
-  const accent = $derived(gameAccent({ name: card.title }));
-  const facts = $derived(factRows(card));
-  const cover = $derived(card.cover ? (store.images[card.cover] ?? null) : null);
+  const accent = $derived(gameAccent({ name: detail?.card.title ?? "" }));
+  const facts = $derived(detail ? factRows(detail.card) : []);
+  const cover = $derived(detail?.card.cover ? (store.images[detail.card.cover] ?? null) : null);
+  /** The repack size, with a leading `from` split off to show on its own line. */
+  const size = $derived.by(() => {
+    const text = detail?.card.repack_size;
+    if (!text) return null;
+    const match = /^from\s+(.+)$/i.exec(text);
+    return match ? { from: true, text: match[1] } : { from: false, text };
+  });
 
   let back: HTMLButtonElement | undefined = $state();
 
-  onMount(() => {
-    back?.focus();
-    if (card.cover) void store.image(card.cover);
+  onMount(() => back?.focus());
+
+  $effect(() => {
+    const url = detail?.card.cover;
+    if (url) void store.image(url);
   });
 </script>
 
@@ -67,6 +76,21 @@
     </button>
   </div>
 
+  {#if detail === null}
+    <div class="scroll" aria-busy="true">
+      <header class="head" aria-hidden="true">
+        <div class="cover ghost"></div>
+        <div class="lines">
+          <div class="ghost line title"></div>
+          <div class="ghost line"></div>
+          <div class="ghost line"></div>
+          <div class="ghost line"></div>
+        </div>
+      </header>
+      <p class="sr-only" role="status">Opening post…</p>
+    </div>
+  {:else}
+  {@const card = detail.card}
   <div class="scroll">
     <header class="head">
       <div class="cover"><Cover name={card.title} variant="card" src={cover} /></div>
@@ -81,7 +105,15 @@
           </dl>
         {/if}
         {#if canDownload(detail)}
-          <button type="button" class="download" onclick={() => onDownload(card.url)}>Download</button>
+          <div class="buy">
+            {#if size}
+              <span class="size num">
+                {#if size.from}<small>from</small>{/if}
+                {size.text}
+              </span>
+            {/if}
+            <button type="button" class="download" onclick={() => onDownload(card.url)}>Download</button>
+          </div>
         {:else}
           <p class="nolinks" role="status">
             This post has no FuckingFast links, so it cannot be downloaded here.
@@ -132,6 +164,7 @@
       </div>
     {/if}
   </div>
+  {/if}
 </article>
 
 <style>
@@ -226,6 +259,32 @@
     color: var(--text);
   }
 
+  .buy {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--sp-4);
+  }
+
+  .size {
+    display: flex;
+    flex-direction: column;
+    font-family: var(--font-display);
+    font-size: 24px;
+    font-weight: 700;
+    letter-spacing: 0.04em;
+    line-height: 1.1;
+    color: var(--text);
+  }
+
+  .size small {
+    font-size: var(--fs-small);
+    font-weight: 400;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: var(--text-muted);
+  }
+
   .download {
     min-height: 40px;
     padding: var(--sp-2) var(--sp-5);
@@ -237,6 +296,55 @@
     text-transform: uppercase;
     color: var(--bg);
     background: var(--game);
+  }
+
+  /* Header placeholder while the post is fetched: a soft highlight sweeps across. */
+  .ghost {
+    position: relative;
+    overflow: hidden;
+    background: var(--bg-selected);
+  }
+
+  .ghost::after {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(
+      100deg,
+      transparent 30%,
+      color-mix(in srgb, var(--text) 8%, transparent) 50%,
+      transparent 70%
+    );
+    transform: translateX(-100%);
+    animation: shimmer 1.2s linear infinite;
+  }
+
+  @keyframes shimmer {
+    to {
+      transform: translateX(100%);
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .ghost::after {
+      animation: none;
+      display: none;
+    }
+  }
+
+  .lines {
+    display: grid;
+    gap: var(--sp-3);
+  }
+
+  .line {
+    height: 14px;
+    max-width: 40ch;
+  }
+
+  .line.title {
+    height: 32px;
+    max-width: 28ch;
   }
 
   .nolinks {
