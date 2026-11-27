@@ -223,7 +223,7 @@ describe("app and browse menus", () => {
     const items = labels(menuItems({ kind: "browse-post", detail: bare }, false));
     expect(items).not.toContain("Download…");
     expect(items).toEqual(["Back to results", "Copy page address"]);
-    const rich = { ...bare, files: ["https://fuckingfast.co/a"] } as PostDetail;
+    const rich = { ...bare, files: [{ name: "a", kind: "main", parts: 1, note: null }] } as PostDetail;
     expect(labels(menuItems({ kind: "browse-post", detail: rich }, false))[0]).toBe("Download…");
   });
 });

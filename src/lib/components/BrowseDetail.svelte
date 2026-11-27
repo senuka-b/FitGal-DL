@@ -156,7 +156,14 @@
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div class="names" role="region" aria-label="File names" tabindex="0">
             <ul>
-              {#each detail.files as file, index (index)}<li>{file}</li>{/each}
+              {#each detail.files as file, index (index)}
+                <li>
+                  <span class="file-name">{file.name}</span>
+                  {#if file.parts > 1}<span class="meta"> · {file.parts} parts</span>{/if}
+                  {#if file.kind !== "other"}<span class="meta"> · {file.kind}</span>{/if}
+                  {#if file.note}<span class="meta note">{file.note}</span>{/if}
+                </li>
+              {/each}
             </ul>
           </div>
         </details>
@@ -402,5 +409,13 @@
   .names ul {
     margin: 0;
     padding: 0 0 0 1.8em;
+  }
+
+  .meta {
+    color: var(--text-muted);
+  }
+
+  .note {
+    display: block;
   }
 </style>

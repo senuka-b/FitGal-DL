@@ -7,12 +7,15 @@
 //! model. Size limits (text per node, blocks per post, spoiler depth, walk depth)
 //! bound what a hostile body can cost.
 
+use std::collections::HashMap;
+
 use scraper::{CaseSensitivity, ElementRef, Html, Node, Selector};
 use url::Url;
 
-use super::model::{Block, PostCard, PostDetail, Run, Section};
+use super::model::{Block, PostCard, PostDetail, PostFile, Run, Section};
 use crate::import::post::{post_links, post_paste_link};
 use crate::links::parse_link;
+use crate::repack::group_files;
 
 /// The longest text node kept, in characters; the rest is cut.
 const MAX_TEXT_CHARS: usize = 20_000;
@@ -74,17 +77,80 @@ pub fn parse_post(link: &str, title_html: &str, date: &str, content_html: &str) 
     };
 
     let (sections, screenshots) = read_sections(root, facts_paragraph, base.as_ref());
+    let files: Vec<PostFile> = read_files(content_html, &sections);
     PostDetail {
         card,
         sections,
         screenshots,
-        files: post_links(content_html)
-            .iter()
-            .filter_map(|raw| parse_link(raw).ok())
-            .map(|parsed| parsed.filename().to_string())
-            .collect(),
+        files,
         has_paste: post_paste_link(content_html).is_some(),
     }
+}
+
+/// The post's real files: the `fuckingfast.co` file names folded into groups,
+/// each with its note from the `Selective Download` list when there is one.
+fn read_files(content_html: &str, sections: &[Section]) -> Vec<PostFile> {
+    let names: Vec<String> = post_links(content_html)
+        .iter()
+        .filter_map(|raw| parse_link(raw).ok())
+        .map(|parsed| parsed.filename().to_string())
+        .collect();
+    let name_refs: Vec<&str> = names.iter().map(String::as_str).collect();
+    let notes: HashMap<String, String> = selective_notes(sections);
+
+    group_files(&name_refs)
+        .into_iter()
+        .map(|group| PostFile {
+            note: notes.get(&group.name.to_lowercase()).cloned(),
+            parts: u32::try_from(group.members.len()).unwrap_or(u32::MAX),
+            name: group.name,
+            kind: group.kind,
+        })
+        .collect()
+}
+
+/// Notes from every `Selective Download` heading or spoiler: lower-cased file
+/// name -> the text in brackets after it. Items without brackets are skipped.
+fn selective_notes(sections: &[Section]) -> HashMap<String, String> {
+    let mut notes: HashMap<String, String> = HashMap::new();
+    for section in sections {
+        let under_heading: bool = section.heading.as_deref().is_some_and(is_selective_title);
+        collect_notes(&section.blocks, under_heading, &mut notes);
+    }
+    notes
+}
+
+/// True for the title of the list that explains the optional files.
+fn is_selective_title(title: &str) -> bool {
+    title.to_lowercase().contains("selective download")
+}
+
+/// Walks `blocks` (and the spoilers inside) and reads the list items found
+/// where `inside` is true, or inside a spoiler titled `Selective Download`.
+fn collect_notes(blocks: &[Block], inside: bool, notes: &mut HashMap<String, String>) {
+    for block in blocks {
+        match block {
+            Block::List { items, .. } if inside => {
+                for item in items {
+                    let text: String = item.iter().map(|run| run.text.as_str()).collect();
+                    if let Some((name, note)) = note_of(&text) {
+                        notes.insert(name.to_lowercase(), note.to_string());
+                    }
+                }
+            }
+            Block::Spoiler { title, blocks } => {
+                collect_notes(blocks, inside || is_selective_title(title), notes);
+            }
+            _ => {}
+        }
+    }
+}
+
+/// Splits `name (note)` into the name and the text in brackets.
+fn note_of(item: &str) -> Option<(&str, &str)> {
+    let (name, rest) = item.trim().split_once(char::is_whitespace)?;
+    let note: &str = rest.trim().strip_prefix('(')?.strip_suffix(')')?.trim();
+    (!note.is_empty()).then_some((name, note))
 }
 
 /// Reads a whole post page (the HTML the site serves at the post's address)
@@ -702,6 +768,7 @@ mod tests {
 
     use super::*;
     use crate::browse::model::{Block, PostDetail};
+    use crate::repack::FileKind;
 
     const FIXTURE: &str = include_str!("../../tests/fixtures/browse-search.json");
     const SITE: &str = "https://fitgirl-repacks.site/x/";
@@ -786,12 +853,53 @@ mod tests {
     #[test]
     fn witcher_files_and_paste_match_the_import_reader() {
         let detail = fixture_post(2);
-        assert_eq!(detail.files.len(), 4);
-        assert!(detail.files[0].ends_with(".part01.rar"));
+        assert_eq!(detail.files.len(), 1);
+        assert_eq!(detail.files[0].kind, FileKind::Main);
+        assert_eq!(detail.files[0].parts, 4);
         assert!(detail.has_paste);
         let reka = fixture_post(1);
         assert_eq!(reka.files.len(), 1);
+        assert_eq!(reka.files[0].parts, 1);
         assert!(!reka.has_paste);
+    }
+
+    /// A post body with two optional files, a two-part main file and a
+    /// `Selective Download` spoiler listing them.
+    fn selective_post(bonus_in_list: &str) -> PostDetail {
+        let tag = "_--_fitgirl-repacks.site_--_";
+        let body = format!(
+            "<p><a href=\"https://fuckingfast.co/a#fg-optional-bonus-content.bin\">one</a></p>\
+             <p><a href=\"https://fuckingfast.co/b#fg-optional-czech.bin\">two</a></p>\
+             <p><a href=\"https://fuckingfast.co/c#G{tag}.part01.rar\">three</a></p>\
+             <p><a href=\"https://fuckingfast.co/d#G{tag}.part02.rar\">four</a></p>\
+             <div class=\"su-spoiler\"><div class=\"su-spoiler-title\">Selective Download</div>\
+             <div class=\"su-spoiler-content\"><ul>\
+             <li>{bonus_in_list}\
+             <li>&#8212;&#8211; Languages with voiceovers\
+             <li>fg-optional-czech.bin</ul></div></div>"
+        );
+        parse(&body)
+    }
+
+    #[test]
+    fn selective_download_notes_attach_to_files() {
+        let detail = selective_post("fg-optional-bonus-content.bin (OSTs, ArtBook, Comic, Guide)");
+        assert_eq!(detail.files.len(), 3);
+        let bonus = &detail.files[0];
+        assert_eq!(bonus.kind, FileKind::Optional);
+        assert_eq!(bonus.note.as_deref(), Some("OSTs, ArtBook, Comic, Guide"));
+        let czech = &detail.files[1];
+        assert_eq!(czech.note, None);
+        let main = &detail.files[2];
+        assert_eq!(main.kind, FileKind::Main);
+        assert_eq!(main.parts, 2);
+        assert_eq!(main.note, None);
+    }
+
+    #[test]
+    fn notes_match_case_insensitively() {
+        let detail = selective_post("FG-Optional-Bonus-Content.BIN (x)");
+        assert_eq!(detail.files[0].note.as_deref(), Some("x"));
     }
 
     #[test]
@@ -1122,7 +1230,8 @@ mod tests {
             detail.card.cover.as_deref(),
             Some("https://i1.imageban.ru/out/2023/12/07/4045364e148cf4383f193e18b5bf405c.jpg")
         );
-        assert_eq!(detail.files.len(), 2);
+        assert_eq!(detail.files.len(), 1);
+        assert_eq!(detail.files[0].parts, 2);
     }
 
     #[test]
