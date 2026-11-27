@@ -92,8 +92,12 @@
       <button type="button" class="tool" onclick={() => selectStore.setAllGames(order, tickState !== "all")}>
         {tickState === "all" ? "SELECT NONE" : "SELECT ALL"}
       </button>
-      <button type="button" class="tool" disabled={!bulk.pause} onclick={() => bulkRun("pause")}>PAUSE</button>
-      <button type="button" class="tool" disabled={!bulk.start} onclick={() => bulkRun("start")}>RESUME</button>
+      {#if bulk.pause}
+        <button type="button" class="tool" onclick={() => bulkRun("pause")}>PAUSE</button>
+      {/if}
+      {#if bulk.start}
+        <button type="button" class="tool" onclick={() => bulkRun("start")}>RESUME</button>
+      {/if}
       <button
         type="button"
         class="tool danger"
