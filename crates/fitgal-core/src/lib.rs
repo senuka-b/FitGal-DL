@@ -16,6 +16,7 @@ pub mod import;
 pub mod library;
 pub mod links;
 pub mod queue;
+pub mod repack;
 pub mod resolve;
 pub mod store;
 pub mod trust;

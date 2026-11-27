@@ -668,10 +668,10 @@ fn href_value_at(text: &str, start: usize) -> (&str, usize) {
 }
 
 /// The tag the site puts between a game name and `.partNN.rar`.
-const SITE_TAG: &str = "_--_fitgirl-repacks.site_--_";
+pub(crate) const SITE_TAG: &str = "_--_fitgirl-repacks.site_--_";
 
 /// The same tag when it opens the file name, so it has no leading `_`.
-const SITE_TAG_AT_START: &str = "fitgirl-repacks.site_--_";
+pub(crate) const SITE_TAG_AT_START: &str = "fitgirl-repacks.site_--_";
 
 /// The game name from a file that carries the site tag, or `None` for any other file.
 ///
