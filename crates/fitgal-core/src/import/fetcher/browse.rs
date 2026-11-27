@@ -144,7 +144,7 @@ struct Fetched {
 
 impl PageFetcher {
     /// One page of the site's search, or of the latest posts when `query` is
-    /// empty.
+    /// empty. A query is ordered by relevance, the latest posts by date.
     ///
     /// The query is trimmed and cut to 100 characters. `page` starts at 1 and
     /// is at most 500, else `NotFound`. Posts that are not games (digests) are
@@ -241,7 +241,9 @@ impl PageFetcher {
         {
             let mut pairs = url.query_pairs_mut();
             if !query.is_empty() {
-                pairs.append_pair("search", &query);
+                pairs
+                    .append_pair("search", &query)
+                    .append_pair("orderby", "relevance");
             }
             pairs
                 .append_pair("per_page", PER_PAGE)
