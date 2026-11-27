@@ -201,6 +201,12 @@ export interface FetchedPage {
   error?: string;
 }
 
+/** What `fetch_page` returns: the page's links and, for a post page, its card. */
+export interface PageReply {
+  page: FetchedPage;
+  card: PostCard | null;
+}
+
 /** One game's worth of accepted links. */
 export interface BatchGroup {
   release: string | null;
@@ -360,7 +366,7 @@ export function readClipboard(): Promise<string> {
 export const snapshot = (): Promise<QueueSnapshot> => invoke("snapshot");
 export const parseLinks = (text: string, pages: FetchedPage[]): Promise<ParseResult> =>
   invoke("parse_links", { text, pages });
-export const fetchPage = (url: string): Promise<FetchedPage> => invoke("fetch_page", { url });
+export const fetchPage = (url: string): Promise<PageReply> => invoke("fetch_page", { url });
 export const browseSearch = (query: string, page: number): Promise<SearchPage> =>
   invoke("browse_search", { query, page });
 export const browseList = (list: TopList, page: number): Promise<ListPage> =>

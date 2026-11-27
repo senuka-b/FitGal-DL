@@ -17,6 +17,7 @@ use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 use super::loopback_only;
 
 const SEARCH_JSON: &str = include_str!("../fixtures/browse-search.json");
+const POST_PAGE: &str = include_str!("../fixtures/post-page.html");
 const POSTS_PATH: &str = "/wp-json/wp/v2/posts";
 const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 1, 2, 3];
 
@@ -428,12 +429,21 @@ async fn fetch_post_after_a_search_makes_no_request() {
         .mount(&server)
         .await;
     let fetcher: PageFetcher = fetcher_for(&server);
-    fetcher.search("", 1).await.unwrap();
+    let searched = fetcher.search("", 1).await.unwrap();
     let witcher: Url =
         Url::parse("https://fitgirl-repacks.site/the-witcher-3-wild-hunt-remastered/").unwrap();
-    let links: Vec<String> = fetcher.fetch(&witcher).await.unwrap();
-    assert_eq!(links.len(), 4);
-    assert!(links[0].starts_with("https://fuckingfast.co/"));
+    let page = fetcher.fetch(&witcher).await.unwrap();
+    assert_eq!(page.links.len(), 4);
+    assert!(page.links[0].starts_with("https://fuckingfast.co/"));
+    let searched = searched
+        .hits
+        .iter()
+        .find(|card| card.url == witcher.as_str());
+    assert_eq!(
+        page.card.map(|card| card.title),
+        searched.map(|card| card.title.clone())
+    );
+    assert!(searched.is_some());
 }
 
 #[tokio::test]
@@ -678,8 +688,40 @@ async fn fetch_post_of_an_unsearched_address_makes_one_page_request() {
         .mount(&server)
         .await;
     let url: Url = Url::parse(&format!("{}/game/", server.uri())).unwrap();
-    let links: Vec<String> = fetcher_for(&server).fetch(&url).await.unwrap();
+    let links: Vec<String> = fetcher_for(&server).fetch(&url).await.unwrap().links;
     assert_eq!(links, vec!["https://fuckingfast.co/aaa111#one.rar"]);
+}
+
+#[tokio::test]
+async fn the_cover_of_an_imported_page_can_be_fetched() {
+    let server = MockServer::start().await;
+    let port: u16 = server.address().port();
+    let page: String = POST_PAGE.replace(
+        "https://i1.imageban.ru",
+        &format!("http://127.0.0.1:{port}"),
+    );
+    Mock::given(method("GET"))
+        .and(path("/game/"))
+        .respond_with(ResponseTemplate::new(200).set_body_string(page))
+        .mount(&server)
+        .await;
+    let fetcher: PageFetcher = fetcher_for(&server);
+    let url: Url = Url::parse(&format!("{}/game/", server.uri())).unwrap();
+    let card = fetcher.fetch(&url).await.unwrap().card.unwrap();
+    let cover: Url = Url::parse(card.cover.as_deref().unwrap()).unwrap();
+    assert_eq!(cover.scheme(), "https");
+    // The cover is registered, so it passes the registry and the check; the
+    // request then fails because the mock server speaks plain `http`.
+    assert_eq!(
+        fetcher.image(&cover).await.unwrap_err(),
+        ImportError::Network
+    );
+    // An address the page did not name is still refused.
+    let other: Url = Url::parse(&format!("https://127.0.0.1:{port}/other.png")).unwrap();
+    assert!(matches!(
+        fetcher.image(&other).await,
+        Err(ImportError::Untrusted { .. })
+    ));
 }
 
 #[tokio::test]
