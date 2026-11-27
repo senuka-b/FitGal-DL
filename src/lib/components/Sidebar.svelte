@@ -1,5 +1,5 @@
-<!-- Library sidebar: brand row with the collapse toggle, the Dashboard entry, one
-     entry per game, and the paste button. Collapsed, it is a narrow rail of cover tiles. -->
+<!-- Library sidebar: brand row with the collapse toggle, one entry per game, and
+     the paste button. Collapsed, it is a narrow rail of cover tiles. -->
 <script lang="ts">
   import type { GameId, GameView } from "../api";
   import { gameAccent } from "../color";
@@ -20,12 +20,6 @@
     opensAt: string | null;
     onSelect: (id: GameId) => void;
     onPaste: () => void;
-    /** Whether the Dashboard is the open view. */
-    dashboardOpen: boolean;
-    onDashboard: () => void;
-    /** Whether the Browse view is open. */
-    browseOpen: boolean;
-    onBrowse: () => void;
     /** Drawn as a narrow rail: no names, tiles and bars only. */
     collapsed: boolean;
     onToggleCollapsed: () => void;
@@ -38,10 +32,6 @@
     opensAt,
     onSelect,
     onPaste,
-    dashboardOpen,
-    onDashboard,
-    browseOpen,
-    onBrowse,
     collapsed,
     onToggleCollapsed,
   }: Props = $props();
@@ -92,42 +82,6 @@
       onclick={onToggleCollapsed}
     >
       <span class="panel-mark" aria-hidden="true"></span>
-    </button>
-  </div>
-
-  <div class="dash-row">
-    <button
-      type="button"
-      class="dash"
-      class:selected={dashboardOpen}
-      aria-pressed={dashboardOpen}
-      aria-label="Dashboard"
-      title="Dashboard"
-      onclick={onDashboard}
-    >
-      {#if collapsed}
-        <span class="grid-mark" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-      {:else}
-        <span class="name">Dashboard</span>
-      {/if}
-    </button>
-  </div>
-
-  <div class="dash-row">
-    <button
-      type="button"
-      class="dash"
-      class:selected={browseOpen}
-      aria-pressed={browseOpen}
-      aria-label="Browse"
-      title="Browse"
-      onclick={onBrowse}
-    >
-      {#if collapsed}
-        <span class="search-mark" aria-hidden="true"></span>
-      {:else}
-        <span class="name">Browse</span>
-      {/if}
     </button>
   </div>
 
@@ -420,89 +374,6 @@
     bottom: 0;
     width: 4px;
     background: currentColor;
-  }
-
-  /* The Dashboard entry: a plain full-width row, selected with a neutral stripe. */
-  .dash-row {
-    padding: 0 6px;
-  }
-
-  .dash {
-    position: relative;
-    display: flex;
-    align-items: center;
-    width: 100%;
-    min-height: 32px;
-    padding: var(--sp-1) calc(var(--sp-4) - 6px);
-    color: var(--text-muted);
-    box-shadow: inset 0 0 0 1px transparent;
-    transition:
-      color var(--dur-fast) linear,
-      background-color var(--dur-fast) linear,
-      box-shadow var(--dur-mid) var(--ease-out);
-  }
-
-  .collapsed .dash {
-    justify-content: center;
-    padding-inline: 0;
-  }
-
-  .dash .name {
-    color: inherit;
-  }
-
-  .dash:hover {
-    color: var(--text);
-    background: var(--bg-selected);
-  }
-
-  .dash.selected {
-    color: var(--text);
-    background: var(--bg-selected);
-    box-shadow: inset 0 0 0 1px var(--text-faint);
-  }
-
-  .dash.selected::before {
-    content: "";
-    position: absolute;
-    left: 0;
-    top: 0;
-    bottom: 0;
-    width: 3px;
-    background: var(--text-muted);
-  }
-
-  /* Four small squares: the rail's mark for the Dashboard. */
-  .grid-mark {
-    display: grid;
-    grid-template-columns: repeat(2, 5px);
-    gap: 2px;
-  }
-
-  .grid-mark i {
-    height: 5px;
-    background: currentColor;
-  }
-
-  /* A magnifier drawn in CSS: the lens and its handle. */
-  .search-mark {
-    position: relative;
-    width: 12px;
-    height: 12px;
-    border: 2px solid currentColor;
-    border-radius: 50%;
-  }
-
-  .search-mark::after {
-    content: "";
-    position: absolute;
-    left: 8px;
-    top: 8px;
-    width: 6px;
-    height: 2px;
-    background: currentColor;
-    transform-origin: 0 50%;
-    transform: rotate(45deg);
   }
 
   /* Rail entries: the tile over its thin bar, centred. */

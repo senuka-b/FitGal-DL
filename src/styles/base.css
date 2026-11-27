@@ -102,6 +102,51 @@ button.secondary:disabled {
   color: var(--text-faint);
 }
 
+/* Tabs (header, and the sub-tabs of other views): display face, muted until
+   current. The current tab is --text with a 3px --text bar under it. Mark it
+   with aria-current="page" (links) or aria-selected="true" (tablist). */
+.tabs {
+  display: flex;
+  align-items: stretch;
+  gap: var(--sp-4);
+}
+
+.tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  min-height: 32px;
+  padding: var(--sp-1) 0;
+  font-family: var(--font-display);
+  font-size: 16px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--text-muted);
+  transition: color var(--dur-fast) linear;
+}
+
+.tab:hover,
+.tab[aria-current="page"],
+.tab[aria-selected="true"] {
+  color: var(--text);
+}
+
+.tab[aria-current="page"]::after,
+.tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 3px;
+  background: var(--text);
+}
+
+.tab svg {
+  flex: none;
+}
+
 /* WebKitGTK gives a native checkbox a very wide intrinsic size, which pushes
    its label to the far side of a flex row. A fixed box keeps it next to it. */
 input[type="checkbox"] {
