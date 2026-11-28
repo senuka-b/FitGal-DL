@@ -8,6 +8,7 @@
 
 Paste the links (or a FitGirl page), walk away, and come back to an extracted, checked, installed game you can start from a library.
 
+[![Website](https://img.shields.io/badge/website-fitgal.senuka.dev-7fd6c2?style=flat-square)](https://fitgal.senuka.dev/)
 [![Release](https://img.shields.io/github/v/release/senuka-b/FitGal-DL?style=flat-square&color=7fd6c2&label=release)](https://github.com/senuka-b/FitGal-DL/releases/latest)
 [![CI](https://img.shields.io/github/actions/workflow/status/senuka-b/FitGal-DL/ci.yml?branch=develop&style=flat-square&label=CI)](https://github.com/senuka-b/FitGal-DL/actions/workflows/ci.yml)
 [![Downloads](https://img.shields.io/github/downloads/senuka-b/FitGal-DL/total?style=flat-square&color=e0a84a)](https://github.com/senuka-b/FitGal-DL/releases)
@@ -35,14 +36,14 @@ A FitGirl repack is often 20–100 `.partNN.rar` files on `fuckingfast.co`. Ever
 **Downloading**
 - **One batch = one game.** Paste links (plain text, bullets or HTML), a FitGirl post URL, or a `paste.fitgirl-repacks.site` link. Inputs that belong together become one game folder.
 - **Pick what you need.** A review screen lists the real repack files (a file of several parts is one row), with *Skip optional files* for `fg-optional-*` extras.
-- **Cloudflare handled for you.** Links are resolved through your installed Chromium-family browser over the DevTools protocol; when a check needs a human, the game says *waiting for you*.
+- **Cloudflare handled for you.** Links are resolved through your installed Chromium-family browser over the DevTools protocol (on Windows: Chrome, then Edge, then Brave, and Edge ships with Windows); when a check needs a human, the game says *waiting for you*.
 - **Robust transfers.** Resume with HTTP ranges, size checks, retries with backoff, crash-safe state (a power cut never produces a false *Done*), 1–8 files at once, adjustable live.
 - **Scheduled downloads.** Give a game to a nightly window (for example 01:00–07:00, crossing midnight is fine) and it starts and pauses itself.
 
 **After the download**
-- **Extraction** with 7-Zip or unrar, password prompts, and optional archive cleanup.
-- **MD5 check** of the repack's own lists with progress and cancel, then **Ready to install** runs `setup.exe` (through Wine or Proton on Linux).
-- **Library and launcher.** Executable detection, Play, play-time tracking, covers taken from the FitGirl page, per-game run settings (runner, own prefix, launch options) and automatic Proton/Wine detection.
+- **Extraction** with 7-Zip or unrar/UnRAR (7-Zip on `PATH` or in `Program Files\7-Zip` on Windows, `7z`/`7zz` on Linux), password prompts, and optional archive cleanup.
+- **MD5 check** of the repack's own lists with progress and cancel, then **Ready to install** runs `setup.exe`: directly on Windows, through Wine or Proton on Linux.
+- **Library and launcher.** Executable detection, Play, play-time tracking, covers taken from the FitGirl page, and per-game run settings (runner, own prefix, launch options). Games start natively on Windows; on Linux, Proton and Wine are detected automatically.
 - **Bring your existing games.** Add games already on disk by their `.exe`, by scanning a folder, or by dropping either on the window. *Look up* can ask Steam for the right launch program. Their folders are never written or deleted.
 
 **Finding games**
@@ -82,20 +83,23 @@ Download the latest build from **[Releases](https://github.com/senuka-b/FitGal-D
 
 | Platform | File |
 |---|---|
-| Windows 10/11 x64 | `FitGal-DL_<version>_x64-setup.exe` or `.msi` |
-| Linux x64 (Debian/Ubuntu) | `FitGal-DL_<version>_amd64.deb` |
-| Linux x64 (any distro) | `FitGal-DL_<version>_amd64.AppImage` |
+| Windows 10/11 x64 | `FitGal-DL_<version>_x64-setup.exe` (NSIS installer) or `FitGal-DL_<version>_x64_en-US.msi` |
+| Linux x86_64, any distro | `FitGal-DL_<version>_amd64.AppImage` |
+| Linux x86_64, Debian/Ubuntu | `FitGal-DL_<version>_amd64.deb` |
+| Linux x86_64, Fedora/openSUSE | `FitGal-DL-<version>-1.x86_64.rpm` |
 
-Builds are not code-signed yet, so Windows SmartScreen may warn on first start.
+Builds are not code-signed yet. On Windows, SmartScreen may warn on first start: choose **More info**, then **Run anyway**. On Linux, install the `.deb` or `.rpm`, or mark the `.AppImage` executable.
 
 ### What it needs on your machine
 
-| Needed for | Requirement |
-|---|---|
-| Resolving links | A Chromium-family browser: Chrome, Chromium, Edge or Brave |
-| Extraction | 7-Zip (`7z`/`7zz`), or `unrar` for `.rar` only |
-| Linux runtime | WebKitGTK 4.1 (preinstalled on most desktops) |
-| Installing and playing on Linux | Wine or Proton (Steam's Proton installs are found automatically) |
+Windows 10/11 and Linux are both primary targets with the same features.
+
+| Needed for | Windows 10/11 x64 | Linux x86_64 |
+|---|---|---|
+| Resolving links | Chrome, then Edge, then Brave. Edge ships with Windows, so nothing extra is needed | A Chromium-family browser: Chrome, Chromium, Edge or Brave |
+| Extraction | 7-Zip on `PATH` or in `Program Files\7-Zip` (also the x86 folder); for `.rar` only, `UnRAR.exe` or the WinRAR folder also works | 7-Zip (`7z`/`7zz`), or `unrar` for `.rar` only |
+| Installing and playing | `setup.exe` and the games run natively | Wine or Proton (Steam's Proton installs are found automatically) |
+| Runtime | WebView2 (preinstalled on Windows 10/11) | WebKitGTK 4.1 (preinstalled on most desktops) |
 
 ## Privacy
 
@@ -103,7 +107,7 @@ No telemetry, no accounts. The app talks only to `fuckingfast.co` and its downlo
 
 ## Build from source
 
-Prerequisites: Rust (stable), Node.js 22+, pnpm, and the [Tauri 2 system dependencies](https://v2.tauri.app/start/prerequisites/) for your OS.
+Prerequisites: Rust (stable), Node.js 22+, pnpm, and the [Tauri 2 prerequisites](https://v2.tauri.app/start/prerequisites/) for your OS: on Windows, the Microsoft C++ Build Tools ("Desktop development with C++") and WebView2 (preinstalled on Windows 10/11); on Linux, the WebKitGTK 4.1 development packages.
 
 ```sh
 git clone https://github.com/senuka-b/FitGal-DL.git
