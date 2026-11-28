@@ -208,12 +208,12 @@
     const hit = key && found[key];
     if (hit) {
       btn.href = hit.browser_download_url;
-      label.textContent = os === "win" ? "Download for Windows" : "Download for Linux";
-      meta.textContent = ver + " · " + (os === "win" ? ".exe installer" : "AppImage") + " · " + mb(hit.size) + " · no account";
+      label.textContent = os === "win" ? "Download for Windows" : "Download for Linux (.AppImage)";
+      meta.textContent = "Free and open source. Windows 10/11 and Linux. The " + (os === "win" ? "installer" : "AppImage") + " is " + mb(hit.size) + " (" + ver + ").";
     } else if (ver) {
       btn.href = "#download";
       label.textContent = "Download " + ver;
-      meta.textContent = ver + " · Windows 10/11 x64 · Linux x64 · no account";
+      meta.textContent = "Free and open source. Windows 10/11 and Linux. Latest is " + ver + ".";
     }
   };
 
