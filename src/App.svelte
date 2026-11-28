@@ -12,6 +12,7 @@
   import { Queue } from "./lib/queue.svelte";
   import { browseStore } from "./lib/browse.svelte";
   import { libraryStore, startLibrary, syncCovers } from "./lib/library.svelte";
+  import { isLocal } from "./lib/library";
   import { pickSelection } from "./lib/selection";
   import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
   import { activeFileCount, primaryAction, showDeleteSwitch, totalSpeed } from "./lib/status";
@@ -659,6 +660,7 @@
   <RemoveDialog
     request={removeRequest}
     liveGames={queue.games.map((game) => game.id)}
+    localGames={queue.games.filter(isLocal).map((game) => game.id)}
     {run}
     onClose={() => (removeRequest = null)}
   />
