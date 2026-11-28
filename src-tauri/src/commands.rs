@@ -508,20 +508,32 @@ pub async fn set_settings(
     state.settings.set(settings).await
 }
 
-/// Opens a game's folder in the file manager, creating it if needed.
+/// Opens a game's folder in the file manager, creating it if needed. A game
+/// added from disk opens the library's install folder (the one the user can
+/// change) and never creates anything: its files are not ours to write.
 #[tauri::command]
 pub async fn open_folder(
     app: AppHandle,
     state: State<'_, AppState>,
     game_id: GameId,
 ) -> Result<(), AppError> {
-    let queue: QueueSnapshot = state.queue.snapshot().await?;
-    let folder: PathBuf = queue
-        .games
-        .into_iter()
-        .find(|game| game.id == game_id)
-        .map(|game| game.folder)
-        .ok_or_else(|| AppError::new("game_not_found", "That game is no longer in the queue."))?;
+    let game: GameView = find_game(&state, game_id)
+        .await
+        .map_err(|_| AppError::new("game_not_found", "That game is no longer in the queue."))?;
+    let local: bool = matches!(game.origin, Some(Origin::Local));
+    let mut folder: PathBuf = game.folder;
+    if local {
+        let install: Option<PathBuf> = state
+            .library
+            .snapshot()
+            .await?
+            .into_iter()
+            .find(|view| view.game == game_id)
+            .and_then(|view| view.install_folder);
+        if let Some(install) = install {
+            folder = install;
+        }
+    }
     let open_failed = |error: &dyn std::fmt::Display| {
         tracing::warn!(%error, "could not open the game folder");
         AppError::new(
@@ -530,11 +542,13 @@ pub async fn open_folder(
         )
     };
 
-    let to_create: PathBuf = folder.clone();
-    tauri::async_runtime::spawn_blocking(move || std::fs::create_dir_all(to_create))
-        .await
-        .map_err(|error| open_failed(&error))?
-        .map_err(|error| open_failed(&error))?;
+    if !local {
+        let to_create: PathBuf = folder.clone();
+        tauri::async_runtime::spawn_blocking(move || std::fs::create_dir_all(to_create))
+            .await
+            .map_err(|error| open_failed(&error))?
+            .map_err(|error| open_failed(&error))?;
+    }
     // The opener API takes a string, so a path that is not valid UTF-8 is
     // refused rather than silently changed.
     let path: &str = folder
@@ -816,6 +830,20 @@ async fn add_local_game_with(
     input: &LocalGameInput,
 ) -> Result<GameId, AppError> {
     let name: String = validate_local_game(input)?;
+    // The queue refuses a folder another game's download uses; the library
+    // knows the install folders too.
+    let installs: Vec<PathBuf> = library
+        .snapshot()
+        .await?
+        .into_iter()
+        .filter_map(|view| view.install_folder)
+        .collect();
+    if overlaps_any(&input.folder, &installs) {
+        return Err(AppError::new(
+            "folder_in_use",
+            "Another game already uses this folder.",
+        ));
+    }
     let id: GameId = queue
         .add_local_game(name.clone(), input.folder.clone())
         .await?;
@@ -888,17 +916,46 @@ fn canonical_or_same(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
 }
 
-/// Scans `root` for games and marks the ones whose folder is `game_folders`'
-/// (compared as canonical paths). Reads the disk.
-fn scan_with_known(root: &Path, game_folders: &[PathBuf]) -> Vec<ScanCandidate> {
-    let used: HashSet<PathBuf> = game_folders
-        .iter()
-        .map(|folder| canonical_or_same(folder))
+/// Whether `folder` equals, contains or sits inside one of `used` (compared as
+/// canonical paths).
+fn overlaps_any(folder: &Path, used: &[PathBuf]) -> bool {
+    let wanted: PathBuf = canonical_or_same(folder);
+    used.iter().any(|other| {
+        let other: PathBuf = canonical_or_same(other);
+        other.starts_with(&wanted) || wanted.starts_with(&other)
+    })
+}
+
+/// Every folder a game of My games uses: the queue's game folders and the
+/// library's install folders.
+async fn used_folders(
+    queue: &QueueHandle,
+    library: &fitgal_core::library::LibraryHandle,
+) -> Result<Vec<PathBuf>, AppError> {
+    let mut folders: Vec<PathBuf> = queue
+        .snapshot()
+        .await?
+        .games
+        .into_iter()
+        .map(|game| game.folder)
         .collect();
+    folders.extend(
+        library
+            .snapshot()
+            .await?
+            .into_iter()
+            .filter_map(|view| view.install_folder),
+    );
+    Ok(folders)
+}
+
+/// Scans `root` for games and marks the ones whose folder overlaps one of
+/// `game_folders` (equal, containing or inside). Reads the disk.
+fn scan_with_known(root: &Path, game_folders: &[PathBuf]) -> Vec<ScanCandidate> {
     discover::scan_folder(root)
         .into_iter()
         .map(|candidate| ScanCandidate {
-            known: used.contains(&canonical_or_same(&candidate.folder)),
+            known: overlaps_any(&candidate.folder, game_folders),
             name: candidate.name,
             folder: candidate.folder,
             exes: candidate.exes,
@@ -906,22 +963,15 @@ fn scan_with_known(root: &Path, game_folders: &[PathBuf]) -> Vec<ScanCandidate> 
         .collect()
 }
 
-/// Finds the games in a folder, offline. A candidate whose folder a game in
-/// My games already uses is flagged `known`.
+/// Finds the games in a folder, offline. A candidate whose folder overlaps
+/// one a game in My games uses is flagged `known`.
 #[tauri::command]
 pub async fn scan_folder(
     state: State<'_, AppState>,
     path: PathBuf,
 ) -> Result<Vec<ScanCandidate>, AppError> {
     require_full_path(&path)?;
-    let game_folders: Vec<PathBuf> = state
-        .queue
-        .snapshot()
-        .await?
-        .games
-        .into_iter()
-        .map(|game| game.folder)
-        .collect();
+    let game_folders: Vec<PathBuf> = used_folders(&state.queue, &state.library).await?;
     run_blocking(move || scan_with_known(&path, &game_folders)).await
 }
 
@@ -934,12 +984,18 @@ pub struct FolderForExe {
     pub folder: PathBuf,
     /// Likely programs to start; the picked one first.
     pub exes: Vec<PathBuf>,
+    /// A game in My games already uses this folder, or one next to it.
+    pub known: bool,
 }
 
 /// The folder of a picked `.exe` (walking up out of `bin`-like folders), its
-/// name, and its ranked programs with the picked one first. Reads the disk.
-fn folder_for_exe(exe: &Path) -> Result<FolderForExe, AppError> {
+/// name, and its ranked programs with the picked one first. `used` are the
+/// folders games already have. Reads the disk.
+fn folder_for_exe(exe: &Path, used: &[PathBuf]) -> Result<FolderForExe, AppError> {
     require_full_path(exe)?;
+    if exe.is_dir() {
+        return Err(AppError::new("invalid_path", "Pick a program file."));
+    }
     if !exe.is_file() {
         return Err(AppError::new(
             "invalid_path",
@@ -960,13 +1016,53 @@ fn folder_for_exe(exe: &Path) -> Result<FolderForExe, AppError> {
             .into_iter()
             .filter(|other| canonical_or_same(other) != picked),
     );
-    Ok(FolderForExe { name, folder, exes })
+    let known: bool = overlaps_any(&folder, used);
+    Ok(FolderForExe {
+        name,
+        folder,
+        exes,
+        known,
+    })
 }
 
 /// The game folder of a single picked `.exe`, for the "Choose .exe" path.
 #[tauri::command]
-pub async fn game_folder_for_exe(exe: PathBuf) -> Result<FolderForExe, AppError> {
-    run_blocking(move || folder_for_exe(&exe)).await?
+pub async fn game_folder_for_exe(
+    state: State<'_, AppState>,
+    exe: PathBuf,
+) -> Result<FolderForExe, AppError> {
+    let used: Vec<PathBuf> = used_folders(&state.queue, &state.library).await?;
+    run_blocking(move || folder_for_exe(&exe, &used)).await?
+}
+
+/// What a path is on disk, for telling a dropped folder from a dropped file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PathKind {
+    /// A folder (a symlink to one counts).
+    Dir,
+    /// Anything else that exists.
+    File,
+    /// Nothing there, or it cannot be read.
+    Missing,
+}
+
+/// The kind of each path, in order. Follows symlinks. Reads the disk.
+fn kinds_of(paths: &[PathBuf]) -> Vec<PathKind> {
+    paths
+        .iter()
+        .map(|path| match std::fs::metadata(path) {
+            Ok(meta) if meta.is_dir() => PathKind::Dir,
+            Ok(_) => PathKind::File,
+            Err(_) => PathKind::Missing,
+        })
+        .collect()
+}
+
+/// Tells what each path is, so a drop handler can tell folders from files.
+#[tauri::command]
+pub async fn path_kinds(paths: Vec<PathBuf>) -> Result<Vec<PathKind>, AppError> {
+    run_blocking(move || kinds_of(&paths)).await
 }
 
 /// Runs blocking disk work off the async runtime.
@@ -1591,19 +1687,79 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_inside_or_around_a_used_one_is_known() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (outer, _) = fake_game(dir.path(), "Outer");
+        let inner = outer.join("inner");
+        std::fs::create_dir_all(&inner).unwrap();
+        let (other, _) = fake_game(dir.path(), "Other");
+
+        assert!(overlaps_any(&outer, std::slice::from_ref(&outer)));
+        assert!(overlaps_any(&inner, std::slice::from_ref(&outer)));
+        assert!(overlaps_any(&outer, std::slice::from_ref(&inner)));
+        assert!(!overlaps_any(&other, std::slice::from_ref(&outer)));
+        assert!(!overlaps_any(&dir.path().join("Out"), &[outer]));
+    }
+
+    #[tokio::test]
+    async fn a_library_install_folder_counts_as_used() {
+        let (dir, queue, library) = local_rig().await;
+        let games = dir.path().join("games");
+        let (folder, exe) = fake_game(&games, "Installed");
+        let nested = folder.join("nested");
+        std::fs::create_dir_all(&nested).unwrap();
+        let nested_exe = nested.join("n.exe");
+        std::fs::write(&nested_exe, b"MZ").unwrap();
+        library
+            .adopt_local(GameId::new(), "Installed".to_string(), folder.clone(), exe)
+            .await
+            .unwrap();
+
+        let used = used_folders(&queue, &library).await.unwrap();
+        let results = add_local_games_with(
+            &queue,
+            &library,
+            vec![LocalGameInput {
+                name: "Nested".to_string(),
+                folder: nested,
+                exe: nested_exe,
+            }],
+        )
+        .await;
+
+        assert_eq!(used, vec![folder]);
+        assert_eq!(results[0].game_id, None);
+        assert_eq!(
+            results[0].error.as_deref(),
+            Some("Another game already uses this folder.")
+        );
+    }
+
+    #[test]
     fn a_picked_exe_leads_its_folders_ranked_list() {
         let dir = tempfile::TempDir::new().unwrap();
         let (folder, exe) = fake_game(dir.path(), "Some Game");
         let tool = folder.join("tool.exe");
         std::fs::write(&tool, b"MZ").unwrap();
 
-        let found = folder_for_exe(&tool).unwrap();
+        let found = folder_for_exe(&tool, &[]).unwrap();
 
         assert_eq!(found.name, "Some Game");
         assert_eq!(found.folder, folder);
         assert_eq!(found.exes.first(), Some(&tool));
         assert!(found.exes.contains(&exe));
         assert_eq!(found.exes.iter().filter(|path| **path == tool).count(), 1);
+        assert!(!found.known);
+    }
+
+    #[test]
+    fn a_picked_exe_of_a_used_folder_is_known() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (folder, exe) = fake_game(dir.path(), "Owned");
+
+        let found = folder_for_exe(&exe, &[folder]).unwrap();
+
+        assert!(found.known);
     }
 
     #[test]
@@ -1611,14 +1767,43 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
 
         assert_eq!(
-            folder_for_exe(Path::new("game.exe")).unwrap_err().kind,
+            folder_for_exe(Path::new("game.exe"), &[]).unwrap_err().kind,
             "invalid_path"
         );
         assert_eq!(
-            folder_for_exe(&dir.path().join("missing.exe"))
+            folder_for_exe(&dir.path().join("missing.exe"), &[])
                 .unwrap_err()
                 .kind,
             "invalid_path"
+        );
+        let error = folder_for_exe(dir.path(), &[]).unwrap_err();
+        assert_eq!(error.kind, "invalid_path");
+        assert_eq!(error.message, "Pick a program file.");
+    }
+
+    #[test]
+    fn path_kinds_tell_folders_from_files() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let dotted = dir.path().join("Game v1.2.3");
+        std::fs::create_dir_all(&dotted).unwrap();
+        let bare = dir.path().join("LICENSE");
+        std::fs::write(&bare, b"x").unwrap();
+        let missing = dir.path().join("nothing.here");
+
+        let kinds = kinds_of(&[dotted, bare, missing]);
+
+        assert_eq!(kinds, [PathKind::Dir, PathKind::File, PathKind::Missing]);
+        assert_eq!(
+            serde_json::to_string(&kinds).unwrap(),
+            r#"["dir","file","missing"]"#
+        );
+    }
+
+    #[test]
+    fn a_local_origin_is_refused_for_a_game_with_links() {
+        assert_eq!(
+            clean_origin(Origin::Local).unwrap_err().kind,
+            "invalid_origin"
         );
     }
 

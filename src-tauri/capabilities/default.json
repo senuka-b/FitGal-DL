@@ -52,6 +52,7 @@
     "allow-add-local-games",
     "allow-scan-folder",
     "allow-game-folder-for-exe",
+    "allow-path-kinds",
     "allow-steam-lookup"
   ]
 }

@@ -125,6 +125,7 @@ fn main() {
             commands::add_local_games,
             commands::scan_folder,
             commands::game_folder_for_exe,
+            commands::path_kinds,
             commands::steam_lookup,
         ])
         .build(tauri::generate_context!())

@@ -50,6 +50,7 @@ const COMMANDS: &[&str] = &[
     "add_local_games",
     "scan_folder",
     "game_folder_for_exe",
+    "path_kinds",
     "steam_lookup",
 ];
 

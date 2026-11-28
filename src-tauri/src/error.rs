@@ -48,6 +48,14 @@ impl From<QueueError> for AppError {
             QueueError::Add(AddError::NoLinks) => {
                 AppError::new("no_links", "There are no links to add.")
             }
+            QueueError::Add(AddError::LocalOrigin) => AppError::new(
+                "invalid_origin",
+                "A downloaded game cannot have a local origin.",
+            ),
+            QueueError::AddLinks(AddLinksError::LocalGame) => AppError::new(
+                "local_game",
+                "This game was added from disk; it has no downloads.",
+            ),
             QueueError::LinkEdit(LinkEditError::NotFound) => {
                 AppError::new("file_not_found", "That file is no longer in the queue.")
             }
@@ -178,6 +186,8 @@ mod tests {
                 "duplicate_filename",
             ),
             (QueueError::Add(AddError::NoLinks), "no_links"),
+            (QueueError::Add(AddError::LocalOrigin), "invalid_origin"),
+            (QueueError::AddLinks(AddLinksError::LocalGame), "local_game"),
             (
                 QueueError::LinkEdit(LinkEditError::NotFound),
                 "file_not_found",
