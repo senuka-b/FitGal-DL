@@ -19,6 +19,11 @@ pub const LINK_HOSTS: [&str; 2] = ["fuckingfast.co", "www.fuckingfast.co"];
 /// [`TRUSTED_HOSTS`]: nothing here is a download host.
 pub const PAGE_HOSTS: [&str; 2] = ["fitgirl-repacks.site", "paste.fitgirl-repacks.site"];
 
+/// The Steam hosts a game lookup may use, only when the user asks for one.
+/// Separate from every other list: nothing here is a download, link or page
+/// host.
+pub const STEAM_HOSTS: [&str; 2] = ["store.steampowered.com", "api.steamcmd.net"];
+
 /// A URL that failed [`check_trusted`] or [`check_page_trusted`]. Holds the host text only, never the
 /// path, query, fragment or userinfo.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -39,6 +44,12 @@ pub fn check_trusted(url: &Url) -> Result<(), Untrusted> {
 /// [`PAGE_HOSTS`]. Download hosts fail this check.
 pub fn check_page_trusted(url: &Url) -> Result<(), Untrusted> {
     check_against(url, &PAGE_HOSTS)
+}
+
+/// Checks that `url` is `https` and its host is exactly one of
+/// [`STEAM_HOSTS`]. Download and page hosts fail this check.
+pub fn check_steam_trusted(url: &Url) -> Result<(), Untrusted> {
+    check_against(url, &STEAM_HOSTS)
 }
 
 /// Checks the host of a page's cover image: `https` and a real domain name
@@ -228,6 +239,43 @@ mod tests {
                 check_page_trusted(&url(&format!("https://{host}/a"))).is_err(),
                 "{host}"
             );
+        }
+    }
+
+    #[test]
+    fn the_two_steam_hosts_pass() {
+        for text in [
+            "https://store.steampowered.com/api/storesearch/?term=a",
+            "https://api.steamcmd.net/v1/info/1",
+        ] {
+            assert!(check_steam_trusted(&url(text)).is_ok(), "{text}");
+        }
+    }
+
+    #[test]
+    fn steam_look_alikes_and_http_are_rejected() {
+        for text in [
+            "http://store.steampowered.com/a",
+            "https://steampowered.com/a",
+            "https://store.steampowered.com.evil.com/a",
+            "https://evil.api.steamcmd.net/a",
+            "https://127.0.0.1/a",
+        ] {
+            assert!(check_steam_trusted(&url(text)).is_err(), "{text}");
+        }
+    }
+
+    #[test]
+    fn steam_hosts_do_not_overlap_link_page_or_download_hosts() {
+        for host in STEAM_HOSTS {
+            let probe: Url = url(&format!("https://{host}/a"));
+            assert!(check_trusted(&probe).is_err(), "{host}");
+            assert!(check_page_trusted(&probe).is_err(), "{host}");
+            assert!(!LINK_HOSTS.contains(&host), "{host}");
+        }
+        for host in TRUSTED_HOSTS.iter().chain(PAGE_HOSTS.iter()) {
+            let probe: Url = url(&format!("https://{host}/a"));
+            assert!(check_steam_trusted(&probe).is_err(), "{host}");
         }
     }
 
