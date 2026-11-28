@@ -1300,6 +1300,61 @@ async fn a_local_game_folder_cannot_be_added_twice() {
     );
 }
 
+#[tokio::test]
+async fn nested_and_parent_folders_of_another_game_are_refused() {
+    let mut h = harness(&ARCHIVES, false);
+    let download = h.manager.games[0].folder.clone();
+    std::fs::create_dir_all(download.join("extracted")).unwrap();
+
+    let inside = h
+        .manager
+        .add_local_game("Inside".to_string(), download.join("extracted"));
+    let parent = h
+        .manager
+        .add_local_game("Parent".to_string(), h._root.path().to_path_buf());
+    let dotted = h.manager.add_local_game(
+        "Dotted".to_string(),
+        download.join("extracted").join("..").join("extracted"),
+    );
+
+    assert_eq!(inside, Err(AddError::FolderInUse));
+    assert_eq!(parent, Err(AddError::FolderInUse));
+    assert_eq!(dotted, Err(AddError::FolderInUse));
+    let sibling = h
+        .manager
+        .add_local_game("Sibling".to_string(), h._root.path().join("game2"));
+    assert!(sibling.is_ok(), "a folder that only shares a prefix is free");
+}
+
+#[tokio::test]
+async fn add_game_refuses_the_local_origin() {
+    let mut h = harness(&ARCHIVES, false);
+
+    let result = h.manager.add_game(
+        "Fake".to_string(),
+        h._root.path().join("other"),
+        vec![new_link("a.rar")],
+        Origin::Local,
+    );
+
+    assert_eq!(result, Err(AddError::LocalOrigin));
+    assert_eq!(h.manager.games.len(), 1);
+}
+
+#[tokio::test]
+async fn add_links_refuses_a_local_game() {
+    let mut h = harness(&ARCHIVES, false);
+    let id = h
+        .manager
+        .add_local_game("Installed".to_string(), h._root.path().join("installed"))
+        .unwrap();
+
+    let result = h.manager.add_links(id, vec![new_link("extra.rar")]);
+
+    assert_eq!(result, Err(AddLinksError::LocalGame));
+    assert!(h.manager.games.iter().all(|game| game.id != id || game.files.is_empty()));
+}
+
 /// A folder shaped like an install that also holds the unpack output name.
 fn local_install(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let folder = root.join("installed");

@@ -211,6 +211,10 @@ pub enum AddError {
     /// The game has no links.
     #[error("the game has no links")]
     NoLinks,
+    /// A game with links cannot have the local origin; local games are added
+    /// without files.
+    #[error("a game with links cannot be local")]
+    LocalOrigin,
 }
 
 /// Why the link of a file was not replaced.
@@ -252,6 +256,9 @@ pub enum AddLinksError {
     /// The list of links was empty.
     #[error("there are no links to add")]
     NoLinks,
+    /// The game was added from disk; it has no downloads.
+    #[error("the game was added from disk and has no downloads")]
+    LocalGame,
     /// A link belongs to another game, or is listed twice.
     #[error("a link is already in the queue")]
     DuplicateLink,

@@ -60,6 +60,11 @@ use crate::store::{
 };
 use crate::window::{Clock, Schedule};
 
+/// The canonical form of `path`, or `path` itself when it cannot be resolved.
+fn canonical_or_same(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
 /// How many commands may wait for the manager.
 const COMMAND_BUFFER: usize = 256;
 
@@ -387,6 +392,10 @@ where
         links: Vec<crate::links::ParsedLink>,
         origin: Origin,
     ) -> Result<GameId, AddError> {
+        // "Local" means zero files and comes in through `add_local_game`.
+        if matches!(origin, Origin::Local) {
+            return Err(AddError::LocalOrigin);
+        }
         if links.is_empty() {
             return Err(AddError::NoLinks);
         }
@@ -469,9 +478,16 @@ where
         Ok(id)
     }
 
-    /// Refuses a folder another game already uses.
+    /// Refuses a folder that equals, contains or sits inside another game's
+    /// folder. Paths are compared in canonical form (the raw path when it
+    /// cannot be resolved), so a symlink or `..` does not hide an overlap.
     fn check_folder_free(&self, folder: &Path) -> Result<(), AddError> {
-        if self.games.iter().any(|game| game.folder == folder) {
+        let wanted: PathBuf = canonical_or_same(folder);
+        let overlaps: bool = self.games.iter().any(|game| {
+            let used: PathBuf = canonical_or_same(&game.folder);
+            used.starts_with(&wanted) || wanted.starts_with(&used)
+        });
+        if overlaps {
             return Err(AddError::FolderInUse);
         }
         Ok(())
@@ -764,6 +780,11 @@ where
             .iter()
             .find(|game| game.id == game_id)
             .ok_or(AddLinksError::GameNotFound)?;
+        // A game added from disk never gets downloads: its folder is the
+        // user's own install and is never written.
+        if matches!(game.origin, Some(Origin::Local)) {
+            return Err(AddLinksError::LocalGame);
+        }
         // A marked game never regains files.
         if self.pending_game_removal.contains(&game_id) {
             return Err(AddLinksError::GameNotFound);
