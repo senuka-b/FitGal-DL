@@ -101,12 +101,25 @@ fn read_files(content_html: &str, sections: &[Section]) -> Vec<PostFile> {
     group_files(&name_refs)
         .into_iter()
         .map(|group| PostFile {
-            note: notes.get(&group.name.to_lowercase()).cloned(),
+            note: notes.get(&note_key(&group.name)).cloned(),
             parts: u32::try_from(group.members.len()).unwrap_or(u32::MAX),
             name: group.name,
             kind: group.kind,
         })
         .collect()
+}
+
+/// The key a note is stored and looked up under: lower case, without a
+/// trailing `.bin` or `.rar`. A file split into parts is one group named
+/// without its extension, while the list names it `x.bin`.
+fn note_key(name: &str) -> String {
+    let lowered: String = name.to_lowercase();
+    for ext in [".bin", ".rar"] {
+        if let Some(stem) = lowered.strip_suffix(ext) {
+            return stem.to_string();
+        }
+    }
+    lowered
 }
 
 /// Notes from every `Selective Download` heading or spoiler: lower-cased file
@@ -134,7 +147,7 @@ fn collect_notes(blocks: &[Block], inside: bool, notes: &mut HashMap<String, Str
                 for item in items {
                     let text: String = item.iter().map(|run| run.text.as_str()).collect();
                     if let Some((name, note)) = note_of(&text) {
-                        notes.insert(name.to_lowercase(), note.to_string());
+                        notes.insert(note_key(name), note.to_string());
                     }
                 }
             }
@@ -900,6 +913,32 @@ mod tests {
     fn notes_match_case_insensitively() {
         let detail = selective_post("FG-Optional-Bonus-Content.BIN (x)");
         assert_eq!(detail.files[0].note.as_deref(), Some("x"));
+    }
+
+    /// A real post: the `Selective Download` spoiler follows `Repack Features`
+    /// and the list has `&#8212;&#8211;` separator items.
+    #[test]
+    fn real_post_selective_notes_reach_the_files() {
+        let body = include_str!("../../tests/fixtures/post-tlou-selective.html");
+        let detail = parse(body);
+        let note = |name: &str| {
+            detail
+                .files
+                .iter()
+                .find(|f| f.name.eq_ignore_ascii_case(name))
+                .and_then(|f| f.note.clone())
+        };
+        assert_eq!(
+            note("fg-optional-credits-and-bts"),
+            Some("Credits & Behind the Scenes videos".to_string()),
+            "{:?}",
+            detail.files
+        );
+        assert_eq!(
+            note("fg-optional-bonus-content.bin"),
+            Some("OSTs, ArtBook, Comic, Guide".to_string())
+        );
+        assert_eq!(note("fg-optional-french.bin"), None);
     }
 
     #[test]

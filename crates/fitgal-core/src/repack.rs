@@ -62,9 +62,9 @@ fn split_part(name: &str) -> Option<(&str, u64)> {
     Some((&before_digits[..part_start], number))
 }
 
-/// Names holding a path separator are never merged with anything.
+/// Names holding a path separator, or starting with `..`, are never merged with anything.
 fn is_path_like(name: &str) -> bool {
-    name.contains('/') || name.contains('\\')
+    name.contains('/') || name.contains('\\') || name.starts_with("..")
 }
 
 /// True when the file name carries the site tag.
@@ -247,6 +247,8 @@ mod tests {
     #[test]
     fn path_like_names_never_merge() {
         let groups = group_files(&["a/b.part1.rar", "a/b.part2.rar"]);
+        assert_eq!(groups.len(), 2);
+        let groups = group_files(&["..b.part1.rar", "..b.part2.rar"]);
         assert_eq!(groups.len(), 2);
     }
 
