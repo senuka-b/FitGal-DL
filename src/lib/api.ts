@@ -220,11 +220,19 @@ export interface PageReply {
   card: PostCard | null;
 }
 
+/** One real file of a group: all of its archive pieces. */
+export interface BatchFile {
+  name: string;
+  kind: "main" | "optional" | "selective" | "other";
+  links: string[];
+}
+
 /** One game's worth of accepted links. */
 export interface BatchGroup {
   release: string | null;
   origin_url: string | null;
   links: string[];
+  files: BatchFile[];
   suggested_name: string | null;
 }
 

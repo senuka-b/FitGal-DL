@@ -1062,6 +1062,7 @@ mod tests {
             release: None,
             origin_url: None,
             links: Vec::new(),
+            files: Vec::new(),
             suggested_name: Some(name.to_string()),
         };
         let batch = ParsedBatch {

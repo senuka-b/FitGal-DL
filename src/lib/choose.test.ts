@@ -10,8 +10,9 @@ import {
   selectAll,
   selectNone,
   selectedLine,
+  fileState,
   skipOptional,
-  toggle,
+  toggleFile,
   type ReviewFile,
   type ReviewGame,
 } from "./choose";
@@ -23,11 +24,15 @@ function accepted(raw: string, filename: string): BatchRow {
 }
 
 function group(name: string | null, links: string[], originUrl: string | null = null): BatchGroup {
-  return { release: null, origin_url: originUrl, links, suggested_name: name };
+  return { release: null, origin_url: originUrl, links, files: [], suggested_name: name };
+}
+
+function piece(name: string, links: string[], optional = false): ReviewFile {
+  return { name, kind: optional ? "optional" : "main", links, optional };
 }
 
 function file(link: string, optional = false): ReviewFile {
-  return { link, filename: `${link}.rar`, optional };
+  return piece(`${link}.rar`, [link], optional);
 }
 
 function game(name: string, folder: string, files: ReviewFile[], g: BatchGroup): ReviewGame {
@@ -49,16 +54,17 @@ describe("isOptional", () => {
 
 describe("buildReview", () => {
   it("builds_one_game_with_the_given_folder_and_files_in_group_order", () => {
-    const rows = [accepted("l2", "b.rar"), accepted("l1", "fg-optional-a.bin")];
-    const games = buildReview([group("Game", ["l1", "l2"])], rows, "/games/Game");
+    const g = group("Game", ["l1", "l2"]);
+    g.files = [
+      { name: "a", kind: "optional", links: ["l1"] },
+      { name: "b", kind: "other", links: ["l2"] },
+    ];
+    const games = buildReview([g], [], "/games/Game");
 
     expect(games).toHaveLength(1);
     expect(games[0].name).toBe("Game");
     expect(games[0].folder).toBe("/games/Game");
-    expect(games[0].files).toEqual([
-      { link: "l1", filename: "fg-optional-a.bin", optional: true },
-      { link: "l2", filename: "b.rar", optional: false },
-    ]);
+    expect(games[0].files.map((f) => f.name)).toEqual(["a", "b"]);
   });
 
   it("gives_several_games_their_own_names_and_sibling_folders", () => {
@@ -71,49 +77,74 @@ describe("buildReview", () => {
     expect(games[1].group).toBe(groups[1]);
   });
 
-  it("falls_back_to_the_link_fragment_then_the_link_when_no_row_matches", () => {
+  it("makes_a_file_of_its_own_for_a_link_without_a_batch_file", () => {
     const links = ["https://fuckingfast.co/abc#data.part1.rar", "https://fuckingfast.co/def"];
     const games = buildReview([group("Game", links)], [], "/games/Game");
 
-    expect(games[0].files.map((f) => f.filename)).toEqual(["data.part1.rar", links[1]]);
+    expect(games[0].files.map((f) => f.name)).toEqual(["data.part1.rar", links[1]]);
+    expect(games[0].files.map((f) => f.links)).toEqual([[links[0]], [links[1]]]);
+  });
+
+  it("makes_one_review_file_per_batch_file", () => {
+    const g = group("Game", ["l1", "l2", "l3"]);
+    g.files = [
+      { name: "Game", kind: "main", links: ["l1", "l2"] },
+      { name: "bonus", kind: "optional", links: ["l3"] },
+    ];
+    const games = buildReview([g], [], "/games/Game");
+
+    expect(games[0].files).toEqual([
+      { name: "Game", kind: "main", links: ["l1", "l2"], optional: false },
+      { name: "bonus", kind: "optional", links: ["l3"], optional: true },
+    ]);
   });
 });
 
 describe("selection helpers", () => {
   const files = [file("a"), file("b", true), file("c", true), file("d")];
 
-  it("toggle_returns_a_new_set_and_flips_one_link", () => {
-    const before: ReadonlySet<string> = new Set(["a"]);
-    const off = toggle(before, "b");
-    const on = toggle(off, "a");
-
-    expect([...before]).toEqual(["a"]);
-    expect(off).not.toBe(before);
-    expect([...off].sort()).toEqual(["a", "b"]);
-    expect([...on]).toEqual(["b"]);
-  });
-
   it("select_all_clears_the_unchecked_set", () => {
     expect(selectAll().size).toBe(0);
   });
 
   it("select_none_unchecks_every_given_link", () => {
-    const next = selectNone(files.map((f) => f.link));
+    const next = selectNone(files.flatMap((f) => f.links));
     expect([...next]).toEqual(["a", "b", "c", "d"]);
   });
 
-  it("skip_optional_unchecks_optional_files_and_keeps_other_choices", () => {
+  it("skip_optional_unchecks_all_links_of_optional_files_and_keeps_other_choices", () => {
     const before: ReadonlySet<string> = new Set(["a"]);
     const next = skipOptional(files, before);
 
     expect([...next].sort()).toEqual(["a", "b", "c"]);
     expect([...before]).toEqual(["a"]);
+
+    const multi = [piece("m", ["m1", "m2"], true)];
+    expect([...skipOptional(multi, new Set())].sort()).toEqual(["m1", "m2"]);
   });
 
-  it("chosen_and_count_ignore_unchecked_links", () => {
+  it("chosen_lists_checked_links_and_count_counts_real_files", () => {
     const unchecked = new Set(["b", "x"]);
     expect(chosen(files, unchecked)).toEqual(["a", "c", "d"]);
     expect(count(files, unchecked)).toBe(3);
+
+    const multi = [piece("m", ["m1", "m2"]), piece("n", ["n1", "n2"])];
+    expect(chosen(multi, new Set(["m1", "n1", "n2"]))).toEqual(["m2"]);
+    expect(count(multi, new Set(["m1", "n1", "n2"]))).toBe(1);
+  });
+
+  it("file_state_is_all_some_or_none", () => {
+    const f = piece("m", ["m1", "m2"]);
+    expect(fileState(f, new Set())).toBe("all");
+    expect(fileState(f, new Set(["m1"]))).toBe("some");
+    expect(fileState(f, new Set(["m1", "m2"]))).toBe("none");
+  });
+
+  it("toggle_file_checks_a_some_file_whole_and_unchecks_an_all_file", () => {
+    const f = piece("m", ["m1", "m2"]);
+    expect([...toggleFile(f, new Set(["m1"]))]).toEqual([]);
+    expect([...toggleFile(f, new Set(["m1", "m2"]))]).toEqual([]);
+    expect([...toggleFile(f, new Set(["z"])).values()].sort()).toEqual(["m1", "m2", "z"]);
   });
 });
 

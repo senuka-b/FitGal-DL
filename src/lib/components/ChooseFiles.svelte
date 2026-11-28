@@ -1,16 +1,19 @@
-<!-- The review before anything is added: every accepted file with a checkbox,
-     checked by default. The filename is the main text, the link sits under it.
+<!-- The review before anything is added: every real file of every game with a
+     checkbox, checked by default. A file made of several archive pieces is one
+     row, with a part count; its box is half-ticked when only some pieces are on.
      The parent owns the selection (a set of unchecked links); this component
      only shows it and reports changes. -->
 <script lang="ts">
+  import { indeterminate } from "../checks";
   import {
     addLabel,
     count,
+    fileState,
     selectAll,
     selectedLine,
     selectNone,
     skipOptional,
-    toggle,
+    toggleFile,
   } from "../choose";
   import type { ReviewGame } from "../choose";
   import type { PostCard } from "../api";
@@ -90,7 +93,7 @@
         type="button"
         class="secondary"
         disabled={busy}
-        onclick={() => onChange(selectNone(files.map((file) => file.link)))}
+        onclick={() => onChange(selectNone(files.flatMap((file) => file.links)))}
       >
         Select none
       </button>
@@ -111,7 +114,7 @@
     {/if}
 
     <div class="list" class:multi={several}>
-      {#each games as game, gi (game.group.links[0])}
+      {#each games as game (game.group.links[0])}
         {#if several}
           <div class="game">
             <GameHeader card={cardOf(game)} title={game.name} files={game.files.length} />
@@ -122,20 +125,24 @@
           </div>
         {/if}
         <ul>
-          {#each game.files as file, fi (file.link)}
-            {@const linkId = `choose-link-${gi}-${fi}`}
+          {#each game.files as file (file.links[0])}
+            {@const state = fileState(file, unchecked)}
             <li>
-              <label class:off={unchecked.has(file.link)}>
+              <label class:off={state === "none"}>
                 <input
                   type="checkbox"
                   disabled={busy}
-                  aria-describedby={linkId}
-                  checked={!unchecked.has(file.link)}
-                  onchange={() => onChange(toggle(unchecked, file.link))}
+                  checked={state === "all"}
+                  use:indeterminate={state === "some"}
+                  onchange={() => onChange(toggleFile(file, unchecked))}
                 />
-                <span class="name"><FileName name={file.filename} /></span>
-                {#if file.optional}<span class="optional">optional</span>{/if}
-                <span class="link" id={linkId} aria-hidden="true" title={file.link}>{file.link}</span>
+                <span class="name">
+                  <FileName name={file.name} />
+                  {#if file.links.length > 1}
+                    <span class="parts"> · {file.links.length} parts</span>
+                  {/if}
+                </span>
+                {#if file.kind !== "main"}<span class="kind">{file.kind}</span>{/if}
               </label>
             </li>
           {/each}
@@ -256,24 +263,20 @@
   /* Plain rows, drawn only when scrolled near, so 1,500 files stay smooth. */
   li {
     content-visibility: auto;
-    contain-intrinsic-size: auto 52px;
+    contain-intrinsic-size: auto 36px;
   }
 
   li + li {
     border-top: 1px solid var(--rule);
   }
 
-  /* The whole row is the hit area: checkbox on the left spanning both lines,
-     the filename over the link, the optional word at the end of the first line. */
+  /* The whole row is the hit area: checkbox, the file name with its part count,
+     and the kind word at the end. */
   label {
     display: grid;
     grid-template-columns: auto minmax(0, 1fr) auto;
-    grid-template-areas:
-      "box name optional"
-      "box link link";
     align-items: center;
     column-gap: var(--sp-3);
-    row-gap: 2px;
     padding: var(--sp-2) var(--sp-4);
     cursor: pointer;
   }
@@ -292,7 +295,8 @@
 
   .name {
     display: flex;
-    grid-area: name;
+    align-items: baseline;
+    gap: var(--sp-2);
     min-width: 0;
     font-size: var(--fs-body);
     color: var(--text);
@@ -302,18 +306,14 @@
     color: var(--text-muted);
   }
 
-  .link {
-    grid-area: link;
-    min-width: 0;
-    overflow: hidden;
-    color: var(--text-faint);
+  .parts {
+    flex: none;
+    color: var(--text-muted);
     font-size: var(--fs-small);
-    text-overflow: ellipsis;
     white-space: nowrap;
   }
 
-  .optional {
-    grid-area: optional;
+  .kind {
     color: var(--text-muted);
     font-size: var(--fs-small);
   }
