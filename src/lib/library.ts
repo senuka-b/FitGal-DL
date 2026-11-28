@@ -1,7 +1,17 @@
 // Pure helpers for the library: which install buttons a game shows, the sidebar
 // line, and the play-time texts. No DOM, no IPC.
 
-import type { LibraryView } from "./api";
+import type { GameView, LibraryView } from "./api";
+
+/** A game the owner added from disk: it has no files, and the library holds its executable. */
+export function isLocal(game: GameView): boolean {
+  return game.origin?.kind === "local";
+}
+
+/** Whether the library views (install panel, sidebar line) apply: extraction finished, or a local game. */
+export function libraryReady(game: GameView): boolean {
+  return game.extraction.state === "done" || isLocal(game);
+}
 
 export type ActionId =
   | "check"

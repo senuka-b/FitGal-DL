@@ -8,7 +8,7 @@
   import * as api from "../api";
   import type { GameView } from "../api";
   import { gameAccent } from "../color";
-  import { formatLastPlayed, formatPlayTime, installActions } from "../library";
+  import { formatLastPlayed, formatPlayTime, installActions, libraryReady } from "../library";
   import type { ActionId } from "../library";
   import { libraryStore, loadCover } from "../library.svelte";
   import type { Run } from "../ui";
@@ -23,8 +23,7 @@
   let { game, run }: Props = $props();
 
   const view = $derived(libraryStore.views[game.id]);
-  const extractionDone = $derived(game.extraction.state === "done");
-  const actions = $derived(installActions(view, extractionDone));
+  const actions = $derived(installActions(view, libraryReady(game)));
   const install = $derived(view?.install ?? { state: "not_checked" as const });
   const accent = $derived(gameAccent(game));
 
