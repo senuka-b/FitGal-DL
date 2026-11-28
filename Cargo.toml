@@ -1,0 +1,6 @@
+# The repo is a Cargo workspace: several crates that share one Cargo.lock
+# and one target/ folder. `fitgal-core` is the engine; `src-tauri` is the
+# desktop app wrapped around it.
+[workspace]
+resolver = "3"
+members = ["crates/fitgal-core", "src-tauri"]

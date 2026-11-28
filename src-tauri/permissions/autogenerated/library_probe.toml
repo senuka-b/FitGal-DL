@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-library-probe"
+description = "Enables the library_probe command without any pre-configured scope."
+commands.allow = ["library_probe"]
+
+[[permission]]
+identifier = "deny-library-probe"
+description = "Denies the library_probe command without any pre-configured scope."
+commands.deny = ["library_probe"]

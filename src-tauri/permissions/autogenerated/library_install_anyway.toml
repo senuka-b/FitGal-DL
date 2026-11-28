@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-library-install-anyway"
+description = "Enables the library_install_anyway command without any pre-configured scope."
+commands.allow = ["library_install_anyway"]
+
+[[permission]]
+identifier = "deny-library-install-anyway"
+description = "Denies the library_install_anyway command without any pre-configured scope."
+commands.deny = ["library_install_anyway"]

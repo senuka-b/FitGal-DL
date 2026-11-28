@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-library-cover"
+description = "Enables the library_cover command without any pre-configured scope."
+commands.allow = ["library_cover"]
+
+[[permission]]
+identifier = "deny-library-cover"
+description = "Denies the library_cover command without any pre-configured scope."
+commands.deny = ["library_cover"]
