@@ -4,18 +4,24 @@
      scrolls inside the panel. -->
 <script lang="ts">
   import * as api from "../api";
-  import type { FileView } from "../api";
+  import type { FileGroupView, FileView, GameId } from "../api";
   import { onDestroy } from "svelte";
   import type { FileBulkAction } from "../checks";
   import { allState, fileBulk, indeterminate } from "../checks";
   import { menuRequest } from "../menuRequest.svelte";
+  import { expandedGroups } from "../expandedGroups.svelte";
+  import { fileOrder, groupKey, visibleRows } from "../fileGroups";
   import { selectStore } from "../select.svelte";
-  import { countSummary } from "../status";
+  import { countSummary, gameSpeed } from "../status";
   import type { Speeds } from "../status";
   import type { RemoveRequest, Run } from "../ui";
+  import FileGroupRow from "./FileGroupRow.svelte";
   import FileRow from "./FileRow.svelte";
 
   interface Props {
+    gameId: GameId;
+    /** The files folded into the real files they are pieces of. */
+    groups: FileGroupView[];
     files: FileView[];
     speeds: Speeds;
     /** Opening time of the download window (`HH:MM`), or null when it is off. */
@@ -24,10 +30,12 @@
     onRemove: (request: RemoveRequest) => void;
   }
 
-  let { files, speeds, opensAt, run, onRemove }: Props = $props();
+  let { gameId, groups, files, speeds, opensAt, run, onRemove }: Props = $props();
 
   const summary = $derived(countSummary(files));
-  const order = $derived(files.map((file) => file.id));
+  const order = $derived(fileOrder(groups, files));
+  const expanded = $derived(expandedGroups.of(gameId));
+  const rows = $derived(visibleRows(groups, files, expanded));
 
   /** The one row whose replace-link form is open. */
   let replacingId = $state<string | null>(null);
@@ -113,21 +121,38 @@
     {/if}
   </header>
   <ul>
-    {#each files as file, index (file.id)}
-      <FileRow
-        {file}
-        {index}
-        speed={speeds[file.id] ?? null}
-        {opensAt}
-        {run}
-        {onRemove}
-        selecting={selectStore.filesOn}
-        checked={selectStore.files.has(file.id)}
-        onCheck={(id, shift) => selectStore.clickFile(id, order, shift)}
-        replacing={replacingId === file.id}
-        onReplaceOpen={(id) => (replacingId = id)}
-        onReplaceClose={() => (replacingId = null)}
-      />
+    {#each rows as row, index (row.kind === "group" ? `group:${groupKey(row.group)}` : row.file.id)}
+      {#if row.kind === "group"}
+        {@const ids = row.group.file_ids}
+        <FileGroupRow
+          group={row.group}
+          files={row.files}
+          {index}
+          speed={gameSpeed(row.files, speeds)}
+          {opensAt}
+          expanded={expanded.has(groupKey(row.group))}
+          onToggle={() => expandedGroups.toggle(gameId, groupKey(row.group))}
+          selecting={selectStore.filesOn}
+          checked={allState(ids, selectStore.files)}
+          onCheck={(on) => selectStore.setSomeFiles(ids, on)}
+        />
+      {:else}
+        <FileRow
+          file={row.file}
+          {index}
+          speed={speeds[row.file.id] ?? null}
+          {opensAt}
+          {run}
+          {onRemove}
+          selecting={selectStore.filesOn}
+          checked={selectStore.files.has(row.file.id)}
+          onCheck={(id, shift) => selectStore.clickFile(id, order, shift)}
+          replacing={replacingId === row.file.id}
+          onReplaceOpen={(id) => (replacingId = id)}
+          onReplaceClose={() => (replacingId = null)}
+          indented={row.indented}
+        />
+      {/if}
     {/each}
   </ul>
 </section>

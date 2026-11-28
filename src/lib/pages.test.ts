@@ -26,7 +26,7 @@ function pageRow(raw: string, state: "fetching" | "failed" | "done"): BatchRow {
 }
 
 function group(name: string | null, release: string | null, originUrl: string | null): BatchGroup {
-  return { release, origin_url: originUrl, links: [], suggested_name: name };
+  return { release, origin_url: originUrl, links: [], files: [], suggested_name: name };
 }
 
 describe("pagesToFetch", () => {

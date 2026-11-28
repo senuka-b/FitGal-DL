@@ -2,6 +2,8 @@
 // It listens to `library-event` and `library-resync`, like the queue store.
 
 import * as api from "./api";
+import { SvelteSet } from "svelte/reactivity";
+import { untrack } from "svelte";
 import type { GameId, LibraryEvent, LibraryView } from "./api";
 
 /** Applies one event to the map and returns the next map; the input is not changed. */
@@ -29,7 +31,14 @@ export const libraryStore: { views: Record<GameId, LibraryView> } = $state({ vie
 
 /** Cover data URLs by game id, fetched once per cover; absent while a game has none. */
 export const coverCache: Record<GameId, string> = $state({});
-const loadingCovers = new Set<GameId>();
+/** Games whose cover is being fetched right now; reactive so a cover can shimmer. */
+const loadingCovers = new SvelteSet<GameId>();
+
+/** True while the game's cover is being fetched. */
+export function coverLoading(id: GameId): boolean {
+  return loadingCovers.has(id);
+}
+
 const staleCovers = new Set<GameId>();
 /** Games whose cover fetch came back empty; not asked again until `has_cover` flips. */
 const emptyCovers = new Set<GameId>();
@@ -50,7 +59,8 @@ export function coversToLoad(
  * was. A request that arrives during a fetch (the cover was replaced) runs again after it.
  */
 export async function loadCover(id: GameId): Promise<void> {
-  if (loadingCovers.has(id)) {
+  // Read untracked: the caller may be an effect, which must not depend on the guard.
+  if (untrack(() => loadingCovers.has(id))) {
     staleCovers.add(id);
     return;
   }
@@ -84,7 +94,12 @@ export function syncCovers(views: Record<GameId, LibraryView>): void {
   for (const id of emptyCovers) {
     if (!views[id]?.has_cover) emptyCovers.delete(id);
   }
-  for (const id of coversToLoad(views, coverCache, emptyCovers)) void loadCover(id);
+  // A cover already being fetched is not asked for again: the effect that calls
+  // this re-runs whenever the cache changes, and a repeat request would mark the
+  // running fetch stale and fetch the same cover a second time.
+  for (const id of coversToLoad(views, coverCache, emptyCovers)) {
+    if (!untrack(() => loadingCovers.has(id))) void loadCover(id);
+  }
   for (const id of Object.keys(coverCache)) {
     if (!views[id]?.has_cover) delete coverCache[id];
   }

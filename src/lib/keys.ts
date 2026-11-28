@@ -2,7 +2,15 @@
 import type { View } from "./nav";
 
 /** What a key press asks the library window to do. */
-export type Shortcut = "paste" | "toggle" | "retry" | "remove" | "up" | "down" | "escape";
+export type Shortcut =
+  | "paste"
+  | "toggle"
+  | "retry"
+  | "remove"
+  | "up"
+  | "down"
+  | "escape"
+  | "palette";
 
 /** Where keyboard focus sits: a text field, the page body, a sidebar game, or another control. */
 export type FocusPlace = "text" | "body" | "sidebar" | "other";
@@ -21,10 +29,10 @@ export interface KeyPress {
 /** Returns the shortcut a key press triggers, or `null` when it is not ours. */
 export function shortcutFor(press: KeyPress): Shortcut | null {
   if (press.dialogOpen) return null;
+  const command = press.ctrl || press.meta;
+  if (command && !press.alt && press.key.toLowerCase() === "k") return "palette";
   if (press.key === "Escape") return "escape";
   if (press.place === "text") return null;
-
-  const command = press.ctrl || press.meta;
   if (command && !press.alt && press.key.toLowerCase() === "v") return "paste";
   if (command || press.alt) return null;
   if (press.view === "settings" || press.view === "browse") return null;

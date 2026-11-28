@@ -83,4 +83,19 @@ describe("shortcutFor", () => {
     expect(shortcutFor(press("ArrowUp", { view: "dashboard" }))).toBe("up");
     expect(shortcutFor(press("ArrowDown", { view: "dashboard" }))).toBe("down");
   });
+  it("opens the palette on Ctrl K everywhere", () => {
+    for (const place of ["text", "body", "other"] as const) {
+      expect(shortcutFor(press("k", { ctrl: true, place }))).toBe("palette");
+    }
+    expect(shortcutFor(press("k", { ctrl: true, view: "browse" }))).toBe("palette");
+    expect(shortcutFor(press("k", { ctrl: true, view: "settings" }))).toBe("palette");
+  });
+  it("opens the palette on Meta K and uppercase K", () => {
+    expect(shortcutFor(press("k", { meta: true }))).toBe("palette");
+    expect(shortcutFor(press("K", { ctrl: true }))).toBe("palette");
+  });
+  it("ignores Ctrl K while a dialog is open and Ctrl Alt K", () => {
+    expect(shortcutFor(press("k", { ctrl: true, dialogOpen: true }))).toBeNull();
+    expect(shortcutFor(press("k", { ctrl: true, alt: true }))).toBeNull();
+  });
 });

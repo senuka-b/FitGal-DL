@@ -7,13 +7,15 @@
 // checked, so every new link (for example from a later page fetch) starts
 // checked without any extra bookkeeping.
 
-import type { BatchGroup, BatchRow, Origin } from "./api";
+import type { BatchFile, BatchGroup, BatchRow, Origin } from "./api";
+import { allState, setSome } from "./checks";
 import { fileCount, groupFolder, groupName, originForAdd, originForGroup } from "./pages";
 
-/** One file in the review. */
+/** One real file in the review: all the pieces of one file, ticked together. */
 export interface ReviewFile {
-  link: string;
-  filename: string;
+  name: string;
+  kind: BatchFile["kind"];
+  links: string[];
   optional: boolean;
 }
 
@@ -58,10 +60,19 @@ export function buildReview(groups: BatchGroup[], rows: BatchRow[], folder: stri
 
   return groups.map((group) => {
     const name = groupName(group);
-    const files = group.links.map((link) => {
+    const files: ReviewFile[] = group.files.map((file) => ({
+      name: file.name,
+      kind: file.kind,
+      links: file.links,
+      optional: file.kind === "optional",
+    }));
+    const covered = new Set(group.files.flatMap((file) => file.links));
+    for (const link of group.links) {
+      if (covered.has(link)) continue;
       const filename = filenames.get(link) ?? fallbackName(link);
-      return { link, filename, optional: isOptional(filename) };
-    });
+      const optional = isOptional(filename);
+      files.push({ name: filename, kind: optional ? "optional" : "other", links: [link], optional });
+    }
     return {
       name,
       folder: groups.length > 1 ? groupFolder(folder, name) : folder,
@@ -71,11 +82,18 @@ export function buildReview(groups: BatchGroup[], rows: BatchRow[], folder: stri
   });
 }
 
-/** A new selection with `link` flipped. */
-export function toggle(unchecked: ReadonlySet<string>, link: string): Set<string> {
-  const next = new Set(unchecked);
-  if (!next.delete(link)) next.add(link);
-  return next;
+/** Whether none, some or all of a file's links are checked. */
+export function fileState(
+  file: ReviewFile,
+  unchecked: ReadonlySet<string>,
+): "none" | "some" | "all" {
+  const checked = new Set(file.links.filter((link) => !unchecked.has(link)));
+  return allState(file.links, checked);
+}
+
+/** A new selection with the file flipped: a fully checked file is unchecked, any other is checked whole. */
+export function toggleFile(file: ReviewFile, unchecked: ReadonlySet<string>): Set<string> {
+  return setSome(unchecked, file.links, fileState(file, unchecked) === "all");
 }
 
 /** Everything checked. */
@@ -88,23 +106,23 @@ export function selectNone(links: string[]): Set<string> {
   return new Set(links);
 }
 
-/** Unchecks every optional file and leaves all other choices as they are. */
+/** Unchecks every link of every optional file and leaves all other choices as they are. */
 export function skipOptional(files: ReviewFile[], unchecked: ReadonlySet<string>): Set<string> {
-  const next = new Set(unchecked);
+  let next = new Set(unchecked);
   for (const file of files) {
-    if (file.optional) next.add(file.link);
+    if (file.optional) next = setSome(next, file.links, true);
   }
   return next;
 }
 
 /** The checked links of `files`, in order. */
 export function chosen(files: ReviewFile[], unchecked: ReadonlySet<string>): string[] {
-  return files.filter((file) => !unchecked.has(file.link)).map((file) => file.link);
+  return files.flatMap((file) => file.links.filter((link) => !unchecked.has(link)));
 }
 
-/** How many of `files` are checked. */
+/** How many of `files` have at least one checked link. */
 export function count(files: ReviewFile[], unchecked: ReadonlySet<string>): number {
-  return chosen(files, unchecked).length;
+  return files.filter((file) => fileState(file, unchecked) !== "none").length;
 }
 
 /**

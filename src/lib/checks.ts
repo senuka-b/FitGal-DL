@@ -70,6 +70,16 @@ export function setAll(order: string[], on: boolean): Set<string> {
   return new Set(on ? order : []);
 }
 
+/** A copy of `checked` with every id of `ids` ticked when `on`, else cleared; the other ticks stay. */
+export function setSome(checked: ReadonlySet<string>, ids: string[], on: boolean): Set<string> {
+  const next = new Set(checked);
+  for (const id of ids) {
+    if (on) next.add(id);
+    else next.delete(id);
+  }
+  return next;
+}
+
 /** `checked` without the ids that are no longer in `order`. */
 export function prune(checked: ReadonlySet<string>, order: string[]): Set<string> {
   const present = new Set(order);

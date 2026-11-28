@@ -24,6 +24,7 @@ function game(status: GameStatus, extraction: Extraction, filename = "a.rar"): G
         last_error: null,
       },
     ],
+    file_groups: [],
     origin: null,
     release: null,
     scheduled: false,

@@ -250,6 +250,45 @@ export function gamePercent(files: FileView[]): number {
   return barSegments(files).reduce((sum, segment) => sum + segment.fraction, 0);
 }
 
+/** Status of a group of pieces, which is a small game. A failed piece wins over every other state, so a collapsed group never hides it. */
+export function groupStatus(files: FileView[]): GameStatus {
+  const failedCount = files.filter((file) => statusName(file.status) === "Failed").length;
+  if (failedCount > 0) return { Failed: { count: failedCount } };
+  return gameStatus(files);
+}
+
+/** Whole percent of a group's summed bytes, or `null` while any piece's total is unknown. */
+export function groupPercent(files: FileView[]): number | null {
+  const { done, total } = gameBytes(files);
+  if (total === null || total <= 0) return null;
+  return Math.min(100, Math.floor((done / total) * 100));
+}
+
+/** One-line status of a group, e.g. `downloading · 45% · 3.2 MB/s`; `speed` is the pieces' summed speed. */
+export function groupStatusText(files: FileView[], speed: number, opensAt: string | null = null): string {
+  const status = groupStatus(files);
+  if (typeof status === "object") return `${status.Failed.count} failed`;
+
+  const percent = groupPercent(files);
+  const percentText = percent === null || percent === 0 ? null : `${percent}%`;
+  switch (status) {
+    case "Active":
+      return ["downloading", percentText, speed > 0 ? formatSpeed(speed) : null].filter(Boolean).join(" · ");
+    case "Retrying":
+      return "retrying";
+    case "WaitingForUser":
+      return "waiting for you";
+    case "WaitingForSchedule":
+      return waitingText(opensAt);
+    case "Paused":
+      return ["paused", percentText].filter(Boolean).join(" · ");
+    case "Queued":
+      return "queued";
+    case "Done":
+      return "done";
+  }
+}
+
 /** Sum of the current speeds of a game's files, in bytes per second. */
 export function gameSpeed(files: FileView[], speeds: Speeds): number {
   return files.reduce((sum, file) => sum + (speeds[file.id] ?? 0), 0);

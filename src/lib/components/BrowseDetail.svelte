@@ -92,7 +92,7 @@
   {@const card = detail.card}
   <div class="scroll">
     <header class="head">
-      <div class="cover"><Cover name={card.title} variant="card" src={cover} /></div>
+      <div class="cover"><Cover name={card.title} variant="card" src={cover} loading={!!card.cover && store.imageLoading(card.cover)} /></div>
       <div class="info">
         <h1>{card.title}</h1>
         {#if card.date}<p class="date num">{card.date}</p>{/if}
@@ -140,7 +140,7 @@
               {#if data}
                 <img src={data} alt="Screenshot {index + 1}" draggable="false" />
               {:else}
-                <Cover name="Screenshot {index + 1}" variant="card" />
+                <Cover name="Screenshot {index + 1}" variant="card" loading={store.imageLoading(url)} />
                 <span class="sr-only">Screenshot {index + 1}</span>
               {/if}
             </div>
@@ -156,7 +156,14 @@
           <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
           <div class="names" role="region" aria-label="File names" tabindex="0">
             <ul>
-              {#each detail.files as file, index (index)}<li>{file}</li>{/each}
+              {#each detail.files as file, index (index)}
+                <li>
+                  <span class="file-name">{file.name}</span>
+                  {#if file.parts > 1}<span class="meta"> · {file.parts} parts</span>{/if}
+                  {#if file.kind !== "other"}<span class="meta"> · {file.kind}</span>{/if}
+                  {#if file.note}<span class="meta note">{file.note}</span>{/if}
+                </li>
+              {/each}
             </ul>
           </div>
         </details>
@@ -402,5 +409,13 @@
   .names ul {
     margin: 0;
     padding: 0 0 0 1.8em;
+  }
+
+  .meta {
+    color: var(--text-muted);
+  }
+
+  .note {
+    display: block;
   }
 </style>

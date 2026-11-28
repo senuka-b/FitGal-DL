@@ -6,6 +6,8 @@
 
 use serde::Serialize;
 
+use crate::repack::FileKind;
+
 /// What a result card shows: the facts at the top of a post.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PostCard {
@@ -40,8 +42,8 @@ pub struct PostDetail {
     pub sections: Vec<Section>,
     /// Screenshot thumbnail addresses (`https`, no duplicates, at most 24).
     pub screenshots: Vec<String>,
-    /// The file names behind the post's `fuckingfast.co` links, in page order.
-    pub files: Vec<String>,
+    /// The post's real files (archive pieces folded together), in page order.
+    pub files: Vec<PostFile>,
     /// Whether the post links to a FitGirl paste.
     pub has_paste: bool,
 }
@@ -57,6 +59,19 @@ impl PostDetail {
             || card.original_size.is_some()
             || card.repack_size.is_some()
     }
+}
+
+/// One real file of a post: its pieces grouped, with the post's own note.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PostFile {
+    /// Friendly name of the file.
+    pub name: String,
+    /// The file's role: main, optional, selective or other.
+    pub kind: FileKind,
+    /// How many archive pieces the file is made of (1 when not split).
+    pub parts: u32,
+    /// What the post says the file holds, from its `Selective Download` list.
+    pub note: Option<String>,
 }
 
 /// One part of a post: an optional heading and its blocks.

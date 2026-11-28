@@ -107,6 +107,17 @@ export type Origin =
 /** When a game's archives are deleted after a successful extraction. */
 export type DeleteMode = "after_all" | "after_each_set";
 
+/** What role a real file plays in a repack. */
+export type FileKind = "main" | "optional" | "selective" | "other";
+
+/** One real file of a game: the archive pieces that belong together. */
+export interface FileGroupView {
+  name: string;
+  kind: FileKind;
+  /** The pieces, in piece order. */
+  file_ids: FileId[];
+}
+
 export interface GameView {
   id: GameId;
   name: string;
@@ -116,6 +127,8 @@ export interface GameView {
   bytes_done: number;
   bytes_total: number | null;
   files: FileView[];
+  /** The files folded into the real files they are pieces of; every file id is in exactly one group. */
+  file_groups: FileGroupView[];
   origin: Origin | null;
   release: string | null;
   /** Whether the game only downloads inside the schedule window. */
@@ -207,11 +220,19 @@ export interface PageReply {
   card: PostCard | null;
 }
 
+/** One real file of a group: all of its archive pieces. */
+export interface BatchFile {
+  name: string;
+  kind: FileKind;
+  links: string[];
+}
+
 /** One game's worth of accepted links. */
 export interface BatchGroup {
   release: string | null;
   origin_url: string | null;
   links: string[];
+  files: BatchFile[];
   suggested_name: string | null;
 }
 
@@ -280,12 +301,20 @@ export interface PostCard {
   selective: boolean;
 }
 
+/** One real file of a post: its archive pieces folded together. */
+export interface PostFile {
+  name: string;
+  kind: FileKind;
+  parts: number;
+  note: string | null;
+}
+
 /** A whole FitGirl post opened for reading. */
 export interface PostDetail {
   card: PostCard;
   sections: Section[];
   screenshots: string[];
-  files: string[];
+  files: PostFile[];
   has_paste: boolean;
 }
 

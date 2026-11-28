@@ -2,6 +2,7 @@
 // It lives for the whole app run, so leaving and re-entering the view keeps it.
 
 import * as api from "./api";
+import { SvelteSet } from "svelte/reactivity";
 import type { PostDetail, TopList } from "./api";
 import {
   hasMore,
@@ -57,6 +58,8 @@ class BrowseStore {
   detail = $state<PostDetail | null>(null);
   /** Image data URLs by address; `null` marks a failed load. */
   images = $state<Record<string, string | null>>({});
+  /** Addresses whose image is being fetched right now; reactive so a cover can shimmer. */
+  private readonly loadingImages = new SvelteSet<string>();
 
   private readonly tabs: Record<BrowseTab, TabState> = {
     latest: new TabState(),
@@ -213,11 +216,20 @@ class BrowseStore {
     this.openError = "";
   }
 
+  /** True while the image at `url` is being fetched. */
+  imageLoading(url: string): boolean {
+    return this.loadingImages.has(url);
+  }
+
   /** Fetches an image through the shared queue; a failure leaves `null`. */
   async image(url: string): Promise<void> {
     if (url in this.images) return;
-    const data = await this.queue.request(url);
-    this.images[url] = data;
+    this.loadingImages.add(url);
+    try {
+      this.images[url] = await this.queue.request(url);
+    } finally {
+      this.loadingImages.delete(url);
+    }
   }
 
   /** Forgets failed image loads so the cards ask for them again. */

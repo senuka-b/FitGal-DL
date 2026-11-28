@@ -33,6 +33,8 @@
     replacing: boolean;
     onReplaceOpen: (id: string) => void;
     onReplaceClose: () => void;
+    /** True for a piece drawn under its expanded group. */
+    indented?: boolean;
   }
 
   let {
@@ -48,6 +50,7 @@
     replacing,
     onReplaceOpen,
     onReplaceClose,
+    indented = false,
   }: Props = $props();
 
   let row: HTMLLIElement;
@@ -219,6 +222,7 @@
   class:flash={flashing}
   class:checked={selecting && checked}
   class:selecting
+  class:indented
   style="--status: var(--st-{key}); --status-text: var(--st-{key}-text); --delay: {staggerDelayMs(index)}ms; --flash: var(--st-done)"
   onanimationend={endFlash}
   onclick={rowClick}
@@ -294,6 +298,11 @@
     border-top: 1px solid var(--rule);
     border-left: 2px solid var(--status);
     font-size: var(--fs-body);
+  }
+
+  /* A piece under an expanded group sits one step in from the group row's chevron. */
+  .row.indented {
+    padding-left: calc(var(--sp-5) * 2 - 2px);
   }
 
   /* Completion flash: an overlay in the done green that fades out once. */

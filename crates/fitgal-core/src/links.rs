@@ -12,6 +12,7 @@ use url::Url;
 
 use crate::error::LinkError;
 use crate::import::fetcher::{PageKind, page_kind};
+use crate::repack::{FileKind, group_files};
 
 /// A link that passed every check: the right host, a file id and a filename.
 ///
@@ -465,8 +466,21 @@ pub struct BatchGroup {
     pub origin_url: Option<String>,
     /// The raw links, in paste order.
     pub links: Vec<String>,
+    /// The links joined into real files, in order of first appearance.
+    pub files: Vec<BatchFile>,
     /// The release, else the name suggested by the first file that gives one.
     pub suggested_name: Option<String>,
+}
+
+/// One real file of a group: all of its archive pieces.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct BatchFile {
+    /// Friendly name shown to the user.
+    pub name: String,
+    /// Role of the file in the repack.
+    pub kind: FileKind,
+    /// The raw links of its pieces, in piece order.
+    pub links: Vec<String>,
 }
 
 /// What identifies a group while the rows are being sorted.
@@ -532,6 +546,8 @@ fn group_batch(rows: &[BatchRow]) -> Vec<BatchGroup> {
 
     // Pass 2: put every file in its group, creating groups in first-seen order.
     let mut groups: Vec<BatchGroup> = Vec::new();
+    let filenames_by_link: HashMap<&str, &str> =
+        files.iter().map(|file| (file.raw, file.filename)).collect();
     let mut filenames: Vec<Vec<&str>> = Vec::new();
     let mut index: HashMap<GroupKey, usize> = HashMap::new();
     for (file, key) in files.iter().zip(keys) {
@@ -544,6 +560,7 @@ fn group_batch(rows: &[BatchRow]) -> Vec<BatchGroup> {
                 },
                 origin_url: None,
                 links: Vec::new(),
+                files: Vec::new(),
                 suggested_name: None,
             });
             filenames.push(Vec::new());
@@ -563,7 +580,32 @@ fn group_batch(rows: &[BatchRow]) -> Vec<BatchGroup> {
             .clone()
             .or_else(|| names.iter().find_map(|name| suggest_name(name)));
     }
+    for group in &mut groups {
+        group.files = real_files(group, &filenames_by_link);
+    }
     groups
+}
+
+/// The group's real files: its links, in order, joined into archives by
+/// [`group_files`].
+fn real_files(group: &BatchGroup, filenames_by_link: &HashMap<&str, &str>) -> Vec<BatchFile> {
+    let names: Vec<&str> = group
+        .links
+        .iter()
+        .map(|link| filenames_by_link.get(link.as_str()).copied().unwrap_or(""))
+        .collect();
+    group_files(&names)
+        .into_iter()
+        .map(|file| BatchFile {
+            name: file.name,
+            kind: file.kind,
+            links: file
+                .members
+                .into_iter()
+                .map(|index| group.links[index].clone())
+                .collect(),
+        })
+        .collect()
 }
 
 /// The group a file belongs to by itself, or `None` for a loose untagged file.
@@ -668,10 +710,10 @@ fn href_value_at(text: &str, start: usize) -> (&str, usize) {
 }
 
 /// The tag the site puts between a game name and `.partNN.rar`.
-const SITE_TAG: &str = "_--_fitgirl-repacks.site_--_";
+pub(crate) const SITE_TAG: &str = "_--_fitgirl-repacks.site_--_";
 
 /// The same tag when it opens the file name, so it has no leading `_`.
-const SITE_TAG_AT_START: &str = "fitgirl-repacks.site_--_";
+pub(crate) const SITE_TAG_AT_START: &str = "fitgirl-repacks.site_--_";
 
 /// The game name from a file that carries the site tag, or `None` for any other file.
 ///
@@ -1396,6 +1438,28 @@ mod tests {
             group_summary(&batch),
             vec![(Some("Game A"), Some(POST_A), 2)]
         );
+    }
+
+    #[test]
+    fn batch_groups_carry_real_files() {
+        let first = link("a1", &tagged("G", 1));
+        let second = link("a2", &tagged("G", 2));
+        let bonus = link("a3", "fg-optional-bonus.bin");
+        let batch = input(&format!("{first}\n{second}\n{bonus}"), &[]);
+
+        assert_eq!(batch.groups.len(), 1);
+        let files = &batch.groups[0].files;
+        assert_eq!(files.len(), 2);
+        assert_eq!(
+            files[0],
+            BatchFile {
+                name: "G".to_string(),
+                kind: FileKind::Main,
+                links: vec![first, second],
+            }
+        );
+        assert_eq!(files[1].kind, FileKind::Optional);
+        assert_eq!(files[1].links, vec![bonus]);
     }
 
     #[test]
