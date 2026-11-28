@@ -78,8 +78,8 @@ impl Default for FileId {
 /// Where a game's links came from.
 ///
 /// Written to `state.json` and sent over IPC as `{"kind":"pasted"}`,
-/// `{"kind":"text_file","name":"…"}` or `{"kind":"page","url":"…"}`; the
-/// variant names are part of the file format.
+/// `{"kind":"text_file","name":"…"}`, `{"kind":"page","url":"…"}` or
+/// `{"kind":"local"}`; the variant names are part of the file format.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Origin {
@@ -98,6 +98,9 @@ pub enum Origin {
         /// The post or paste address.
         url: Url,
     },
+    /// A game already installed on disk, added by the user. It has no files,
+    /// and its folder is the install folder, which the queue never deletes.
+    Local,
 }
 
 /// One game: a folder and the files that go into it.
