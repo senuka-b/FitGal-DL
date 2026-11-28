@@ -50,7 +50,7 @@ Anti-goals
 ### 4.2 Browse post page
 
 - `PostDetail.files: Vec<PostFile>` replaces `Vec<String>`: `PostFile { name, kind, parts: u32, note: Option<String> }`.
-- Notes come from the post's spoiler whose heading contains "selective download" (case-insensitive): each list item `NAME (NOTE)` or `NAME` where NAME is the first word; an item whose name matches a file (case-insensitive) gives that file its note. Separator items and unmatched names are ignored. Notes go through the existing text limits.
+- Notes come from the post's spoiler whose heading contains "selective download" (case-insensitive), wherever it sits in the post (the real one follows `Repack Features`): each list item `NAME (NOTE)` or `NAME` where NAME is the first word; an item whose name matches a file gives that file its note. Matching ignores case and a trailing `.bin`/`.rar`, because the list names a file of several pieces `x.bin` while the group is `x`. Separator items and unmatched names are ignored. Notes go through the existing text limits.
 - `BrowseDetail.svelte` "Files (N)": N = real files. Each row: name, then muted `· 33 parts` when parts > 1, a small kind word for `main`/`optional`/`selective` (text, not a coloured badge), and the note on its own muted line. `canAdd` (browse.ts) keeps its rule on `files.length`.
 
 ### 4.3 My games file list
@@ -67,7 +67,7 @@ Anti-goals
 - Also a header control at the right: a search field look-alike reading `Search` with the hint `Ctrl K`, which opens the palette (discoverability).
 - One text input and one result list (`role="listbox"`, options `role="option"`, `aria-activedescendant`). `↑`/`↓` move (wrap), `Enter` runs, `Home`/`End`, mouse hover moves the active row, click runs. The list shows at most 12 rows; each row has a right-aligned muted kind word (`Game`, `Action`, `FitGirl`), no group headings.
 - Empty query: actions (My games, Browse FitGirl, Add links…, Settings, Pause all, Resume all), then games by most recent activity (as the sidebar orders them), up to the row cap.
-- Typed query: matching is case-insensitive substring on the row label; rank: label starts with query, then a word in the label starts with query, then anywhere; ties keep source order. Results: matching games, then for the top 3 matching games their per-game actions (`Play <name>` when it can play, `Open folder of <name>`, `Pause <name>` when it has active or queued files, `Resume <name>` when it has paused files), then matching app actions, then last `Search FitGirl for "<query>"`.
+- Typed query: matching is case-insensitive substring on the row label; rank: label equals the query, then starts with it, then a word starts with it, then anywhere; ties keep source order. Results: matching games, then for the top 3 matching games their per-game actions (`Play <name>` when it can play, `Open folder of <name>`, `Pause <name>` when it has active or queued files, `Resume <name>` when it has paused files), then matching app actions, then last `Search FitGirl for "<query>"`.
 - Running: a game opens its page (view `library`, game selected); actions call the same code as their buttons; the FitGirl row switches to Browse and runs the search with the query (one request). The palette closes after any run.
 - Pure logic in `src/lib/palette.ts` (items, matching, ranking, row cap), tested with vitest; the component wires it.
 
