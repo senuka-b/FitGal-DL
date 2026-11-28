@@ -122,6 +122,10 @@ fn main() {
             commands::library_set_cover,
             commands::library_clear_cover,
             commands::library_cover,
+            commands::add_local_games,
+            commands::scan_folder,
+            commands::game_folder_for_exe,
+            commands::steam_lookup,
         ])
         .build(tauri::generate_context!())
         .expect("the Tauri app should build")

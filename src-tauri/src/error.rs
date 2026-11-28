@@ -9,6 +9,7 @@ use fitgal_core::error::{LinkError, StoreError};
 use fitgal_core::import::ImportError;
 use fitgal_core::library::LibraryError;
 use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
+use fitgal_core::steam::SteamError;
 use serde::Serialize;
 
 /// A failure reported to the webview.
@@ -127,6 +128,20 @@ impl From<LibraryError> for AppError {
             }
             LibraryError::Stopped => AppError::new("library_stopped", "The app is closing."),
         }
+    }
+}
+
+impl From<SteamError> for AppError {
+    /// The message is fixed text: the core error may carry a host.
+    fn from(error: SteamError) -> AppError {
+        let message: &str = match error {
+            SteamError::Network => "Steam could not be reached.",
+            SteamError::Http(_) | SteamError::TooLarge | SteamError::BadResponse => {
+                "Steam's answer could not be used."
+            }
+            SteamError::Untrusted { .. } | SteamError::Setup => "Steam lookup is not available.",
+        };
+        AppError::new("steam_failed", message)
     }
 }
 
@@ -276,6 +291,25 @@ mod tests {
         ];
         for (error, kind) in cases {
             assert_eq!(AppError::from(error).kind, kind);
+        }
+    }
+
+    #[test]
+    fn steam_errors_map_to_one_kind_without_the_host() {
+        for error in [
+            SteamError::Network,
+            SteamError::Http(500),
+            SteamError::TooLarge,
+            SteamError::BadResponse,
+            SteamError::Setup,
+            SteamError::Untrusted {
+                host: "evil.example".to_string(),
+            },
+        ] {
+            let mapped = AppError::from(error);
+
+            assert_eq!(mapped.kind, "steam_failed");
+            assert!(!mapped.message.contains("evil"), "{}", mapped.message);
         }
     }
 

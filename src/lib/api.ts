@@ -102,7 +102,8 @@ export type ExtractTarget = "subfolder" | "in_place";
 export type Origin =
   | { kind: "pasted" }
   | { kind: "text_file"; name: string }
-  | { kind: "page"; url: string };
+  | { kind: "page"; url: string }
+  | { kind: "local" };
 
 /** When a game's archives are deleted after a successful extraction. */
 export type DeleteMode = "after_all" | "after_each_set";
@@ -555,3 +556,52 @@ export const librarySetLaunch = (gameId: GameId, launch: LaunchSettings): Promis
   invoke("library_set_launch", { gameId, launch });
 /** Scans for Wine and Proton installs; run when a settings panel opens. */
 export const libraryRunners = (): Promise<RunnerReport> => invoke("library_runners");
+
+/** One game already on disk that the user wants in My games. */
+export interface LocalGameInput {
+  name: string;
+  folder: string;
+  exe: string;
+}
+
+/** The outcome of adding one `LocalGameInput`: the new game, or why not. */
+export interface AddLocalResult {
+  name: string;
+  game_id: GameId | null;
+  error: string | null;
+}
+
+/** A game found in a folder; `exes` is best first; `known`: a game in My games uses the folder. */
+export interface ScanCandidate {
+  name: string;
+  folder: string;
+  exes: string[];
+  known: boolean;
+}
+
+/** What a Steam lookup found; `exe` is set only when Steam's launch program exists in the folder. */
+export interface SteamResult {
+  app_id: number;
+  title: string;
+  exe: string | null;
+}
+
+/** The game folder of a picked `.exe`, with that folder's ranked programs (the picked one first). */
+export interface FolderForExe {
+  name: string;
+  folder: string;
+  exes: string[];
+}
+
+/** Adds games that are already installed. One failing item never stops the others. */
+export const addLocalGames = (games: LocalGameInput[]): Promise<AddLocalResult[]> =>
+  invoke("add_local_games", { games });
+/** Finds the games in a folder (offline). */
+export const scanFolder = (path: string): Promise<ScanCandidate[]> =>
+  invoke("scan_folder", { path });
+/** The game folder and ranked programs for one picked `.exe`. */
+export const gameFolderForExe = (exe: string): Promise<FolderForExe> =>
+  invoke("game_folder_for_exe", { exe });
+/** Asks Steam for a game's launch program; call only from an explicit Look up click. */
+export const steamLookup = (name: string, folder: string): Promise<SteamResult | null> =>
+  invoke("steam_lookup", { name, folder });

@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-game-folder-for-exe"
+description = "Enables the game_folder_for_exe command without any pre-configured scope."
+commands.allow = ["game_folder_for_exe"]
+
+[[permission]]
+identifier = "deny-game-folder-for-exe"
+description = "Denies the game_folder_for_exe command without any pre-configured scope."
+commands.deny = ["game_folder_for_exe"]

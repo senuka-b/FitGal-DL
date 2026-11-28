@@ -11,7 +11,9 @@ use std::path::{Path, PathBuf};
 use fitgal_core::browse::{ListPage, PostCard, PostDetail, SearchPage, TopList};
 use fitgal_core::extract::{DeleteMode, Extraction};
 use fitgal_core::import::fetcher::{PageFetcher, PageImport, PageKind, page_kind};
-use fitgal_core::library::{LaunchSettings, LibraryView, RunnerReport};
+use fitgal_core::library::discover;
+use fitgal_core::library::exe::rank_executables;
+use fitgal_core::library::{LaunchSettings, LibraryHandle, LibraryView, RunnerReport};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
@@ -19,9 +21,10 @@ use fitgal_core::queue::{
     AddedLinks, BulkAction, FileId, GameId, GameView, Origin, QueueHandle, QueueSnapshot,
     Selection, Target,
 };
+use fitgal_core::steam::{self, SteamMatch};
 use fitgal_core::store::Settings;
 use fitgal_core::trust::check_page_trusted;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, State};
 use tauri_plugin_opener::OpenerExt;
 use url::Url;
@@ -771,6 +774,256 @@ pub async fn library_cover(
     Ok(state.library.cover(game_id).await?)
 }
 
+/// One game the user wants in My games: it is already on disk.
+#[derive(Debug, Clone, Deserialize)]
+pub struct LocalGameInput {
+    /// The name to show.
+    pub name: String,
+    /// The game's folder.
+    pub folder: PathBuf,
+    /// The program that starts it, inside `folder`.
+    pub exe: PathBuf,
+}
+
+/// What adding one [`LocalGameInput`] came to: the new game, or why not.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct AddLocalResult {
+    /// The name as given.
+    pub name: String,
+    /// The new game; `None` when it could not be added.
+    pub game_id: Option<GameId>,
+    /// Why it could not be added, as a sentence for the user.
+    pub error: Option<String>,
+}
+
+/// Checks one item of `add_local_games`: a name, a full folder path and a full exe path.
+fn validate_local_game(input: &LocalGameInput) -> Result<String, AppError> {
+    let name: &str = input.name.trim();
+    if name.is_empty() {
+        return Err(AppError::new("invalid_name", "The game needs a name."));
+    }
+    require_full_path(&input.folder)?;
+    require_full_path(&input.exe)?;
+    Ok(name.to_string())
+}
+
+/// Adds one existing game: a queue game with no files, then the library's
+/// adoption. If the adoption fails the queue game is taken out again; the
+/// removal only forgets it and never touches the folder.
+async fn add_local_game_with(
+    queue: &QueueHandle,
+    library: &LibraryHandle,
+    input: &LocalGameInput,
+) -> Result<GameId, AppError> {
+    let name: String = validate_local_game(input)?;
+    let id: GameId = queue
+        .add_local_game(name.clone(), input.folder.clone())
+        .await?;
+    if let Err(error) = library
+        .adopt_local(id, name, input.folder.clone(), input.exe.clone())
+        .await
+    {
+        if let Err(undo) = queue.remove(Target::Game(id), false).await {
+            tracing::warn!(%undo, "could not take back a local game that failed to adopt");
+        }
+        return Err(error.into());
+    }
+    Ok(id)
+}
+
+/// The work of `add_local_games`: every item is tried, in order, and each
+/// reports its own result.
+async fn add_local_games_with(
+    queue: &QueueHandle,
+    library: &LibraryHandle,
+    games: Vec<LocalGameInput>,
+) -> Vec<AddLocalResult> {
+    let mut results: Vec<AddLocalResult> = Vec::with_capacity(games.len());
+    for input in games {
+        let outcome: Result<GameId, AppError> = add_local_game_with(queue, library, &input).await;
+        results.push(match outcome {
+            Ok(id) => AddLocalResult {
+                name: input.name,
+                game_id: Some(id),
+                error: None,
+            },
+            Err(error) => {
+                tracing::info!(kind = error.kind, "a local game was not added");
+                AddLocalResult {
+                    name: input.name,
+                    game_id: None,
+                    error: Some(error.message),
+                }
+            }
+        });
+    }
+    results
+}
+
+/// Adds games that are already installed to My games. One call for one or
+/// many; one item failing never stops the others.
+#[tauri::command]
+pub async fn add_local_games(
+    state: State<'_, AppState>,
+    games: Vec<LocalGameInput>,
+) -> Result<Vec<AddLocalResult>, AppError> {
+    Ok(add_local_games_with(&state.queue, &state.library, games).await)
+}
+
+/// A game found by `scan_folder`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScanCandidate {
+    /// The folder's name, cleaned.
+    pub name: String,
+    /// The game's folder.
+    pub folder: PathBuf,
+    /// Likely programs to start, best first.
+    pub exes: Vec<PathBuf>,
+    /// A game in My games already uses this folder.
+    pub known: bool,
+}
+
+/// The canonical form of `path`, or `path` itself when it cannot be resolved.
+fn canonical_or_same(path: &Path) -> PathBuf {
+    path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Scans `root` for games and marks the ones whose folder is `game_folders`'
+/// (compared as canonical paths). Reads the disk.
+fn scan_with_known(root: &Path, game_folders: &[PathBuf]) -> Vec<ScanCandidate> {
+    let used: HashSet<PathBuf> = game_folders
+        .iter()
+        .map(|folder| canonical_or_same(folder))
+        .collect();
+    discover::scan_folder(root)
+        .into_iter()
+        .map(|candidate| ScanCandidate {
+            known: used.contains(&canonical_or_same(&candidate.folder)),
+            name: candidate.name,
+            folder: candidate.folder,
+            exes: candidate.exes,
+        })
+        .collect()
+}
+
+/// Finds the games in a folder, offline. A candidate whose folder a game in
+/// My games already uses is flagged `known`.
+#[tauri::command]
+pub async fn scan_folder(
+    state: State<'_, AppState>,
+    path: PathBuf,
+) -> Result<Vec<ScanCandidate>, AppError> {
+    require_full_path(&path)?;
+    let game_folders: Vec<PathBuf> = state
+        .queue
+        .snapshot()
+        .await?
+        .games
+        .into_iter()
+        .map(|game| game.folder)
+        .collect();
+    run_blocking(move || scan_with_known(&path, &game_folders)).await
+}
+
+/// The game folder an `.exe` belongs to and that folder's ranked programs.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FolderForExe {
+    /// The folder's name, cleaned.
+    pub name: String,
+    /// The game's folder.
+    pub folder: PathBuf,
+    /// Likely programs to start; the picked one first.
+    pub exes: Vec<PathBuf>,
+}
+
+/// The folder of a picked `.exe` (walking up out of `bin`-like folders), its
+/// name, and its ranked programs with the picked one first. Reads the disk.
+fn folder_for_exe(exe: &Path) -> Result<FolderForExe, AppError> {
+    require_full_path(exe)?;
+    if !exe.is_file() {
+        return Err(AppError::new(
+            "invalid_path",
+            "That program does not exist.",
+        ));
+    }
+    let folder: PathBuf = discover::game_folder_for_exe(exe);
+    let name: String = discover::clean_name(
+        &folder
+            .file_name()
+            .map(|part| part.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+    );
+    let picked: PathBuf = canonical_or_same(exe);
+    let mut exes: Vec<PathBuf> = vec![exe.to_path_buf()];
+    exes.extend(
+        rank_executables(&folder, &name)
+            .into_iter()
+            .filter(|other| canonical_or_same(other) != picked),
+    );
+    Ok(FolderForExe { name, folder, exes })
+}
+
+/// The game folder of a single picked `.exe`, for the "Choose .exe" path.
+#[tauri::command]
+pub async fn game_folder_for_exe(exe: PathBuf) -> Result<FolderForExe, AppError> {
+    run_blocking(move || folder_for_exe(&exe)).await?
+}
+
+/// Runs blocking disk work off the async runtime.
+async fn run_blocking<T, F>(work: F) -> Result<T, AppError>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(work)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "a disk task did not finish");
+            AppError::new("task_failed", "The folder could not be read.")
+        })
+}
+
+/// What `steam_lookup` found.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SteamResult {
+    /// Steam's app id.
+    pub app_id: u32,
+    /// Steam's title for the game.
+    pub title: String,
+    /// Steam's launch program, when it exists inside the game's folder.
+    pub exe: Option<PathBuf>,
+}
+
+/// Joins a Steam match with the launch program that exists inside `folder`.
+fn steam_result(found: SteamMatch, folder: &Path) -> SteamResult {
+    SteamResult {
+        exe: steam::resolve_launch(folder, &found.launch),
+        app_id: found.app_id,
+        title: found.title,
+    }
+}
+
+/// Asks Steam which program starts the game. Runs only when the user clicks
+/// Look up; `None` when Steam knows no such game.
+#[tauri::command]
+pub async fn steam_lookup(
+    state: State<'_, AppState>,
+    name: String,
+    folder: PathBuf,
+) -> Result<Option<SteamResult>, AppError> {
+    require_full_path(&folder)?;
+    let name: &str = name.trim();
+    if name.is_empty() {
+        return Err(AppError::new("invalid_name", "The game needs a name."));
+    }
+    let Some(found) = state.steam.lookup(name).await? else {
+        return Ok(None);
+    };
+    run_blocking(move || steam_result(found, &folder))
+        .await
+        .map(Some)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1183,5 +1436,210 @@ mod tests {
             );
         }
         assert!(validate_settings(&absolute).is_ok());
+    }
+
+    /// A queue and a library over one temp data folder, with no download work.
+    async fn local_rig() -> (
+        tempfile::TempDir,
+        QueueHandle,
+        fitgal_core::library::LibraryHandle,
+    ) {
+        use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+        use fitgal_core::queue::worker::spawn_resolver_worker;
+        use fitgal_core::queue::{QueueConfig, spawn_queue};
+        use fitgal_core::resolve::LazyResolver;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_sender, receiver) = tokio::sync::watch::channel(Settings::default());
+        let resolver =
+            LazyResolver::with_launcher(HangingLauncher, receiver, dir.path().to_path_buf());
+        let (events, worker_events) = tokio::sync::mpsc::unbounded_channel();
+        let (client, _worker) = spawn_resolver_worker(resolver, events);
+        let queue = spawn_queue(QueueConfig {
+            state_dir: dir.path().to_path_buf(),
+            max_concurrent: 3,
+            fetcher: ReqwestFetcher::new().unwrap(),
+            retry: RetryPolicy::default(),
+            resolver: client,
+            worker_events,
+            save_counter: None,
+            schedule: fitgal_core::window::Schedule::default(),
+            clock: std::sync::Arc::new(fitgal_core::window::SystemClock),
+            extractor: std::sync::Arc::new(fitgal_core::extract::ToolExtractor::new()),
+            auto_extract: false,
+            extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
+        })
+        .await
+        .unwrap();
+        let options = crate::settings::library_options(&Settings::default());
+        let library =
+            fitgal_core::library::spawn_library(crate::setup::library_config(dir.path(), options))
+                .await
+                .unwrap();
+        (dir, queue, library)
+    }
+
+    /// `<root>/<name>/<name>.exe`; returns the folder and the exe.
+    fn fake_game(root: &Path, name: &str) -> (PathBuf, PathBuf) {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let exe = folder.join(format!("{name}.exe"));
+        std::fs::write(&exe, b"MZ").unwrap();
+        (folder, exe)
+    }
+
+    #[tokio::test]
+    async fn adding_a_local_game_adopts_it() {
+        let (dir, queue, library) = local_rig().await;
+        let (folder, exe) = fake_game(&dir.path().join("games"), "Elden Ring");
+
+        let results = add_local_games_with(
+            &queue,
+            &library,
+            vec![LocalGameInput {
+                name: " Elden Ring ".to_string(),
+                folder: folder.clone(),
+                exe: exe.clone(),
+            }],
+        )
+        .await;
+
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].error, None);
+        let id = results[0].game_id.expect("a game id");
+        let games = queue.snapshot().await.unwrap().games;
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].name, "Elden Ring");
+        assert_eq!(games[0].origin, Some(Origin::Local));
+        let views = library.snapshot().await.unwrap();
+        let view = views.iter().find(|view| view.game == id).unwrap();
+        assert_eq!(view.install, fitgal_core::library::Install::Installed);
+        assert_eq!(view.executable, Some(exe));
+        assert!(view.executable_chosen);
+    }
+
+    #[tokio::test]
+    async fn a_failed_adopt_leaves_no_game() {
+        let (dir, queue, library) = local_rig().await;
+        let games_root = dir.path().join("games");
+        let (folder, _exe) = fake_game(&games_root, "Bad");
+        let (_other, outside) = fake_game(&games_root, "Elsewhere");
+        let (good_folder, good_exe) = fake_game(&games_root, "Good");
+
+        let results = add_local_games_with(
+            &queue,
+            &library,
+            vec![
+                LocalGameInput {
+                    name: "Bad".to_string(),
+                    folder: folder.clone(),
+                    exe: outside,
+                },
+                LocalGameInput {
+                    name: "Good".to_string(),
+                    folder: good_folder,
+                    exe: good_exe,
+                },
+            ],
+        )
+        .await;
+
+        assert_eq!(results[0].game_id, None);
+        assert!(results[0].error.is_some());
+        assert!(results[1].game_id.is_some(), "one failure stops no one");
+        let games = queue.snapshot().await.unwrap().games;
+        assert_eq!(games.len(), 1);
+        assert_eq!(games[0].name, "Good");
+        assert!(folder.is_dir(), "the folder is never touched");
+    }
+
+    #[tokio::test]
+    async fn a_folder_already_in_my_games_is_reported_for_that_item_only() {
+        let (dir, queue, library) = local_rig().await;
+        let (folder, exe) = fake_game(&dir.path().join("games"), "Same");
+        let item = |name: &str| LocalGameInput {
+            name: name.to_string(),
+            folder: folder.clone(),
+            exe: exe.clone(),
+        };
+
+        let results = add_local_games_with(&queue, &library, vec![item("One"), item("Two")]).await;
+
+        assert!(results[0].game_id.is_some());
+        assert_eq!(results[1].game_id, None);
+        assert_eq!(
+            results[1].error.as_deref(),
+            Some("Another game already uses this folder.")
+        );
+    }
+
+    #[test]
+    fn scan_marks_known_folders() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (known, _) = fake_game(dir.path(), "Known Game");
+        let (_fresh, _) = fake_game(dir.path(), "Fresh Game");
+
+        let found = scan_with_known(dir.path(), std::slice::from_ref(&known));
+
+        let flags: Vec<(&str, bool)> = found
+            .iter()
+            .map(|candidate| (candidate.name.as_str(), candidate.known))
+            .collect();
+        assert_eq!(flags, vec![("Fresh Game", false), ("Known Game", true)]);
+        assert_eq!(found[1].folder, known);
+        assert!(!found[1].exes.is_empty());
+    }
+
+    #[test]
+    fn a_picked_exe_leads_its_folders_ranked_list() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let (folder, exe) = fake_game(dir.path(), "Some Game");
+        let tool = folder.join("tool.exe");
+        std::fs::write(&tool, b"MZ").unwrap();
+
+        let found = folder_for_exe(&tool).unwrap();
+
+        assert_eq!(found.name, "Some Game");
+        assert_eq!(found.folder, folder);
+        assert_eq!(found.exes.first(), Some(&tool));
+        assert!(found.exes.contains(&exe));
+        assert_eq!(found.exes.iter().filter(|path| **path == tool).count(), 1);
+    }
+
+    #[test]
+    fn a_picked_exe_must_be_a_full_path_to_a_file() {
+        let dir = tempfile::TempDir::new().unwrap();
+
+        assert_eq!(
+            folder_for_exe(Path::new("game.exe")).unwrap_err().kind,
+            "invalid_path"
+        );
+        assert_eq!(
+            folder_for_exe(&dir.path().join("missing.exe"))
+                .unwrap_err()
+                .kind,
+            "invalid_path"
+        );
+    }
+
+    #[test]
+    fn a_steam_launch_path_is_kept_only_when_it_exists_in_the_folder() {
+        let dir = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(dir.path().join("bin/x64")).unwrap();
+        std::fs::write(dir.path().join("bin/x64/Game.exe"), b"MZ").unwrap();
+        let found = fitgal_core::steam::SteamMatch {
+            app_id: 7,
+            title: "Game".to_string(),
+            launch: vec!["bin/x64/Game.exe".to_string()],
+        };
+
+        let hit = steam_result(found.clone(), dir.path());
+        let empty = tempfile::TempDir::new().unwrap();
+        let miss = steam_result(found, empty.path());
+
+        assert_eq!(hit.app_id, 7);
+        assert_eq!(hit.title, "Game");
+        assert_eq!(hit.exe, Some(dir.path().join("bin/x64/Game.exe")));
+        assert_eq!(miss.exe, None);
     }
 }
