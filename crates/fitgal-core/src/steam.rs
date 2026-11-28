@@ -79,6 +79,9 @@ pub enum SteamError {
     /// A response was not the JSON that was expected.
     #[error("Steam's answer could not be read")]
     BadResponse,
+    /// The client could not be set up (its fixed addresses did not parse).
+    #[error("Steam lookup is not available")]
+    Setup,
 }
 
 /// Asks Steam for a game's launch executables. Cloning is not offered: share
@@ -97,8 +100,8 @@ pub struct SteamClient {
 impl SteamClient {
     /// A client that only talks to the Steam hosts over `https`.
     pub fn new() -> Result<SteamClient, SteamError> {
-        let store: Url = Url::parse(STORE_ORIGIN).map_err(|_| SteamError::BadResponse)?;
-        let info: Url = Url::parse(INFO_ORIGIN).map_err(|_| SteamError::BadResponse)?;
+        let store: Url = Url::parse(STORE_ORIGIN).map_err(|_| SteamError::Setup)?;
+        let info: Url = Url::parse(INFO_ORIGIN).map_err(|_| SteamError::Setup)?;
         SteamClient::with_origins(trust::check_steam_trusted, store, info)
     }
 
@@ -247,9 +250,14 @@ fn pick_item(items: Vec<SearchItem>, term: &str) -> Option<SearchItem> {
 }
 
 /// Lower-case, letters and digits only, words separated by one space.
+/// Apostrophes are dropped without splitting a word ("Don't" is "dont").
 fn normalise(name: &str) -> String {
-    let mut out: String = String::with_capacity(name.len());
-    for word in name
+    let squeezed: String = name
+        .chars()
+        .filter(|c: &char| !matches!(c, '\'' | '\u{2019}' | '\u{2018}' | '`'))
+        .collect();
+    let mut out: String = String::with_capacity(squeezed.len());
+    for word in squeezed
         .split(|c: char| !c.is_alphanumeric())
         .filter(|word: &&str| !word.is_empty())
     {
@@ -320,10 +328,13 @@ fn error_kind(error: &SteamError) -> &'static str {
         SteamError::Http(_) => "http",
         SteamError::TooLarge => "too_large",
         SteamError::BadResponse => "bad_response",
+        SteamError::Setup => "setup",
     }
 }
 
-/// The first of `launch` that is a file inside `folder`, canonical.
+/// The first of `launch` that is a file inside `folder`, as `folder` joined
+/// with the on-disk segments (the caller's form of the path, so on Windows no
+/// `\\?\` prefix is added).
 ///
 /// Each path is read with `\` or `/` as the separator and matched one segment
 /// at a time, ignoring case (Steam's paths come from Windows). A path with a
@@ -333,11 +344,11 @@ pub fn resolve_launch(folder: &Path, launch: &[String]) -> Option<PathBuf> {
     let root: PathBuf = folder.canonicalize().ok()?;
     launch
         .iter()
-        .find_map(|entry: &String| resolve_one(&root, entry))
+        .find_map(|entry: &String| resolve_one(folder, &root, entry))
 }
 
-/// One launch path inside the canonical `root`.
-fn resolve_one(root: &Path, entry: &str) -> Option<PathBuf> {
+/// One launch path under `folder`, checked against its canonical `root`.
+fn resolve_one(folder: &Path, root: &Path, entry: &str) -> Option<PathBuf> {
     let segments: Vec<&str> = entry
         .split(['/', '\\'])
         .filter(|segment: &&str| !segment.is_empty() && *segment != ".")
@@ -350,12 +361,12 @@ fn resolve_one(root: &Path, entry: &str) -> Option<PathBuf> {
     {
         return None;
     }
-    let mut current: PathBuf = root.to_path_buf();
+    let mut current: PathBuf = folder.to_path_buf();
     for segment in segments {
         current = child_named(&current, segment)?;
     }
     let canonical: PathBuf = current.canonicalize().ok()?;
-    (canonical.starts_with(root) && canonical.is_file()).then_some(canonical)
+    (canonical.starts_with(root) && canonical.is_file()).then_some(current)
 }
 
 /// The entry of `dir` named `name`: an exact match first, else the first
@@ -382,5 +393,8 @@ mod tests {
         assert_eq!(normalise("  Hades:  II "), "hades ii");
         assert_eq!(normalise("Hades"), normalise("hades!"));
         assert_ne!(normalise("Hades II"), normalise("Hades"));
+        assert_eq!(normalise("Don't Starve"), normalise("Dont Starve"));
+        assert_eq!(normalise("Don\u{2019}t Starve"), "dont starve");
+        assert_eq!(normalise("Half-Life: Alyx"), "half life alyx");
     }
 }

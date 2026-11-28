@@ -5,6 +5,8 @@
 //! pointed at the mock server.
 
 use std::fs;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpListener;
 
 use fitgal_core::steam::{SteamClient, SteamError, SteamMatch, resolve_launch};
 use fitgal_core::trust::Untrusted;
@@ -211,10 +213,7 @@ fn resolve_launch_matches_case_insensitively() {
     fs::create_dir_all(dir.path().join("bin/x64")).unwrap();
     fs::write(dir.path().join("bin/x64/game.exe"), b"MZ").unwrap();
     let found = resolve_launch(dir.path(), &["Bin\\X64\\Game.exe".to_owned()]).unwrap();
-    assert_eq!(
-        found,
-        dir.path().join("bin/x64/game.exe").canonicalize().unwrap()
-    );
+    assert_eq!(found, dir.path().join("bin/x64/game.exe"));
 }
 
 #[test]
@@ -223,8 +222,107 @@ fn resolve_launch_takes_the_first_that_exists() {
     fs::write(dir.path().join("b.exe"), b"MZ").unwrap();
     let launch = ["missing.exe".to_owned(), "B.exe".to_owned()];
     let found = resolve_launch(dir.path(), &launch).unwrap();
-    assert_eq!(found, dir.path().join("b.exe").canonicalize().unwrap());
+    assert_eq!(found, dir.path().join("b.exe"));
     assert_eq!(resolve_launch(dir.path(), &["nope.exe".to_owned()]), None);
+}
+
+#[test]
+fn resolve_launch_returns_a_path_in_the_callers_form() {
+    let dir = tempfile::tempdir().unwrap();
+    fs::create_dir_all(dir.path().join("Bin")).unwrap();
+    fs::write(dir.path().join("Bin/Game.exe"), b"MZ").unwrap();
+    let found = resolve_launch(dir.path(), &["bin\\game.exe".to_owned()]).unwrap();
+    assert!(found.starts_with(dir.path()));
+    assert_eq!(found, dir.path().join("Bin").join("Game.exe"));
+}
+
+#[tokio::test]
+async fn a_blank_name_is_none_without_a_request() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&server)
+        .await;
+    assert_eq!(client_for(&server).lookup("   ").await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn missing_app_data_gives_a_match_with_no_launch() {
+    let server = MockServer::start().await;
+    mount_search(&server, json!([{ "id": 5, "name": "Ghost" }])).await;
+    Mock::given(method("GET"))
+        .and(path("/v1/info/5"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({ "data": {} })))
+        .mount(&server)
+        .await;
+    let found = client_for(&server).lookup("Ghost").await.unwrap().unwrap();
+    assert_eq!(found.app_id, 5);
+    assert!(found.launch.is_empty());
+}
+
+#[tokio::test]
+async fn a_second_redirect_hop_is_checked_too() {
+    let untouched = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(0)
+        .mount(&untouched)
+        .await;
+    let target: String = format!("http://localhost:{}/loot", untouched.address().port());
+
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/api/storesearch/"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", "/hop2"))
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/hop2"))
+        .respond_with(ResponseTemplate::new(302).insert_header("location", target.as_str()))
+        .mount(&server)
+        .await;
+    let error = client_for(&server).lookup("x").await.unwrap_err();
+    assert_eq!(
+        error,
+        SteamError::Untrusted {
+            host: "localhost".to_owned()
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_chunked_body_over_the_cap_is_cut_while_streaming() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port: u16 = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        let Ok((mut stream, _)) = listener.accept().await else {
+            return;
+        };
+        let mut request = [0u8; 2048];
+        let _ = stream.read(&mut request).await;
+        let head = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n";
+        if stream.write_all(head.as_bytes()).await.is_err() {
+            return;
+        }
+        let chunk = vec![b'a'; 64 * 1024];
+        for _ in 0..64 {
+            let header = format!("{:x}\r\n", chunk.len());
+            let sent = stream.write_all(header.as_bytes()).await.is_ok()
+                && stream.write_all(&chunk).await.is_ok()
+                && stream.write_all(b"\r\n").await.is_ok();
+            if !sent {
+                return;
+            }
+        }
+        let _ = stream.write_all(b"0\r\n\r\n").await;
+    });
+    let origin: Url = Url::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+    let client = SteamClient::with_origins(loopback_only, origin.clone(), origin).unwrap();
+    assert_eq!(
+        client.lookup("big").await.unwrap_err(),
+        SteamError::TooLarge
+    );
 }
 
 #[test]
