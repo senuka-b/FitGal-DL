@@ -3,8 +3,8 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FitGal-DL: download, check and install FitGirl repacks</title>
-<meta name="description" content="A desktop download manager and game launcher for FitGirl repacks on fuckingfast.co. One batch of .partNN.rar links becomes one game: resolved, downloaded, extracted, MD5-checked, installed and playable. Windows and Linux.">
+<title>FitGal-DL: download FitGirl repacks directly, no torrent client</title>
+<meta name="description" content="A download manager for FitGirl repacks. Paste a post link and it downloads every part from fuckingfast.co direct links, resumes after crashes, then extracts and installs the game. No torrent client needed. Windows and Linux.">
 <meta name="theme-color" content="#0a0c0d">
 <link rel="canonical" href="https://fitgal.senuka.dev/">
 <link rel="icon" type="image/png" href="img/favicon-32.png">
@@ -12,16 +12,16 @@
 
 <meta property="og:type" content="website">
 <meta property="og:site_name" content="FitGal-DL">
-<meta property="og:title" content="FitGal-DL: from 38 links to one Play button">
-<meta property="og:description" content="Download manager and launcher for FitGirl repacks. Resumable transfers, Cloudflare handled by your own browser, extraction, MD5 check, install. Windows and Linux.">
+<meta property="og:title" content="FitGal-DL: FitGirl repacks, downloaded directly. No torrents.">
+<meta property="og:description" content="A download manager for FitGirl repacks. It downloads from fuckingfast.co direct links, so you need no torrent client. Windows and Linux.">
 <meta property="og:url" content="https://fitgal.senuka.dev/">
 <meta property="og:image" content="https://fitgal.senuka.dev/img/og.jpg">
 <meta property="og:image:width" content="1200">
 <meta property="og:image:height" content="630">
 <meta property="og:image:alt" content="The FitGal-DL library: a sidebar of games with progress lines and a grid of covers.">
 <meta name="twitter:card" content="summary_large_image">
-<meta name="twitter:title" content="FitGal-DL: from 38 links to one Play button">
-<meta name="twitter:description" content="Download manager and launcher for FitGirl repacks. Windows and Linux.">
+<meta name="twitter:title" content="FitGal-DL: FitGirl repacks, downloaded directly. No torrents.">
+<meta name="twitter:description" content="A download manager for FitGirl repacks. It downloads from fuckingfast.co direct links, so you need no torrent client.">
 <meta name="twitter:image" content="https://fitgal.senuka.dev/img/og.jpg">
 
 <link rel="preload" href="fonts/rajdhani-latin-700-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -39,9 +39,9 @@
       <span>FITGAL</span>
     </a>
     <nav aria-label="Sections">
+      <a href="#problem">Why direct links</a>
       <a href="#how">How it works</a>
       <a href="#features">Features</a>
-      <a href="#screens">Screens</a>
       <a href="#needs">Requirements</a>
       <a href="#privacy">Privacy</a>
       <a href="https://github.com/senuka-b/FitGal-DL" rel="noopener">GitHub</a>
@@ -55,18 +55,17 @@
 <!-- ============ HERO ============ -->
 <section class="hero wrap" id="top">
   <div class="hero-grid">
-    <h1><span class="l">From <em class="num" data-count="38">38</em> links</span><span class="l">to one play</span><span class="l">button.</span></h1>
+    <h1><span class="l">FitGirl repacks,</span><span class="l">downloaded directly.</span><span class="l"><em>No torrents.</em></span></h1>
     <div class="hero-copy">
-      <p class="lede">A FitGirl repack is 20 to 100 <code>.partNN.rar</code> files on <code>fuckingfast.co</code>, each behind a Cloudflare check, each one a chance to lose an evening to a dropped connection.</p>
-      <p>FitGal-DL treats the batch as one game. It resolves the links, downloads a few files at a time, resumes after a crash, extracts, checks the MD5 lists, runs the installer and files the result in a library with a Play button.</p>
+      <p class="lede">FitGal-DL is a download manager for FitGirl repacks. Paste a post link and it downloads every part from fuckingfast.co, resumes what breaks, then extracts and installs the game.</p>
       <div class="cta">
         <a class="btn btn-big" id="hero-dl" href="https://github.com/senuka-b/FitGal-DL/releases/latest" rel="noopener">
           <svg viewBox="0 0 20 20" width="18" height="18" aria-hidden="true"><path d="M10 2v10m0 0-4-4m4 4 4-4M3 16h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="square"/></svg>
           <span id="hero-dl-label">Download</span>
         </a>
-        <a class="textlink" href="#demo">Watch a batch go through</a>
+        <a class="textlink" href="https://github.com/senuka-b/FitGal-DL" rel="noopener">View the source on GitHub</a>
       </div>
-      <p class="meta num" id="hero-meta">Windows 10/11 x64 · Linux x64 · free, open source, no account</p>
+      <p class="meta num" id="hero-meta">Free and open source. Windows 10/11 and Linux.</p>
     </div>
   </div>
 </section>
@@ -75,7 +74,7 @@
 
 <!-- ============ DEMO ============ -->
 <section class="demo-sec wrap" id="demo" aria-labelledby="demo-h">
-  <h2 id="demo-h" class="sr-only">A batch, start to finish</h2>
+  <h2 id="demo-h" class="sr-only">One batch, from pasted link to Play button</h2>
 
   <div class="demo reveal" id="demoRoot" style="--game:#d98f68">
     <div class="demo-bar" aria-hidden="true">
@@ -143,7 +142,7 @@
   </div>
 
   <div class="demo-ctl reveal">
-    <ol class="steps" id="dSteps" aria-label="Stages of a batch; choose one to show it">
+    <ol class="steps" id="dSteps" aria-label="Stages of a batch; choose one to hold on it">
       <li><button type="button" data-seek="1.5"><b class="num">01</b>Paste</button></li>
       <li><button type="button" data-seek="3.8"><b class="num">02</b>Resolve</button></li>
       <li><button type="button" data-seek="9.5"><b class="num">03</b>Download</button></li>
@@ -154,25 +153,35 @@
     </ol>
     <div class="ctl-row">
       <button type="button" class="tool" id="dToggle" aria-pressed="false">Pause loop</button>
-      <p class="fine">Recreated in HTML and sped up; nothing on this page downloads anything. Pick a stage to freeze on it.</p>
+      <p class="fine">Recreated in HTML and sped up, so nothing here downloads anything. Pick a stage to hold on it.</p>
     </div>
   </div>
 </section>
 
-<!-- ============ HOW / FEATURES ============ -->
+<!-- ============ PROBLEM ============ -->
+<section class="sec wrap" id="problem" aria-labelledby="problem-h">
+  <div class="sec-head">
+    <h2 id="problem-h">Direct links skip the torrent client, but not the clicking</h2>
+    <p>Most FitGirl posts offer a torrent and a set of direct links on <code>fuckingfast.co</code>. The direct links need no torrent client, no open port and no seeding.</p>
+    <p>They need patience instead. A repack is 20 to 100 <code>.partNN.rar</code> files. Every link opens its own page behind a Cloudflare check, and a dropped connection can cost you the whole file.</p>
+    <p>FitGal-DL does the clicking, the waiting and the restarting.</p>
+    <p class="fine">If you already seed torrents and like it, you don't need this.</p>
+  </div>
+</section>
+
+<!-- ============ HOW ============ -->
 <section class="sec wrap" id="how" aria-labelledby="how-h">
   <div class="sec-head">
-    <h2 id="how-h">What happens to a batch</h2>
-    <p>Seven stages, in order, without you sitting in front of it. The only one that sometimes needs a person is the Cloudflare check, and the app tells you when.</p>
+    <h2 id="how-h">Four steps from a pasted link to a game you can play</h2>
   </div>
 
   <article class="row reveal">
-    <h3>One batch is one game</h3>
+    <h3>Paste the post link and choose your files</h3>
     <div class="row-body">
       <div class="cols">
         <div>
-          <p>Paste links as plain text, bullets or HTML. Or a FitGirl post URL, or a <code>paste.fitgirl-repacks.site</code> link. Inputs that belong together become one game folder.</p>
-          <p>The review screen lists the real repack files, and a file split into parts is one row. <em>Skip optional files</em> drops the <code>fg-optional-*.bin</code> extras in one click.</p>
+          <p>Give it the FitGirl post URL, a <code>paste.fitgirl-repacks.site</code> link, or the links themselves as plain text, bullets or HTML. Links that belong together become one game folder.</p>
+          <p>A review screen lists the real repack files. A file split into parts is one row, and <em>Skip optional files</em> drops the <code>fg-optional-*.bin</code> extras in one click.</p>
           <p class="big-n num"><span data-count="38">38</span> links in, <span>1</span> game out.</p>
         </div>
         <figure class="frag" aria-label="Illustration: the file review list">
@@ -183,74 +192,48 @@
             <li class="off"><i class="ck"></i><span>fg-optional-soundtrack.bin<small>optional</small></span><em>0.7 GB</em></li>
             <li class="off"><i class="ck"></i><span>fg-optional-voices-ja.bin<small>optional</small></span><em>3.4 GB</em></li>
           </ul>
-          <figcaption>Layout only; sizes are made up.</figcaption>
+          <figcaption>Layout only; the sizes are made up.</figcaption>
         </figure>
       </div>
     </div>
   </article>
 
   <article class="row reveal">
-    <h3>Cloudflare is your browser's problem</h3>
+    <h3>It downloads 1 to 8 files at once and resumes after a crash</h3>
     <div class="row-body">
       <div class="cols">
         <div>
-          <p>Every <code>fuckingfast.co</code> link is behind a check. FitGal-DL does not try to defeat it. It drives a Chromium-family browser you already have, over the DevTools protocol, and resolves each link in there.</p>
-          <p>When a check needs a human, the game says <em>waiting for you</em> and shows the page. It is the one place on the interface where amber is used.</p>
+          <p>Each link has to pass a Cloudflare check first. FitGal-DL opens a Chrome, Edge, Brave or Chromium you already have, over the DevTools protocol, and lets that browser pass it. If a check needs you, the game turns amber and says <em>waiting for you</em>.</p>
+          <p>Transfers resume with HTTP ranges and get a size check when they finish. A failed file retries with backoff. Progress is saved as it goes, so a power cut can't leave a game marked Done when it isn't. You can change the number of parallel files while they run.</p>
         </div>
-        <figure class="frag waitfrag" aria-label="Illustration: a game waiting for the user">
-          <div class="wf-line"><i class="dot amber"></i><b>Serious Sam Fusion</b><span class="amber">waiting for you</span></div>
-          <p class="amber">The browser needs a click to get the next file.</p>
-          <div class="wf-line sub"><i class="dot teal"></i><span>Enotria_The_Last_Song…part14.rar</span><span class="num teal">downloading · 30%</span></div>
-          <figcaption>Other files keep going while one link waits.</figcaption>
-        </figure>
-      </div>
-    </div>
-  </article>
-
-  <article class="row reveal">
-    <h3>Interrupted is not failed</h3>
-    <div class="row-body">
-      <div class="cols">
-        <div>
-          <p>Transfers resume with HTTP ranges and are size-checked when they finish. A failure retries with backoff. State is written so a power cut never leaves a false <em>Done</em>.</p>
-          <p>Run 1 to 8 files at once and change it while they run. One connection to a slow host is the thing this was written to get away from.</p>
-        </div>
-        <figure class="frag logfrag" aria-label="Illustration: a resumed transfer">
-          <pre class="num"><span class="mu">restart · 4 files were mid-transfer</span>
+        <div class="stack">
+          <figure class="frag waitfrag" aria-label="Illustration: a game waiting for the user">
+            <div class="wf-line"><i class="dot amber"></i><b>Serious Sam Fusion</b><span class="amber">waiting for you</span></div>
+            <p class="amber">The browser needs a click to get the next file.</p>
+            <div class="wf-line sub"><i class="dot teal"></i><span>Enotria_The_Last_Song…part14.rar</span><span class="num teal">downloading · 30%</span></div>
+            <figcaption>Other files keep going while one link waits.</figcaption>
+          </figure>
+          <figure class="frag logfrag" aria-label="Illustration: a resumed transfer">
+            <pre class="num"><span class="mu">restart · 4 files were mid-transfer</span>
 part14.rar  <b class="teal">206</b>  resume at byte 412,303,744
 part15.rar  <b class="teal">206</b>  resume at byte 98,566,144
 part16.rar  <b class="red">size</b>  1,073,741,311 ≠ 1,073,741,824
 part16.rar  <b class="violet">retry</b>  in 4 s
 part16.rar  <b class="teal">206</b>  resume at byte 0</pre>
-          <figcaption>Illustration of what the engine does, not a literal log.</figcaption>
-        </figure>
-      </div>
-    </div>
-  </article>
-
-  <article class="row reveal">
-    <h3>Downloads while you sleep</h3>
-    <div class="row-body">
-      <div class="cols">
-        <div>
-          <p>Give a game to a nightly window such as 01:00 to 07:00. It starts when the window opens and pauses when it closes. A window that crosses midnight is fine.</p>
+            <figcaption>An illustration of what the engine does, not a literal log.</figcaption>
+          </figure>
         </div>
-        <figure class="frag sched" aria-label="Illustration: two download windows on a 24 hour line">
-          <div class="sch-row"><span class="num">01:00–07:00</span><div class="day"><i style="left:4.17%;width:25%"></i></div></div>
-          <div class="sch-row"><span class="num">22:00–06:00</span><div class="day"><i style="left:0;width:25%"></i><i style="left:91.67%;width:8.33%"></i></div></div>
-          <div class="sch-ticks num" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
-        </figure>
       </div>
     </div>
   </article>
 
   <article class="row reveal">
-    <h3>After the last byte</h3>
+    <h3>It extracts, checks the MD5 lists and runs the installer</h3>
     <div class="row-body">
       <div class="cols">
         <div>
-          <p>Extraction runs through 7-Zip or unrar, asks for the password if the archive has one, and can delete the archives afterwards. Then the MD5 lists that ship with the repack are checked, with progress and a cancel button.</p>
-          <p>Then the game is <em>ready to install</em> and <code>setup.exe</code> runs. Directly on Windows; through Wine or Proton on Linux.</p>
+          <p>Extraction uses 7-Zip or unrar and asks for the password if the archive has one. It can delete the archives afterwards. Then the MD5 lists that ship with the repack are checked, with progress and a cancel button.</p>
+          <p>When the game is ready to install, <code>setup.exe</code> runs: directly on Windows, through Wine or Proton on Linux.</p>
         </div>
         <figure class="frag pipe" aria-label="Illustration: post-processing steps">
           <ol class="num">
@@ -265,12 +248,12 @@ part16.rar  <b class="teal">206</b>  resume at byte 0</pre>
   </article>
 
   <article class="row reveal">
-    <h3>A library, not a folder of folders</h3>
+    <h3>Then you start the game from your library</h3>
     <div class="row-body">
       <div class="cols wide">
         <div>
-          <p>The launcher finds the game's executable, tracks play time, and takes covers from the FitGirl page. Per-game settings cover the runner, a private prefix and launch options. On Linux it finds Wine and Steam's Proton installs on its own; on Windows games just start.</p>
-          <p>Already have games on disk? Add them by their <code>.exe</code>, by scanning a folder, or by dropping either on the window. <em>Look up</em> can ask Steam for the right launch program, only when you press it. Their folders are never written to or deleted.</p>
+          <p>The launcher finds the game's executable, tracks play time and takes the cover from the FitGirl page. Every game has its own runner, prefix and launch options.</p>
+          <p>On Windows, games start natively. On Linux, FitGal-DL finds Wine and Steam's Proton installs by itself.</p>
         </div>
         <button type="button" class="shot inline" data-full="img/my-games.webp" data-cap="My games: the library grid with covers, play time and download status.">
           <img src="img/my-games.webp" width="1600" height="900" loading="lazy" decoding="async" alt="My games: a sidebar of games with progress lines and a grid of cover art. Finished games show a Play button and play time.">
@@ -280,52 +263,87 @@ part16.rar  <b class="teal">206</b>  resume at byte 0</pre>
   </article>
 </section>
 
+<!-- ============ FEATURES ============ -->
+<section class="sec wrap" id="features" aria-labelledby="features-h">
+  <div class="sec-head">
+    <h2 id="features-h">It can also wait for the night, browse FitGirl and adopt games you already have</h2>
+  </div>
+
+  <article class="row reveal">
+    <h3>Downloads can wait for a nightly window</h3>
+    <div class="row-body">
+      <div class="cols">
+        <div>
+          <p>Give a game a window such as 01:00 to 07:00. It starts when the window opens and pauses when it closes. A window that crosses midnight, like 22:00 to 06:00, works too.</p>
+        </div>
+        <figure class="frag sched" aria-label="Illustration: two download windows on a 24 hour line">
+          <div class="sch-row"><span class="num">01:00–07:00</span><div class="day"><i style="left:4.17%;width:25%"></i></div></div>
+          <div class="sch-row"><span class="num">22:00–06:00</span><div class="day"><i style="left:0;width:25%"></i><i style="left:91.67%;width:8.33%"></i></div></div>
+          <div class="sch-ticks num" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+        </figure>
+      </div>
+    </div>
+  </article>
+
+  <article class="row reveal">
+    <h3>Games already on your disk can join the library</h3>
+    <div class="row-body">
+      <p>Add one by its <code>.exe</code>, scan a folder, or drop either on the window. <em>Look up</em> can ask Steam for the right launch program, but only when you press it. FitGal-DL never writes to or deletes those folders.</p>
+    </div>
+  </article>
+
+  <dl class="mini reveal">
+    <div><dt>Browse FitGirl inside the app</dt><dd>Latest, Top today, Top this week, Top 50 this month, Top 150 this year, and search. A post opens as a native page with a Download button.</dd></div>
+    <div><dt>Ctrl+K opens a palette</dt><dd>Jump to a game, run an action or search FitGirl from any screen.</dd></div>
+  </dl>
+</section>
+
 <!-- ============ GALLERY ============ -->
 <section class="sec wrap" id="screens" aria-labelledby="screens-h">
   <div class="sec-head">
-    <h2 id="screens-h">The real thing</h2>
-    <p>Screenshots from the app. Select one to enlarge it; arrow keys move between them, Esc closes.</p>
+    <h2 id="screens-h">These are screenshots of the real app</h2>
+    <p>Select one to enlarge it. Arrow keys move between them and Esc closes.</p>
   </div>
   <div class="gal">
     <figure class="g g1 reveal">
       <button type="button" class="shot" data-full="img/game-page.webp" data-cap="Game page: big title over the faded cover, progress, actions and the repack file list.">
         <img src="img/game-page.webp" width="1600" height="900" loading="lazy" decoding="async" alt="A game page: the title in large condensed capitals over the faded cover, speed and size figures, a thick progress bar, and a list of the repack files with their status.">
       </button>
-      <figcaption><b>Game page.</b> Progress, speed, schedule and extraction switches, and the file list grouped by repack file.</figcaption>
+      <figcaption>The game page: progress, speed, schedule and extraction switches, and the files grouped by repack file.</figcaption>
     </figure>
     <figure class="g g2 reveal">
       <button type="button" class="shot" data-full="img/browse.webp" data-cap="Browse FitGirl: latest repacks as cover cards with sizes.">
         <img src="img/browse.webp" width="1600" height="900" loading="lazy" decoding="async" alt="Browse FitGirl: the latest repacks as cover cards with sizes.">
       </button>
-      <figcaption><b>Browse FitGirl.</b> Latest, Top today, Top this week, Top 50 this month, Top 150 this year, and search.</figcaption>
+      <figcaption>Browse FitGirl, showing the latest repacks with their sizes.</figcaption>
     </figure>
     <figure class="g g3 reveal">
       <button type="button" class="shot" data-full="img/post.webp" data-cap="Post page: the FitGirl page rendered natively with a Download button.">
         <img src="img/post.webp" width="1600" height="900" loading="lazy" decoding="async" alt="A FitGirl post rendered natively: facts, description, screenshots, file list and a Download button.">
       </button>
-      <figcaption><b>Post page.</b> Facts, description, screenshots and the file list, drawn natively, ending in one Download button.</figcaption>
+      <figcaption>A FitGirl post drawn natively, ending in one Download button.</figcaption>
     </figure>
     <figure class="g g4 reveal">
       <button type="button" class="shot" data-full="img/palette.webp" data-cap="The Ctrl+K palette listing actions and games.">
         <img src="img/palette.webp" width="1600" height="900" loading="lazy" decoding="async" alt="The Ctrl+K command palette listing actions and games over the library.">
       </button>
-      <figcaption><b>Ctrl+K.</b> Jump to a game, run an action, or search FitGirl, from anywhere in the app.</figcaption>
+      <figcaption>The Ctrl+K palette.</figcaption>
     </figure>
     <figure class="g g5 reveal">
       <button type="button" class="shot" data-full="img/add-existing.webp" data-cap="Add existing game: a scanned folder with one row per game.">
         <img src="img/add-existing.webp" width="1600" height="900" loading="lazy" decoding="async" alt="Add existing game: a scanned folder with one row per game and a program picked for each.">
       </button>
-      <figcaption><b>Add existing.</b> Scan a folder, pick each game's program, or press <em>Look up</em>.</figcaption>
+      <figcaption>Add existing: a scanned folder, one row per game.</figcaption>
     </figure>
-    <p class="g g6 note reveal">Game titles and cover art in these screenshots belong to their owners. They are here to show the interface, not to say anything about the games.</p>
+    <p class="g g6 note reveal">Game titles and cover art in these screenshots belong to their owners. They are here to show the interface.</p>
   </div>
 </section>
 
 <!-- ============ REQUIREMENTS ============ -->
 <section class="sec wrap" id="needs" aria-labelledby="needs-h">
   <div class="sec-head">
-    <h2 id="needs-h">What it needs on your machine</h2>
-    <p>Windows 10/11 x64 and Linux x64 are both primary targets, with the same features on each. What differs is what sits underneath.</p>
+    <h2 id="needs-h">Windows and Linux need slightly different helpers</h2>
+    <p>Windows 10/11 x64 and 64-bit Linux are both primary targets and get the same features. There is no macOS build.</p>
   </div>
   <div class="reveal tbl-wrap">
   <table class="req">
@@ -344,7 +362,7 @@ part16.rar  <b class="teal">206</b>  resume at byte 0</pre>
         <td data-l="Windows">WebView2, preinstalled on Windows 10 and 11.</td>
         <td data-l="Linux">WebKitGTK 4.1, preinstalled on most desktops.</td></tr>
       <tr><th scope="row">First start</th>
-        <td data-l="Windows">Builds are not code-signed yet, so SmartScreen may warn: <em>More info</em>, then <em>Run anyway</em>.</td>
+        <td data-l="Windows">Builds are not code-signed yet, so SmartScreen may warn. Choose <em>More info</em>, then <em>Run anyway</em>.</td>
         <td data-l="Linux">Install the <code>.deb</code> or <code>.rpm</code>, or mark the <code>.AppImage</code> executable.</td></tr>
     </tbody>
   </table>
@@ -354,8 +372,8 @@ part16.rar  <b class="teal">206</b>  resume at byte 0</pre>
 <!-- ============ PRIVACY ============ -->
 <section class="sec wrap" id="privacy" aria-labelledby="privacy-h">
   <div class="sec-head">
-    <h2 id="privacy-h">Privacy</h2>
-    <p>No telemetry. No account. Every request the app makes is checked against a fixed allowlist, and logs record host names only.</p>
+    <h2 id="privacy-h">It has no telemetry and talks only to a fixed list of hosts</h2>
+    <p>There are no accounts either. Every request the app makes is checked against an allowlist, and logs record host names only. The code is open source on GitHub, so you can check.</p>
   </div>
   <div class="reveal allow">
     <ul class="num">
@@ -363,18 +381,29 @@ part16.rar  <b class="teal">206</b>  resume at byte 0</pre>
       <li><code>fitgirl-repacks.site</code><span>when you import a page or open Browse</span></li>
       <li><code>paste.fitgirl-repacks.site</code><span>when you import a paste link</span></li>
       <li><em>picture hosts a post names</em><span>to draw that post's covers and screenshots</span></li>
-      <li><em>Steam</em><span>only when you press <b>Look up</b></span></li>
+      <li><em>Steam</em><span>only when you press Look up</span></li>
     </ul>
-    <p class="fine">This page makes one request outside its own files: the GitHub API, to find the current release. It sets no cookies and has no analytics.</p>
+    <p class="fine">This page makes one request outside its own files, to the GitHub API, to find the current release. It sets no cookies and has no analytics.</p>
+  </div>
+
+  <div class="not reveal">
+    <h3>What it does not do</h3>
+    <ul>
+      <li>It is not a torrent client and never seeds anything.</li>
+      <li>It hosts, indexes and distributes no game files. It only downloads from links you give it.</li>
+      <li>It does not defeat Cloudflare. Your own browser passes the check.</li>
+      <li>It has no code signing yet, so Windows may warn you on first start.</li>
+      <li>It is new, at 0.1.x, so expect rough edges.</li>
+    </ul>
   </div>
 </section>
 
 <!-- ============ DOWNLOAD ============ -->
 <section class="sec wrap dl" id="download" aria-labelledby="dl-h">
   <div class="sec-head">
-    <h2 id="dl-h">Download</h2>
+    <h2 id="dl-h">Download FitGal-DL for Windows or Linux</h2>
     <p class="num" id="dl-ver">Latest release on GitHub.</p>
-    <p>Source is on GitHub under the same roof; <a href="https://github.com/senuka-b/FitGal-DL#build-from-source" rel="noopener">build it yourself</a> if you would rather. Windows builds are not code-signed yet.</p>
+    <p>It is free and open source. You can also <a href="https://github.com/senuka-b/FitGal-DL#build-from-source" rel="noopener">build it yourself</a>.</p>
   </div>
   <div class="dl-grid reveal">
     <div class="plat" id="plat-win">
@@ -400,7 +429,7 @@ part16.rar  <b class="teal">206</b>  resume at byte 0</pre>
       <p class="brand-line"><b>FITGAL</b> <span class="num" id="foot-ver"></span></p>
       <p><a href="https://github.com/senuka-b/FitGal-DL" rel="noopener">github.com/senuka-b/FitGal-DL</a> · <a href="https://github.com/senuka-b/FitGal-DL/releases" rel="noopener">Releases</a> · <a href="https://github.com/senuka-b/FitGal-DL/issues" rel="noopener">Issues</a></p>
     </div>
-    <p class="disc">FitGal-DL is a download manager. It does not host, index or distribute any content, and it is not affiliated with FitGirl or fuckingfast.co. You are responsible for what you download and for following the laws where you live. Game titles and cover art shown belong to their respective owners and appear only to illustrate the interface. Fonts: Rajdhani and Inter, SIL OFL.</p>
+    <p class="disc">FitGal-DL is a download manager. It does not host, index or distribute any content, and it is not affiliated with FitGirl or fuckingfast.co. What you download, and whether that is legal where you live, is your responsibility. Game titles and cover art shown here belong to their owners and appear only to illustrate the interface. Fonts: Rajdhani and Inter, SIL OFL.</p>
   </div>
 </footer>
 

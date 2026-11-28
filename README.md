@@ -4,9 +4,9 @@
 
 # FitGal-DL
 
-**A desktop download manager and game launcher for FitGirl repacks hosted on `fuckingfast.co`.**
+**A download manager for FitGirl repacks. It downloads them directly from `fuckingfast.co`, so you need no torrent client.**
 
-Paste the links (or a FitGirl page), walk away, and come back to an extracted, checked, installed game you can start from a library.
+Paste a post link and it fetches every part, resumes what breaks, then extracts, checks and installs the game. Windows and Linux.
 
 [![Website](https://img.shields.io/badge/website-fitgal.senuka.dev-7fd6c2?style=flat-square)](https://fitgal.senuka.dev/)
 [![Release](https://img.shields.io/github/v/release/senuka-b/FitGal-DL?style=flat-square&color=7fd6c2&label=release)](https://github.com/senuka-b/FitGal-DL/releases/latest)
@@ -29,7 +29,9 @@ Paste the links (or a FitGirl page), walk away, and come back to an extracted, c
 
 ## Why
 
-A FitGirl repack is often 20–100 `.partNN.rar` files on `fuckingfast.co`. Every link sits behind a Cloudflare check, downloads run on a single slow connection, and one dropped transfer means starting over. FitGal-DL treats the whole batch as **one game**: it resolves each link, downloads a few files at a time, resumes after crashes and restarts, then extracts, checks and installs the result.
+FitGirl posts usually offer a torrent and a set of direct links on `fuckingfast.co`. The direct links mean no torrent client, no seeding and no port or VPN setup. The catch is the clicking: a repack is 20 to 100 `.partNN.rar` files, each link sits behind its own Cloudflare page, each file comes over one slow connection, and a dropped transfer can mean starting that file again.
+
+FitGal-DL treats the whole batch as one game. It resolves every link, downloads several files at a time, resumes after a crash or restart, then extracts, checks the MD5 lists and installs the result. If you already seed torrents and like it, you don't need this.
 
 ## Features
 
