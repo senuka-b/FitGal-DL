@@ -8,7 +8,7 @@
   import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
   import { railLabel } from "../sidebar";
   import Cover from "./Cover.svelte";
-  import { libraryLine, libraryReady } from "../library";
+  import { isLocal, libraryLine, libraryReady } from "../library";
   import { coverCache, coverLoading, libraryStore } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
@@ -110,15 +110,17 @@
         >
           <Cover name={game.name} variant="tile" src={coverCache[game.id]} loading={coverLoading(game.id)} />
           {#if collapsed}
-            <span class="rail-bar">
-              <ProgressBar
-                segments={barSegments(game.files)}
-                {accent}
-                size="thin"
-                percent={gamePercent(game.files) * 100}
-                label="{game.name} progress"
-              />
-            </span>
+            {#if !isLocal(game)}
+              <span class="rail-bar">
+                <ProgressBar
+                  segments={barSegments(game.files)}
+                  {accent}
+                  size="thin"
+                  percent={gamePercent(game.files) * 100}
+                  label="{game.name} progress"
+                />
+              </span>
+            {/if}
           {:else}
             <span class="text">
               <span class="name" title={game.name}>{game.name}</span>
@@ -132,13 +134,15 @@
                   <span style="color: var(--st-failed-text)"> · {line.failedNote}</span>
                 {/if}
               </span>
-              <ProgressBar
-                segments={barSegments(game.files)}
-                {accent}
-                size="thin"
-                percent={gamePercent(game.files) * 100}
-                label="{game.name} progress"
-              />
+              {#if !isLocal(game)}
+                <ProgressBar
+                  segments={barSegments(game.files)}
+                  {accent}
+                  size="thin"
+                  percent={gamePercent(game.files) * 100}
+                  label="{game.name} progress"
+                />
+              {/if}
             </span>
           {/if}
         </button>

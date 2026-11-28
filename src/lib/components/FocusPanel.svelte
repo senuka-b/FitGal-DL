@@ -23,7 +23,7 @@
   import { linksText } from "../checks";
   import { menuRequest } from "../menuRequest.svelte";
   import { originLine, originTooltip } from "../origin";
-  import { isLocal } from "../library";
+  import { gameFolder, isLocal } from "../library";
   import { windowLabel } from "../window";
   import { filesOf } from "../ui";
   import type { RemoveRequest, Run } from "../ui";
@@ -31,7 +31,7 @@
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
   import PasswordDialog from "./PasswordDialog.svelte";
-  import { coverCache, coverLoading } from "../library.svelte";
+  import { coverCache, coverLoading, libraryStore } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
   interface Props {
@@ -53,6 +53,7 @@
   const scheduleLocked = $derived(!schedule.enabled && !game.scheduled);
 
   const accent = $derived(gameAccent(game));
+  const shownFolder = $derived(gameFolder(game, libraryStore.views[game.id]));
   const files = $derived(game.files);
   const extraction = $derived(gameExtraction(game));
   /** While extracting, the bar shows the extraction percent in its own colour instead of the download. */
@@ -156,7 +157,7 @@
   >
     <div class="cover"><Cover name={game.name} variant="backdrop" src={coverCache[game.id]} loading={coverLoading(game.id)} /></div>
     <div class="heading">
-      <p class="folder" title={game.folder}>{game.folder}</p>
+      <p class="folder" title={shownFolder}>{shownFolder}</p>
       <p class="origin" title={lineTip}>{line}</p>
       <h1 title={game.name}>{game.name}</h1>
     </div>

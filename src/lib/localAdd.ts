@@ -51,8 +51,8 @@ export function rowFromExe(found: FolderForExe): Row {
     folder: found.folder,
     exes: found.exes,
     exe: found.exes[0] ?? "",
-    ticked: true,
-    known: false,
+    ticked: !found.known,
+    known: found.known,
     steam: { state: "idle" },
   };
 }
@@ -75,10 +75,7 @@ export function addable(rows: Row[]): LocalGameInput[] {
 /** A program's path as shown in the list: relative to the game folder when it sits inside it. */
 export function exeLabel(folder: string, exe: string): string {
   const root = folder.replace(/[\\/]+$/, "");
-  if (exe.length > root.length + 1 && exe.startsWith(root) && /[\\/]/.test(exe[root.length])) {
-    return exe.slice(root.length + 1);
-  }
-  return exe;
+  return isInsideFolder(folder, exe) ? exe.slice(root.length + 1) : exe;
 }
 
 /** Whether two game names are the same apart from case and spacing. */
@@ -94,17 +91,23 @@ function extensionOf(path: string): string {
   return dot > 0 ? segment.slice(dot + 1).toLowerCase() : "";
 }
 
+/** Whether `exe` sits inside `folder` (a plain path-prefix test; the backend checks real paths). */
+export function isInsideFolder(folder: string, exe: string): boolean {
+  const root = folder.replace(/[\\/]+$/, "");
+  return exe.length > root.length + 1 && exe.startsWith(root) && /[\\/]/.test(exe[root.length]);
+}
+
 /**
  * What a drop opens: the first `.exe` or folder among `paths`; other files are
- * ignored. `isDir` is the caller's stat when it has one, else a path with no
- * extension counts as a folder.
+ * ignored. `isDir` is the caller's stat of a path (a folder may have dots in
+ * its name and a file none, so the name cannot tell).
  */
 export function dropTarget(
   paths: string[],
-  isDir: (path: string) => boolean = (path) => extensionOf(path) === "",
+  isDir: (path: string) => boolean,
 ): { kind: "exe" | "folder"; path: string } | null {
   for (const path of paths) {
-    if (extensionOf(path) === "exe") return { kind: "exe", path };
+    if (extensionOf(path) === "exe" && !isDir(path)) return { kind: "exe", path };
     if (isDir(path)) return { kind: "folder", path };
   }
   return null;

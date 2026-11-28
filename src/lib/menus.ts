@@ -81,10 +81,13 @@ function gameItems(target: Extract<MenuTarget, { kind: "game" }>): MenuItem[] {
   const extract = gameExtraction(game)?.action;
   if (extract) items.push(action(EXTRACT[extract].id, EXTRACT[extract].label));
   items.push(action("open-folder", "Open folder"));
-  items.push(action("add-links", "Add links…"));
-  items.push(action("copy-links", "Copy all links"));
-  if (!target.scheduleLocked) {
-    items.push({ kind: "check", id: "scheduled", label: "Only download in the window", checked: game.scheduled });
+  // A game added from disk has no downloads: its folder is the user's own.
+  if (game.origin?.kind !== "local") {
+    items.push(action("add-links", "Add links…"));
+    items.push(action("copy-links", "Copy all links"));
+    if (!target.scheduleLocked) {
+      items.push({ kind: "check", id: "scheduled", label: "Only download in the window", checked: game.scheduled });
+    }
   }
   if (target.canDeleteSwitch) {
     items.push({

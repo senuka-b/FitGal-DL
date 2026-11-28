@@ -125,8 +125,13 @@
         } else {
           dragging = false;
           if (document.querySelector("dialog[open]") !== null) return;
-          const target = dropTarget(payload.paths);
-          if (target !== null) openLocal(target);
+          const paths = payload.paths;
+          void api.pathKinds(paths).then((kinds) => {
+            if (document.querySelector("dialog[open]") !== null) return;
+            const dirs = new Set(paths.filter((_, index) => kinds[index] === "dir"));
+            const target = dropTarget(paths, (path) => dirs.has(path));
+            if (target !== null) openLocal(target);
+          }, showError);
         }
       })
       .then(
@@ -271,12 +276,19 @@
         case "add-local":
           openLocal(null);
           break;
+        case "settings":
+          toggleSettings();
+          break;
         case "pause-all":
           void run(() => api.pause("all"));
           break;
         case "resume-all":
           void run(() => api.start("all"));
           break;
+        default: {
+          const never: never = item;
+          throw new Error(`unhandled palette action ${JSON.stringify(never)}`);
+        }
       }
     } else {
       const games = [item.gameId];

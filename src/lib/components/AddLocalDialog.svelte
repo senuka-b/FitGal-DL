@@ -3,9 +3,17 @@
      for the exact launch program, but only when its Look up button is pressed. -->
 <script lang="ts">
   import { untrack } from "svelte";
-  import { open as pickPath } from "@tauri-apps/plugin-dialog";
   import * as api from "../api";
-  import { addable, exeLabel, isAddable, rowFromExe, rowsFromScan, sameName, withExe } from "../localAdd";
+  import {
+    addable,
+    exeLabel,
+    isAddable,
+    isInsideFolder,
+    rowFromExe,
+    rowsFromScan,
+    sameName,
+    withExe,
+  } from "../localAdd";
   import type { Row } from "../localAdd";
   import Modal from "./Modal.svelte";
 
@@ -33,10 +41,14 @@
 
   const count = $derived(rows.filter(isAddable).length);
 
+  /** Bumped when the dialog opens and when a load starts; a load that finds it changed was replaced and is dropped. */
+  let loadToken = 0;
+
   // Every time the dialog opens it starts clean, then loads what it was opened with.
   $effect(() => {
     if (!open) return;
     untrack(() => {
+      loadToken += 1;
       rows = [];
       errors = {};
       problem = "";
@@ -48,30 +60,36 @@
   });
 
   async function loadExe(path: string): Promise<void> {
+    const token = ++loadToken;
     busy = true;
     try {
-      rows = [rowFromExe(await api.gameFolderForExe(path))];
+      const found = await api.gameFolderForExe(path);
+      if (token !== loadToken) return;
+      rows = [rowFromExe(found)];
       errors = {};
       problem = "";
       empty = false;
     } catch (error) {
-      problem = api.errorMessage(error);
+      if (token === loadToken) problem = api.errorMessage(error);
     } finally {
-      busy = false;
+      if (token === loadToken) busy = false;
     }
   }
 
   async function loadFolder(path: string): Promise<void> {
+    const token = ++loadToken;
     busy = true;
     try {
-      rows = rowsFromScan(await api.scanFolder(path));
+      const found = await api.scanFolder(path);
+      if (token !== loadToken) return;
+      rows = rowsFromScan(found);
       errors = {};
       problem = "";
       empty = rows.length === 0;
     } catch (error) {
-      problem = api.errorMessage(error);
+      if (token === loadToken) problem = api.errorMessage(error);
     } finally {
-      busy = false;
+      if (token === loadToken) busy = false;
     }
   }
 
@@ -93,13 +111,16 @@
       return;
     }
     select.value = row.exe;
-    const chosen = await pickPath({
-      directory: false,
-      multiple: false,
-      defaultPath: row.folder,
-      filters: [{ name: "Programs", extensions: ["exe"] }],
-    });
-    if (typeof chosen === "string") rows[index] = withExe(rows[index], chosen);
+    const chosen = await api.pickFile([{ name: "Programs", extensions: ["exe"] }], row.folder);
+    if (chosen === null) return;
+    const current = rows.find((candidate) => candidate.key === row.key);
+    if (!current) return;
+    if (!isInsideFolder(current.folder, chosen)) {
+      errors[current.key] = "Pick a program inside the game's folder.";
+      return;
+    }
+    delete errors[current.key];
+    rows = rows.map((candidate) => (candidate.key === current.key ? withExe(candidate, chosen) : candidate));
   }
 
   /** Asks Steam for the row's game; the only place the dialog reaches the network, and only on this click. */
@@ -143,7 +164,8 @@
       });
       rows = rows.filter((row) => !done.has(row.key));
       errors = failed;
-      if (rows.length === 0) onClose();
+      // Every row that was sent worked: the job is done, unticked rows or not.
+      if (Object.keys(failed).length === 0) onClose();
     } catch (error) {
       problem = api.errorMessage(error);
     } finally {
@@ -163,61 +185,57 @@
   }
 </script>
 
-<Modal {open} label="Add existing game" {onClose}>
+<Modal {open} label="Add existing game" size="large" {onClose}>
   <div class="form">
-    <h2>Add existing game</h2>
-    <p class="note">Pick a game's program, or a folder to find the games in it. Dropping either on the window works too.</p>
-
-    <div class="start">
-      <button type="button" class="secondary" disabled={busy} onclick={() => void chooseExe()}>Choose .exe…</button>
-      <button type="button" class="secondary" disabled={busy} onclick={() => void scanFolder()}>Scan a folder…</button>
-    </div>
-
-    {#if problem}
-      <p class="error" role="alert">{problem}</p>
-    {/if}
-    {#if empty}
-      <p class="note" role="status">No games found in that folder.</p>
-    {/if}
+    <header>
+      <h2>Add existing game</h2>
+      <p class="note">Pick a game's program, or a folder to find the games in it. Dropping either on the window works too.</p>
+      <div class="start">
+        <button type="button" class="secondary" disabled={busy} onclick={() => void chooseExe()}>Choose .exe…</button>
+        <button type="button" class="secondary" disabled={busy} onclick={() => void scanFolder()}>Scan a folder…</button>
+      </div>
+      {#if problem}
+        <p class="error" role="alert">{problem}</p>
+      {/if}
+      {#if empty}
+        <p class="note" role="status">No games found in that folder.</p>
+      {/if}
+    </header>
 
     {#if rows.length > 0}
       <ul class="rows">
         {#each rows as row, index (row.key)}
           <li class="row">
-            <div class="line">
-              <label class="tickbox">
-                <input type="checkbox" aria-label="Add {row.name.trim() || 'this game'}" bind:checked={row.ticked} />
-              </label>
-              <input type="text" class="name" aria-label="Game name" spellcheck="false" bind:value={row.name} />
-            </div>
+            <label class="tickbox">
+              <input type="checkbox" aria-label="Add {row.name.trim() || 'this game'}" bind:checked={row.ticked} />
+            </label>
+            <input type="text" class="name" aria-label="Game name" spellcheck="false" bind:value={row.name} />
             <p class="folder" title={row.folder}>{row.folder}</p>
             {#if row.known}
-              <p class="muted">Already in My games.</p>
+              <p class="muted wide">Already in My games.</p>
             {/if}
-            <div class="line">
-              <select
-                aria-label="Program to start"
-                value={row.exe}
-                onchange={(event) => void chooseProgram(index, event.currentTarget)}
-              >
-                {#if row.exe === ""}
-                  <option value="" disabled>No program found</option>
-                {/if}
-                {#each row.exes as exe (exe)}
-                  <option value={exe}>{exeLabel(row.folder, exe)}</option>
-                {/each}
-                <option value={OTHER}>Other…</option>
-              </select>
-              <button
-                type="button"
-                class="secondary lookup"
-                disabled={row.steam.state === "busy" || row.name.trim() === ""}
-                aria-busy={row.steam.state === "busy"}
-                onclick={() => void lookUp(row.key)}
-              >
-                {row.steam.state === "busy" ? "Looking up…" : "Look up"}
-              </button>
-            </div>
+            <select
+              aria-label="Program to start"
+              value={row.exe}
+              onchange={(event) => void chooseProgram(index, event.currentTarget)}
+            >
+              {#if row.exe === ""}
+                <option value="" disabled>No program found</option>
+              {/if}
+              {#each row.exes as exe (exe)}
+                <option value={exe}>{exeLabel(row.folder, exe)}</option>
+              {/each}
+              <option value={OTHER}>Other…</option>
+            </select>
+            <button
+              type="button"
+              class="secondary lookup"
+              disabled={row.steam.state === "busy" || row.name.trim() === ""}
+              aria-busy={row.steam.state === "busy"}
+              onclick={() => void lookUp(row.key)}
+            >
+              {row.steam.state === "busy" ? "Looking up…" : "Look up"}
+            </button>
             <div class="result" aria-live="polite">
               {#if steamLine(row)}
                 <span class="muted">{steamLine(row)}</span>
@@ -247,8 +265,17 @@
 <style>
   .form {
     display: flex;
+    flex: 1;
     flex-direction: column;
     gap: var(--sp-4);
+    min-height: 0;
+    padding: var(--sp-5);
+  }
+
+  header {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-3);
   }
 
   h2 {
@@ -284,6 +311,7 @@
 
   .buttons {
     justify-content: flex-end;
+    margin-top: auto;
     padding-top: var(--sp-3);
     border-top: 1px solid var(--rule-strong);
   }
@@ -293,42 +321,41 @@
     min-height: 32px;
   }
 
+  /* Only the list scrolls; the title, start buttons and footer stay in view. */
   .rows {
-    display: flex;
-    flex-direction: column;
-    max-height: 50vh;
+    flex: 1;
+    min-height: 0;
     margin: 0;
     padding: 0;
     overflow-y: auto;
     list-style: none;
   }
 
+  /* One grid per row: a 32px tick column, then the content column and a
+     column for Look up, so every line starts at the same edge. */
   .row {
-    display: flex;
-    flex-direction: column;
+    display: grid;
+    grid-template-columns: 32px minmax(0, 1fr) auto;
+    align-items: center;
     gap: var(--sp-2);
     padding: var(--sp-3) 0;
     border-top: 1px solid var(--rule-strong);
   }
 
-  .line {
-    display: flex;
-    align-items: center;
-    gap: var(--sp-2);
-  }
-
   .tickbox {
     display: flex;
-    flex: none;
     align-items: center;
     justify-content: center;
     width: 32px;
     min-height: 32px;
   }
 
+  .name {
+    grid-column: 2 / -1;
+  }
+
   .name,
   select {
-    flex: 1;
     min-width: 0;
     min-height: 32px;
     padding: var(--sp-1) var(--sp-3);
@@ -339,8 +366,14 @@
     font-size: var(--fs-body);
   }
 
+  .folder,
+  .wide,
+  .result {
+    grid-column: 2 / -1;
+  }
+
   .folder {
-    margin: 0 0 0 40px;
+    margin: 0;
     overflow: hidden;
     color: var(--text-muted);
     font-size: var(--fs-small);
@@ -357,6 +390,10 @@
     flex-wrap: wrap;
     align-items: center;
     gap: var(--sp-3);
+  }
+
+  .result:empty {
+    display: none;
   }
 
   .link {

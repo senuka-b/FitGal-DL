@@ -2,7 +2,15 @@ import { describe, it, expect } from "vitest";
 import type { Install, LibraryView } from "./api";
 import { defaultLaunch } from "./launch";
 import type { GameView } from "./api";
-import { formatLastPlayed, formatPlayTime, installActions, isLocal, libraryLine, libraryReady } from "./library";
+import {
+  formatLastPlayed,
+  formatPlayTime,
+  gameFolder,
+  installActions,
+  isLocal,
+  libraryLine,
+  libraryReady,
+} from "./library";
 import { applyLibraryEvent, coversToLoad } from "./library.svelte";
 
 function view(install: Install, patch: Partial<LibraryView> = {}): LibraryView {
@@ -147,6 +155,14 @@ describe("local games", () => {
     const local = game({ kind: "local" }, { state: "not_started" });
     expect(installActions(installed, libraryReady(local)).primary).toBe("play");
     expect(libraryLine(installed, libraryReady(local))).toEqual({ text: "installed", tone: "neutral" });
+  });
+  it("gameFolder follows the library's install folder for a local game only", () => {
+    const local = { ...game({ kind: "local" }, { state: "not_started" }), folder: "/old" } as GameView;
+    const pasted = { ...game({ kind: "pasted" }, { state: "done", archives_removed: false }), folder: "/dl" } as GameView;
+    expect(gameFolder(local, installed)).toBe("/g");
+    expect(gameFolder(local, undefined)).toBe("/old");
+    expect(gameFolder(local, view({ state: "installed" }))).toBe("/old");
+    expect(gameFolder(pasted, installed)).toBe("/dl");
   });
 });
 

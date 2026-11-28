@@ -1,7 +1,16 @@
 // Tests for the add-existing-game dialog's row model and the drop classification.
 
 import { describe, expect, it } from "vitest";
-import { addable, dropTarget, exeLabel, rowFromExe, rowsFromScan, sameName, withExe } from "./localAdd";
+import {
+  addable,
+  dropTarget,
+  exeLabel,
+  isInsideFolder,
+  rowFromExe,
+  rowsFromScan,
+  sameName,
+  withExe,
+} from "./localAdd";
 import type { ScanCandidate } from "./api";
 
 function candidate(over: Partial<ScanCandidate> = {}): ScanCandidate {
@@ -34,10 +43,15 @@ describe("rowsFromScan", () => {
 
 describe("rowFromExe", () => {
   it("is ticked and starts on the picked exe", () => {
-    const row = rowFromExe({ name: "Hades", folder: "/g/Hades", exes: ["/g/Hades/Hades.exe"] });
+    const row = rowFromExe({ name: "Hades", folder: "/g/Hades", exes: ["/g/Hades/Hades.exe"], known: false });
     expect(row.ticked).toBe(true);
     expect(row.exe).toBe("/g/Hades/Hades.exe");
     expect(row.known).toBe(false);
+  });
+  it("starts unticked when the folder is already in My games", () => {
+    const row = rowFromExe({ name: "Hades", folder: "/g/Hades", exes: ["/g/Hades/Hades.exe"], known: true });
+    expect(row.ticked).toBe(false);
+    expect(row.known).toBe(true);
   });
 });
 
@@ -74,24 +88,41 @@ describe("withExe", () => {
 });
 
 describe("dropTarget", () => {
+  const none = () => false;
+  const dirs = (...folders: string[]) => (path: string) => folders.includes(path);
   it("picks the first exe or folder", () => {
-    expect(dropTarget(["/a/notes.txt", "/a/Game.EXE", "/a/Folder"])).toEqual({
+    expect(dropTarget(["/a/notes.txt", "/a/Game.EXE", "/a/Folder"], dirs("/a/Folder"))).toEqual({
       kind: "exe",
       path: "/a/Game.EXE",
     });
-    expect(dropTarget(["/a/Folder", "/a/Game.exe"])).toEqual({ kind: "folder", path: "/a/Folder" });
+    expect(dropTarget(["/a/Folder", "/a/Game.exe"], dirs("/a/Folder"))).toEqual({
+      kind: "folder",
+      path: "/a/Folder",
+    });
   });
   it("ignores other files", () => {
-    expect(dropTarget(["/a/notes.txt", "C:\\x\\readme.md"])).toBeNull();
+    expect(dropTarget(["/a/notes.txt", "C:\\x\\readme.md"], none)).toBeNull();
   });
   it("returns null for no paths", () => {
-    expect(dropTarget([])).toBeNull();
+    expect(dropTarget([], none)).toBeNull();
   });
-  it("uses the injected directory test when given", () => {
-    expect(dropTarget(["/a/dotted.name"], (p) => p === "/a/dotted.name")).toEqual({
+  it("takes a dotted folder as a folder", () => {
+    expect(dropTarget(["/a/Game v1.2.3"], dirs("/a/Game v1.2.3"))).toEqual({
       kind: "folder",
-      path: "/a/dotted.name",
+      path: "/a/Game v1.2.3",
     });
+  });
+  it("ignores an extensionless file", () => {
+    expect(dropTarget(["/a/LICENSE"], none)).toBeNull();
+  });
+});
+
+describe("isInsideFolder", () => {
+  it("is true for a path under the folder only", () => {
+    expect(isInsideFolder("/g/Game", "/g/Game/bin/a.exe")).toBe(true);
+    expect(isInsideFolder("/g/Game/", "/g/Game/a.exe")).toBe(true);
+    expect(isInsideFolder("/g/Game", "/g/Game2/a.exe")).toBe(false);
+    expect(isInsideFolder("/g/Game", "/other/a.exe")).toBe(false);
   });
 });
 

@@ -522,8 +522,11 @@ export function onLibraryResync(handler: () => void): Promise<() => void> {
 }
 
 /** Asks the user for one file; `null` when they cancel. */
-export async function pickFile(filters?: { name: string; extensions: string[] }[]): Promise<string | null> {
-  const chosen = await open({ directory: false, multiple: false, filters });
+export async function pickFile(
+  filters?: { name: string; extensions: string[] }[],
+  defaultPath?: string,
+): Promise<string | null> {
+  const chosen = await open({ directory: false, multiple: false, filters, defaultPath });
   return typeof chosen === "string" ? chosen : null;
 }
 
@@ -591,6 +594,8 @@ export interface FolderForExe {
   name: string;
   folder: string;
   exes: string[];
+  /** A game in My games already uses this folder, or one next to it. */
+  known: boolean;
 }
 
 /** Adds games that are already installed. One failing item never stops the others. */
@@ -599,6 +604,10 @@ export const addLocalGames = (games: LocalGameInput[]): Promise<AddLocalResult[]
 /** Finds the games in a folder (offline). */
 export const scanFolder = (path: string): Promise<ScanCandidate[]> =>
   invoke("scan_folder", { path });
+/** What a path is on disk; the backend follows symlinks. */
+export type PathKind = "dir" | "file" | "missing";
+/** What each path is, in order; a dropped folder may have dots in its name and a file none. */
+export const pathKinds = (paths: string[]): Promise<PathKind[]> => invoke("path_kinds", { paths });
 /** The game folder and ranked programs for one picked `.exe`. */
 export const gameFolderForExe = (exe: string): Promise<FolderForExe> =>
   invoke("game_folder_for_exe", { exe });
