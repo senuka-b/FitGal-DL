@@ -18,6 +18,7 @@ pub mod links;
 pub mod queue;
 pub mod repack;
 pub mod resolve;
+pub mod steam;
 pub mod store;
 pub mod trust;
 pub mod window;
