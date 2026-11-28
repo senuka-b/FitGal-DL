@@ -6,6 +6,7 @@
   import { formatSpeed } from "../format";
   import { activeTab, type View } from "../nav";
   import { onMac } from "../platform";
+  import { tooltip } from "../tooltip";
   import type { Run } from "../ui";
 
   interface Props {
@@ -47,33 +48,33 @@
       <span class="active num">{activeFiles} active</span>
     </div>
     <div class="actions">
-    <button type="button" onclick={() => run(() => api.pause("all"))}>
+    <button type="button" aria-label="Pause all" use:tooltip={"Pause all"} onclick={() => run(() => api.pause("all"))}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
         <rect x="3.5" y="3" width="3" height="10" fill="currentColor" />
         <rect x="9.5" y="3" width="3" height="10" fill="currentColor" />
       </svg>
-      Pause all
+      <span class="label">Pause all</span>
     </button>
-    <button type="button" onclick={() => run(() => api.start("all"))}>
+    <button type="button" aria-label="Resume all" use:tooltip={"Resume all"} onclick={() => run(() => api.start("all"))}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
         <path d="M4.5 3v10l8-5z" fill="currentColor" />
       </svg>
-      Resume all
+      <span class="label">Resume all</span>
     </button>
-    <button type="button" aria-pressed={settingsOpen} onclick={onToggleSettings}>
+    <button type="button" aria-label="Settings" use:tooltip={"Settings"} aria-pressed={settingsOpen} onclick={onToggleSettings}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
         <path d="M2 5h5M11 5h3M2 11h2M8 11h6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="square" />
         <circle cx="9" cy="5" r="2" fill="none" stroke="currentColor" stroke-width="1.5" />
         <circle cx="6" cy="11" r="2" fill="none" stroke="currentColor" stroke-width="1.5" />
       </svg>
-      Settings
+      <span class="label">Settings</span>
     </button>
-    <button type="button" class="search" aria-keyshortcuts={onMac ? "Meta+K" : "Control+K"} onclick={onSearch}>
+    <button type="button" class="search" aria-label="Search" use:tooltip={"Search"} aria-keyshortcuts={onMac ? "Meta+K" : "Control+K"} onclick={onSearch}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
         <circle cx="6.5" cy="6.5" r="4" fill="none" stroke="currentColor" stroke-width="1.5" />
         <path d="M9.5 9.5L14 14" fill="none" stroke="currentColor" stroke-width="1.5" />
       </svg>
-      Search
+      <span class="label">Search</span>
       <kbd>{onMac ? "⌘K" : "Ctrl K"}</kbd>
     </button>
   </div>
@@ -82,6 +83,9 @@
 
 <style>
   header {
+    /* The header's own width decides when the buttons shrink to icons. */
+    container: topbar / inline-size;
+    white-space: nowrap;
     display: flex;
     align-items: center;
     justify-content: space-between;
@@ -162,5 +166,37 @@
     font: inherit;
     font-size: var(--fs-small);
     color: var(--text-faint);
+  }
+
+  /* Narrow bar (sidebar open on a small window): icon-only buttons, Search keeps its key cap. */
+  @container topbar (max-width: 1000px) {
+    .actions button .label {
+      display: none;
+    }
+
+    .actions button {
+      justify-content: center;
+      min-width: 32px;
+      padding: var(--sp-1) var(--sp-2);
+    }
+
+    .actions button.search {
+      min-width: 0;
+      padding: var(--sp-1) var(--sp-3);
+    }
+
+    .actions button.search kbd {
+      margin-left: 0;
+    }
+  }
+
+  @container topbar (max-width: 720px) {
+    .right {
+      gap: var(--sp-3);
+    }
+
+    .figures {
+      gap: var(--sp-2);
+    }
   }
 </style>
