@@ -11,6 +11,7 @@
   import { isLocal, libraryLine, libraryReady } from "../library";
   import { coverCache, coverLoading, libraryStore } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
+  import logoUrl from "../../assets/logo.png";
 
   interface Props {
     games: GameView[];
@@ -69,6 +70,7 @@
   <div class="brand">
     {#if !collapsed}
       <span class="id">
+        <img class="mark" src={logoUrl} width="24" height="24" alt="" />
         <span class="logo">FITGAL</span>
         <span class="count num">{games.length} {games.length === 1 ? "game" : "games"}</span>
       </span>
@@ -204,6 +206,11 @@
     align-items: baseline;
     gap: var(--sp-3);
     min-width: 0;
+  }
+
+  .mark {
+    border-radius: 5px;
+    flex: none;
   }
 
   .logo {
