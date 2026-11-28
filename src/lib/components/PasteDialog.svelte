@@ -17,7 +17,7 @@
     Schedule,
   } from "../api";
   import { nextSource } from "../origin";
-  import { buildReview, chosen, isOptional, plan } from "../choose";
+  import { buildReview, chosen, plan } from "../choose";
   import type { ReviewGame } from "../choose";
   import {
     fileCount,
@@ -101,12 +101,14 @@
           {
             name: addTo.name,
             folder: "",
-            files: accepted.map((row) => ({
-              link: row.raw,
-              filename: row.filename,
-              optional: isOptional(row.filename),
-            })),
-            group: { release: null, origin_url: null, links: accepted.map((row) => row.raw), suggested_name: null },
+            files: buildReview(groups, result?.rows ?? [], "").flatMap((game) => game.files),
+            group: {
+              release: null,
+              origin_url: null,
+              links: accepted.map((row) => row.raw),
+              files: [],
+              suggested_name: null,
+            },
           },
         ],
   );
