@@ -47,6 +47,11 @@ const COMMANDS: &[&str] = &[
     "library_set_cover",
     "library_clear_cover",
     "library_cover",
+    "add_local_games",
+    "scan_folder",
+    "game_folder_for_exe",
+    "path_kinds",
+    "steam_lookup",
 ];
 
 /// Where the built frontend goes, relative to this crate (`frontendDist` in

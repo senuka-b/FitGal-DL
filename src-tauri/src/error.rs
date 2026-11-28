@@ -9,6 +9,7 @@ use fitgal_core::error::{LinkError, StoreError};
 use fitgal_core::import::ImportError;
 use fitgal_core::library::LibraryError;
 use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
+use fitgal_core::steam::SteamError;
 use serde::Serialize;
 
 /// A failure reported to the webview.
@@ -47,6 +48,14 @@ impl From<QueueError> for AppError {
             QueueError::Add(AddError::NoLinks) => {
                 AppError::new("no_links", "There are no links to add.")
             }
+            QueueError::Add(AddError::LocalOrigin) => AppError::new(
+                "invalid_origin",
+                "A downloaded game cannot have a local origin.",
+            ),
+            QueueError::AddLinks(AddLinksError::LocalGame) => AppError::new(
+                "local_game",
+                "This game was added from disk; it has no downloads.",
+            ),
             QueueError::LinkEdit(LinkEditError::NotFound) => {
                 AppError::new("file_not_found", "That file is no longer in the queue.")
             }
@@ -130,6 +139,20 @@ impl From<LibraryError> for AppError {
     }
 }
 
+impl From<SteamError> for AppError {
+    /// The message is fixed text: the core error may carry a host.
+    fn from(error: SteamError) -> AppError {
+        let message: &str = match error {
+            SteamError::Network => "Steam could not be reached.",
+            SteamError::Http(_) | SteamError::TooLarge | SteamError::BadResponse => {
+                "Steam's answer could not be used."
+            }
+            SteamError::Untrusted { .. } | SteamError::Setup => "Steam lookup is not available.",
+        };
+        AppError::new("steam_failed", message)
+    }
+}
+
 impl From<ImportError> for AppError {
     /// The message is fixed text: the core error may carry a host, and an
     /// address the user typed is never repeated.
@@ -163,6 +186,8 @@ mod tests {
                 "duplicate_filename",
             ),
             (QueueError::Add(AddError::NoLinks), "no_links"),
+            (QueueError::Add(AddError::LocalOrigin), "invalid_origin"),
+            (QueueError::AddLinks(AddLinksError::LocalGame), "local_game"),
             (
                 QueueError::LinkEdit(LinkEditError::NotFound),
                 "file_not_found",
@@ -276,6 +301,25 @@ mod tests {
         ];
         for (error, kind) in cases {
             assert_eq!(AppError::from(error).kind, kind);
+        }
+    }
+
+    #[test]
+    fn steam_errors_map_to_one_kind_without_the_host() {
+        for error in [
+            SteamError::Network,
+            SteamError::Http(500),
+            SteamError::TooLarge,
+            SteamError::BadResponse,
+            SteamError::Setup,
+            SteamError::Untrusted {
+                host: "evil.example".to_string(),
+            },
+        ] {
+            let mapped = AppError::from(error);
+
+            assert_eq!(mapped.kind, "steam_failed");
+            assert!(!mapped.message.contains("evil"), "{}", mapped.message);
         }
     }
 

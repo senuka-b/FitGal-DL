@@ -92,6 +92,16 @@ describe("game menu", () => {
     );
   });
 
+  it("offers no downloads for a game added from disk", () => {
+    const g = game([], { origin: { kind: "local" } });
+    const items = labels(menuItems(gameTarget(g), false));
+    expect(items).not.toContain("Add links…");
+    expect(items).not.toContain("Copy all links");
+    expect(items).not.toContain("Only download in the window");
+    expect(items).toContain("Open folder");
+    expect(items).toContain("Remove…");
+  });
+
   it("shows the switches as check items with the game's state", () => {
     const g = game([file("Queued")], { scheduled: true, delete_archives: true });
     const items = menuItems(gameTarget(g), false);

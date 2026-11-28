@@ -1260,6 +1260,141 @@ async fn removing_a_running_game_with_delete_files_removes_its_output_after_the_
 }
 
 #[tokio::test]
+async fn add_local_game_creates_a_game_without_files() {
+    let mut h = harness(&ARCHIVES, false);
+    let folder = h._root.path().join("installed");
+
+    let id = h
+        .manager
+        .add_local_game("Installed".to_string(), folder.clone())
+        .unwrap();
+
+    let game = h.manager.games.iter().find(|g| g.id == id).unwrap();
+    assert!(game.files.is_empty());
+    assert_eq!(game.origin, Some(Origin::Local));
+    assert_eq!(game.folder, folder);
+    assert_eq!(game.extraction, Extraction::NotStarted);
+    assert_eq!(
+        crate::queue::state::game_status(&game.files),
+        crate::queue::state::GameStatus::Done
+    );
+}
+
+#[tokio::test]
+async fn a_local_game_folder_cannot_be_added_twice() {
+    let mut h = harness(&ARCHIVES, false);
+    let folder = h._root.path().join("installed");
+    h.manager
+        .add_local_game("Installed".to_string(), folder.clone())
+        .unwrap();
+
+    assert_eq!(
+        h.manager.add_local_game("Again".to_string(), folder),
+        Err(AddError::FolderInUse)
+    );
+    let download_folder = h.manager.games[0].folder.clone();
+    assert_eq!(
+        h.manager
+            .add_local_game("Over a download".to_string(), download_folder),
+        Err(AddError::FolderInUse)
+    );
+}
+
+#[tokio::test]
+async fn nested_and_parent_folders_of_another_game_are_refused() {
+    let mut h = harness(&ARCHIVES, false);
+    let download = h.manager.games[0].folder.clone();
+    std::fs::create_dir_all(download.join("extracted")).unwrap();
+
+    let inside = h
+        .manager
+        .add_local_game("Inside".to_string(), download.join("extracted"));
+    let parent = h
+        .manager
+        .add_local_game("Parent".to_string(), h._root.path().to_path_buf());
+    let dotted = h.manager.add_local_game(
+        "Dotted".to_string(),
+        download.join("extracted").join("..").join("extracted"),
+    );
+
+    assert_eq!(inside, Err(AddError::FolderInUse));
+    assert_eq!(parent, Err(AddError::FolderInUse));
+    assert_eq!(dotted, Err(AddError::FolderInUse));
+    let sibling = h
+        .manager
+        .add_local_game("Sibling".to_string(), h._root.path().join("game2"));
+    assert!(sibling.is_ok(), "a folder that only shares a prefix is free");
+}
+
+#[tokio::test]
+async fn add_game_refuses_the_local_origin() {
+    let mut h = harness(&ARCHIVES, false);
+
+    let result = h.manager.add_game(
+        "Fake".to_string(),
+        h._root.path().join("other"),
+        vec![new_link("a.rar")],
+        Origin::Local,
+    );
+
+    assert_eq!(result, Err(AddError::LocalOrigin));
+    assert_eq!(h.manager.games.len(), 1);
+}
+
+#[tokio::test]
+async fn add_links_refuses_a_local_game() {
+    let mut h = harness(&ARCHIVES, false);
+    let id = h
+        .manager
+        .add_local_game("Installed".to_string(), h._root.path().join("installed"))
+        .unwrap();
+
+    let result = h.manager.add_links(id, vec![new_link("extra.rar")]);
+
+    assert_eq!(result, Err(AddLinksError::LocalGame));
+    assert!(h.manager.games.iter().all(|game| game.id != id || game.files.is_empty()));
+}
+
+/// A folder shaped like an install that also holds the unpack output name.
+fn local_install(root: &Path) -> (PathBuf, PathBuf, PathBuf) {
+    let folder = root.join("installed");
+    let output = folder.join(OUTPUT_DIR);
+    std::fs::create_dir_all(&output).unwrap();
+    let inner = output.join("game.exe");
+    std::fs::write(&inner, b"x").unwrap();
+    let file = folder.join("save.dat");
+    std::fs::write(&file, b"x").unwrap();
+    (folder, output, file)
+}
+
+#[tokio::test]
+async fn removing_a_local_game_never_touches_its_folder() {
+    for bulk in [false, true] {
+        let mut h = harness(&ARCHIVES, false);
+        let (folder, output, file) = local_install(h._root.path());
+        let id = h
+            .manager
+            .add_local_game("Installed".to_string(), folder.clone())
+            .unwrap();
+
+        if bulk {
+            h.manager.bulk(
+                BulkAction::Remove { delete_files: true },
+                Selection::Games(vec![id]),
+            );
+        } else {
+            h.manager.remove(Target::Game(id), true);
+        }
+        sleep(Duration::from_millis(150)).await;
+
+        assert!(h.manager.games.iter().all(|g| g.id != id), "game is gone");
+        assert!(output.join("game.exe").exists(), "bulk = {bulk}");
+        assert!(file.exists(), "bulk = {bulk}");
+        assert!(folder.exists(), "bulk = {bulk}");
+    }
+}
+
+#[tokio::test]
 async fn removing_one_file_of_an_extracting_game_does_not_start_a_new_run() {
     let mut h = harness(&ARCHIVES, true);
     h.fake.hold_until_cancelled();

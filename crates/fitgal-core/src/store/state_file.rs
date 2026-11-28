@@ -92,6 +92,7 @@ enum StoredOrigin {
     Pasted,
     TextFile { name: String },
     Page { url: String },
+    Local,
 }
 
 impl From<&Origin> for StoredOrigin {
@@ -102,6 +103,7 @@ impl From<&Origin> for StoredOrigin {
             Origin::Page { url } => StoredOrigin::Page {
                 url: url.as_str().to_owned(),
             },
+            Origin::Local => StoredOrigin::Local,
         }
     }
 }
@@ -114,6 +116,7 @@ impl StoredOrigin {
             StoredOrigin::Pasted => Some(Origin::Pasted),
             StoredOrigin::TextFile { name } => Some(Origin::TextFile { name }),
             StoredOrigin::Page { url } => Url::parse(&url).ok().map(|url| Origin::Page { url }),
+            StoredOrigin::Local => Some(Origin::Local),
         }
     }
 }
@@ -875,6 +878,22 @@ mod tests {
         let loaded = load_state(dir.path()).unwrap();
 
         assert_eq!(loaded, games);
+    }
+
+    #[test]
+    fn local_origin_round_trips_in_state_file() {
+        let dir = TempDir::new().unwrap();
+        let mut local = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        local.files.clear();
+        local.origin = Some(Origin::Local);
+        let games = vec![local];
+        write_state(dir.path(), &games);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded, games);
+        let text = std::fs::read_to_string(dir.path().join("state.json")).unwrap();
+        assert!(text.contains(r#""kind": "local""#) || text.contains(r#""kind":"local""#));
     }
 
     #[test]

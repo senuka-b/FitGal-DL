@@ -8,6 +8,7 @@
 //! ([`LibraryError`]).
 
 pub mod cover;
+pub mod discover;
 pub mod exe;
 pub mod installdirs;
 pub mod layout;

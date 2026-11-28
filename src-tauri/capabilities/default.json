@@ -48,6 +48,11 @@
     "allow-library-runners",
     "allow-library-set-cover",
     "allow-library-clear-cover",
-    "allow-library-cover"
+    "allow-library-cover",
+    "allow-add-local-games",
+    "allow-scan-folder",
+    "allow-game-folder-for-exe",
+    "allow-path-kinds",
+    "allow-steam-lookup"
   ]
 }

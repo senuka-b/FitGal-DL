@@ -27,15 +27,34 @@ export function gamesOf(target: RemoveRequest["target"]): GameId[] | null {
   return typeof target === "object" && "games" in target ? target.games : null;
 }
 
-/** The wording of the remove dialog for a set of games: `inLibrary` of the `count` have library state to forget. */
-export function bulkRemoveText(count: number, inLibrary: number): { title: string; note: string | null } {
+/**
+ * The wording of the remove dialog for a set of games: `inLibrary` of the `count` have library state
+ * to forget, `local` of them were added from disk (their folders are never touched).
+ */
+export function bulkRemoveText(
+  count: number,
+  inLibrary: number,
+  local = 0,
+): { title: string; note: string | null } {
   const title = `Remove ${count} ${count === 1 ? "game" : "games"}?`;
+  if (local > 0 && local === count) return { title, note: "Their folders and files stay on disk." };
   if (inLibrary === 0) return { title, note: null };
   const verb = inLibrary === 1 ? "is" : "are";
   return {
     title,
     note: `${inLibrary} of them ${verb} in the library: removing forgets their play time and chosen executable. Install folders are never touched.`,
   };
+}
+
+/**
+ * The label of the delete switch for a set of games, or null when every game is local and there is
+ * nothing to delete. A mixed set says the switch only reaches the downloaded games.
+ */
+export function bulkDeleteSwitch(count: number, local: number): string | null {
+  if (count > 0 && local >= count) return null;
+  return local === 0
+    ? "Also delete downloaded files"
+    : "Also delete downloaded files (applies only to downloaded games)";
 }
 
 /** Whether removing `count` files leaves the game with none, so it goes too. */
@@ -54,6 +73,10 @@ export interface RemoveText {
   title: string;
   /** Set when the removal covers every file, so the game goes too. */
   warning: string | null;
+  /** Set for a local game: what stays on disk. */
+  note: string | null;
+  /** False for a local game: there is nothing downloaded to delete. */
+  deleteSwitch: boolean;
   /** Note shown while the delete switch is off. */
   keeps: string;
   /** Note shown while the delete switch is on. */
@@ -67,7 +90,18 @@ export function removeText(
   gameName: string,
   fileName: string,
   forgetsLibrary = false,
+  local = false,
 ): RemoveText {
+  if (local) {
+    return {
+      title: `Remove ${gameName} from My games?`,
+      warning: null,
+      note: "Its folder and files stay on disk.",
+      deleteSwitch: false,
+      keeps: "",
+      deletes: "",
+    };
+  }
   const subject = count === 1 ? fileName : `${count} files`;
   return {
     title: `Remove ${subject} from ${gameName}?`,
@@ -76,6 +110,8 @@ export function removeText(
         ? "This removes the game too, and forgets it in the library (play time and the chosen executable)."
         : "This removes the game too."
       : null,
+    note: null,
+    deleteSwitch: true,
     keeps: "Keeps the downloaded bytes on disk.",
     deletes:
       count === 1

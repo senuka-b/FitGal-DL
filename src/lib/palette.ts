@@ -1,7 +1,7 @@
 // Command palette logic: which rows to show for a query, and in what order.
 
 /** An app-wide action the palette can run. */
-export type AppAction = "games" | "browse" | "add" | "settings" | "pause-all" | "resume-all";
+export type AppAction = "games" | "browse" | "add" | "add-local" | "settings" | "pause-all" | "resume-all";
 
 /** An action on one game. */
 export type GameAction = "open" | "play" | "folder" | "pause" | "resume";
@@ -26,6 +26,7 @@ export const ACTIONS: { action: AppAction; label: string }[] = [
   { action: "games", label: "My games" },
   { action: "browse", label: "Browse FitGirl" },
   { action: "add", label: "Add links…" },
+  { action: "add-local", label: "Add existing game…" },
   { action: "settings", label: "Settings" },
   { action: "pause-all", label: "Pause all" },
   { action: "resume-all", label: "Resume all" },

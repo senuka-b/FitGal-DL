@@ -18,6 +18,7 @@ use fitgal_core::library::{LibraryConfig, LibraryHandle, LibraryOptions, spawn_l
 use fitgal_core::queue::worker::{WindowControl, spawn_resolver_worker};
 use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
 use fitgal_core::resolve::LazyResolver;
+use fitgal_core::steam::SteamClient;
 use fitgal_core::store::{Settings, app_data_dir, load_settings};
 use fitgal_core::window::SystemClock;
 use tauri::{App, Manager};
@@ -36,6 +37,7 @@ struct Core {
     queue: QueueHandle,
     library: LibraryHandle,
     pages: PageFetcher,
+    steam: SteamClient,
     window: WindowControl,
     /// The resolver worker. It ends once the queue lets go of its client, and
     /// then hands back the resolver so the browser can be closed.
@@ -94,6 +96,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         library: core.library,
         pages: core.pages,
         page_covers: PageCovers::new(),
+        steam: core.steam,
         settings: settings_handle,
         window: core.window,
         shutdown,
@@ -135,6 +138,7 @@ fn start_core(
             queue,
             library,
             pages: PageFetcher::new()?,
+            steam: SteamClient::new()?,
             window,
             worker,
         })

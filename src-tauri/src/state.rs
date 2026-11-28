@@ -8,6 +8,7 @@ use fitgal_core::library::LibraryHandle;
 use fitgal_core::library::page_cover::PageCovers;
 use fitgal_core::queue::QueueHandle;
 use fitgal_core::queue::worker::WindowControl;
+use fitgal_core::steam::SteamClient;
 use tracing_appender::non_blocking::WorkerGuard;
 
 use crate::settings::SettingsHandle;
@@ -26,6 +27,8 @@ pub struct AppState {
     pub pages: PageFetcher,
     /// Limits how many page covers are fetched at once.
     pub page_covers: PageCovers,
+    /// Asks Steam for launch programs; only the Look up command uses it.
+    pub steam: SteamClient,
     /// Reads and changes the settings.
     pub settings: SettingsHandle,
     /// Asks the resolver worker to show the browser window.

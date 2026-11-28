@@ -81,6 +81,16 @@ pub enum Command {
         /// Receives the new game's id, or why it was refused.
         reply: oneshot::Sender<Result<GameId, AddError>>,
     },
+    /// Add a game that is already installed: no files, `folder` is its
+    /// install folder, and removing it never deletes anything on disk.
+    AddLocalGame {
+        /// The name shown to the user.
+        name: String,
+        /// The install folder.
+        folder: PathBuf,
+        /// Receives the new game's id, or why it was refused.
+        reply: oneshot::Sender<Result<GameId, AddError>>,
+    },
     /// `Paused` to `Queued`. For a game or `All`, `Failed` files are retried too.
     Start(Target),
     /// Stop files; running ones stop within a moment and keep their `.part` files.
@@ -201,6 +211,10 @@ pub enum AddError {
     /// The game has no links.
     #[error("the game has no links")]
     NoLinks,
+    /// A game with links cannot have the local origin; local games are added
+    /// without files.
+    #[error("a game with links cannot be local")]
+    LocalOrigin,
 }
 
 /// Why the link of a file was not replaced.
@@ -242,6 +256,9 @@ pub enum AddLinksError {
     /// The list of links was empty.
     #[error("there are no links to add")]
     NoLinks,
+    /// The game was added from disk; it has no downloads.
+    #[error("the game was added from disk and has no downloads")]
+    LocalGame,
     /// A link belongs to another game, or is listed twice.
     #[error("a link is already in the queue")]
     DuplicateLink,
@@ -458,6 +475,23 @@ impl QueueHandle {
             folder,
             links,
             origin,
+            reply,
+        })
+        .await?;
+        let result: Result<GameId, AddError> = answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
+    /// Adds a game that is already installed (see [`Command::AddLocalGame`]).
+    pub async fn add_local_game(
+        &self,
+        name: String,
+        folder: PathBuf,
+    ) -> Result<GameId, QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::AddLocalGame {
+            name,
+            folder,
             reply,
         })
         .await?;

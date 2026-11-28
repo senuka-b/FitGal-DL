@@ -38,6 +38,10 @@ describe("originLine", () => {
     expect(line).toBe("From a FitGirl paste");
     expect(line).not.toContain("secretkey");
   });
+
+  it("shows a game added from disk", () => {
+    expect(originLine({ kind: "local" }, null)).toBe("Added from disk");
+  });
 });
 
 describe("originTooltip", () => {

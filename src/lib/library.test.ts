@@ -1,7 +1,16 @@
 import { describe, it, expect } from "vitest";
 import type { Install, LibraryView } from "./api";
 import { defaultLaunch } from "./launch";
-import { formatLastPlayed, formatPlayTime, installActions, libraryLine } from "./library";
+import type { GameView } from "./api";
+import {
+  formatLastPlayed,
+  formatPlayTime,
+  gameFolder,
+  installActions,
+  isLocal,
+  libraryLine,
+  libraryReady,
+} from "./library";
 import { applyLibraryEvent, coversToLoad } from "./library.svelte";
 
 function view(install: Install, patch: Partial<LibraryView> = {}): LibraryView {
@@ -124,6 +133,36 @@ describe("installActions", () => {
       true,
     );
     expect(covered.secondary).toEqual(["change_exe", "choose_folder", "set_cover", "clear_cover"]);
+  });
+});
+
+describe("local games", () => {
+  const game = (origin: GameView["origin"], extraction: GameView["extraction"]) =>
+    ({ origin, extraction, files: [] }) as unknown as GameView;
+  const installed = view({ state: "installed" }, { install_folder: "/g", executable: "/g/a.exe" });
+
+  it("isLocal is true only for an origin of kind local", () => {
+    expect(isLocal(game({ kind: "local" }, { state: "not_started" }))).toBe(true);
+    expect(isLocal(game({ kind: "pasted" }, { state: "not_started" }))).toBe(false);
+    expect(isLocal(game(null, { state: "not_started" }))).toBe(false);
+  });
+  it("libraryReady is true for an extracted game and for a local game", () => {
+    expect(libraryReady(game({ kind: "local" }, { state: "not_started" }))).toBe(true);
+    expect(libraryReady(game({ kind: "pasted" }, { state: "done", archives_removed: false }))).toBe(true);
+    expect(libraryReady(game({ kind: "pasted" }, { state: "not_started" }))).toBe(false);
+  });
+  it("a local installed game plays and shows the installed line like an extracted one", () => {
+    const local = game({ kind: "local" }, { state: "not_started" });
+    expect(installActions(installed, libraryReady(local)).primary).toBe("play");
+    expect(libraryLine(installed, libraryReady(local))).toEqual({ text: "installed", tone: "neutral" });
+  });
+  it("gameFolder follows the library's install folder for a local game only", () => {
+    const local = { ...game({ kind: "local" }, { state: "not_started" }), folder: "/old" } as GameView;
+    const pasted = { ...game({ kind: "pasted" }, { state: "done", archives_removed: false }), folder: "/dl" } as GameView;
+    expect(gameFolder(local, installed)).toBe("/g");
+    expect(gameFolder(local, undefined)).toBe("/old");
+    expect(gameFolder(local, view({ state: "installed" }))).toBe("/old");
+    expect(gameFolder(pasted, installed)).toBe("/dl");
   });
 });
 

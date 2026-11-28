@@ -56,6 +56,8 @@ function describeOrigin(origin: Origin): string {
       return `From ${origin.name}`;
     case "page":
       return describePage(origin.url);
+    case "local":
+      return "Added from disk";
   }
 }
 
