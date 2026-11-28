@@ -187,6 +187,13 @@ enum Command {
         name: String,
         reply: oneshot::Sender<Result<(), LibraryError>>,
     },
+    AdoptLocal {
+        game: GameId,
+        name: String,
+        folder: PathBuf,
+        exe: PathBuf,
+        reply: oneshot::Sender<Result<(), LibraryError>>,
+    },
     SetExecutable {
         game: GameId,
         path: PathBuf,
@@ -316,6 +323,27 @@ impl LibraryHandle {
             game,
             folder,
             name,
+            reply,
+        })
+        .await?
+    }
+
+    /// Adds a game that is already installed: sets its folder, marks it
+    /// installed and picks `exe` as the program, in one step. The folder must
+    /// be a directory and `exe` an existing `.exe` inside it (checked on
+    /// canonical paths, so `..` and symlinks cannot leave the folder).
+    pub async fn adopt_local(
+        &self,
+        game: GameId,
+        name: String,
+        folder: PathBuf,
+        exe: PathBuf,
+    ) -> Result<(), LibraryError> {
+        self.ask(|reply| Command::AdoptLocal {
+            game,
+            name,
+            folder,
+            exe,
             reply,
         })
         .await?
@@ -603,6 +631,15 @@ impl Manager {
                 reply,
             } => {
                 let _ = reply.send(self.set_install_folder(game, folder, name));
+            }
+            Command::AdoptLocal {
+                game,
+                name,
+                folder,
+                exe,
+                reply,
+            } => {
+                let _ = reply.send(self.adopt_local(game, name, folder, exe));
             }
             Command::SetExecutable { game, path, reply } => {
                 let _ = reply.send(self.set_executable(game, &path));
@@ -917,6 +954,56 @@ impl Manager {
         slot.name = name;
         slot.entry.install_folder = Some(folder);
         slot.entry.install = Install::Installed;
+        slot.last_error = None;
+        refresh_candidates(slot);
+        self.commit(game);
+        Ok(())
+    }
+
+    fn adopt_local(
+        &mut self,
+        game: GameId,
+        name: String,
+        folder: PathBuf,
+        exe: PathBuf,
+    ) -> Result<(), LibraryError> {
+        let folder_real: PathBuf = match std::fs::canonicalize(&folder) {
+            Ok(real) if real.is_dir() => real,
+            Ok(_) => return Err(LibraryError::InvalidPath("That is not a folder.".into())),
+            Err(_) => {
+                return Err(LibraryError::InvalidPath(
+                    "That folder does not exist.".into(),
+                ));
+            }
+        };
+        let is_exe: bool = exe
+            .extension()
+            .is_some_and(|extension| extension.eq_ignore_ascii_case("exe"));
+        if !is_exe {
+            return Err(LibraryError::InvalidPath(
+                "Pick a program file (.exe).".into(),
+            ));
+        }
+        let exe_real: PathBuf = match std::fs::canonicalize(&exe) {
+            Ok(real) if real.is_file() => real,
+            _ => {
+                return Err(LibraryError::InvalidPath(
+                    "That file does not exist.".into(),
+                ));
+            }
+        };
+        if !exe_real.starts_with(&folder_real) {
+            return Err(LibraryError::InvalidPath(
+                "The program must be inside the game's folder.".into(),
+            ));
+        }
+        let slot: &mut Slot = self.slots.entry(game).or_default();
+        abandon_runs(slot);
+        slot.name = name;
+        slot.entry.install_folder = Some(folder);
+        slot.entry.install = Install::Installed;
+        slot.entry.executable = Some(exe);
+        slot.entry.executable_chosen = true;
         slot.last_error = None;
         refresh_candidates(slot);
         self.commit(game);
