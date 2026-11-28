@@ -29,9 +29,14 @@ Paste a post link and it fetches every part, resumes what breaks, then extracts,
 
 ## Why
 
-FitGirl posts usually offer a torrent and a set of direct links on `fuckingfast.co`. The direct links mean no torrent client, no seeding and no port or VPN setup. The catch is the clicking: a repack is 20 to 100 `.partNN.rar` files, each link sits behind its own Cloudflare page, each file comes over one slow connection, and a dropped transfer can mean starting that file again.
+I've downloaded more FitGirl repacks than I'd like to admit, and I wanted something made just for them. So I built FitGal-DL. It's a download manager for one thing:
 
-FitGal-DL treats the whole batch as one game. It resolves every link, downloads several files at a time, resumes after a crash or restart, then extracts, checks the MD5 lists and installs the result. If you already seed torrents and like it, you don't need this.
+- it takes a FitGirl post link and gets the files from the `fuckingfast.co` direct links, no torrent client needed;
+- it lets you skip the optional parts you don't want;
+- it extracts, checks and installs the game for you;
+- it keeps everything in a library with covers and play time.
+
+Why direct links? Torrenting, VPNs and metered connections complicate things, so I prefer direct downloads.
 
 ## Features
 
