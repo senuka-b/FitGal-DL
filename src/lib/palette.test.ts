@@ -39,9 +39,15 @@ describe("paletteItems", () => {
   it("lists the actions then the games for an empty query", () => {
     const games = [game("a", "Alpha"), game("b", "Beta")];
     const items = paletteItems("", games);
-    expect(items.slice(0, 6).map((i) => i.label)).toEqual(ACTIONS.map((a) => a.label));
-    expect(items.slice(6).map((i) => i.label)).toEqual(["Alpha", "Beta"]);
-    expect(items[6]).toEqual({ kind: "game", action: "open", gameId: "a", label: "Alpha" });
+    const count = ACTIONS.length;
+    expect(items.slice(0, count).map((i) => i.label)).toEqual(ACTIONS.map((a) => a.label));
+    expect(items.slice(count).map((i) => i.label)).toEqual(["Alpha", "Beta"]);
+    expect(items[count]).toEqual({ kind: "game", action: "open", gameId: "a", label: "Alpha" });
+  });
+
+  it("offers Add existing game", () => {
+    expect(ACTIONS).toContainEqual({ action: "add-local", label: "Add existing game…" });
+    expect(labels("existing", [])[0]).toBe("Add existing game…");
   });
 
   it("caps the empty list at twelve rows", () => {
@@ -91,7 +97,7 @@ describe("paletteItems", () => {
   it("treats a whitespace-only query as empty", () => {
     const items = paletteItems("   ", [game("a", "Alpha")]);
     expect(items.some((i) => i.kind === "fitgirl")).toBe(false);
-    expect(items).toHaveLength(7);
+    expect(items).toHaveLength(ACTIONS.length + 1);
   });
 
   it("shows matching app actions after game rows", () => {

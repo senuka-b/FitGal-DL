@@ -26,9 +26,11 @@
     onBrowse: () => void;
     /** The empty state's Paste links button. */
     onPaste: () => void;
+    /** The toolbar's and empty state's Add existing game buttons. */
+    onAddLocal: () => void;
   }
 
-  let { games, speeds, run, onOpen, onRemove, onBrowse, onPaste, selectedId = null }: Props = $props();
+  let { games, speeds, run, onOpen, onRemove, onBrowse, onPaste, onAddLocal, selectedId = null }: Props = $props();
 
   const cards = $derived(dashboardCards(games, libraryStore.views, speeds, Math.floor(Date.now() / 1000)));
   const byId = $derived(new Map(games.map((game) => [game.id, game])));
@@ -67,6 +69,7 @@
         <span>+ Paste links</span>
         <kbd>Ctrl V</kbd>
       </button>
+      <button type="button" onclick={onAddLocal}>Add existing game</button>
     </div>
   </div>
 {:else}
@@ -75,7 +78,10 @@
     {#if selectStore.gamesOn}
       <button type="button" class="tool" onclick={() => selectStore.endGames()}>DONE</button>
     {:else}
-      <button type="button" class="tool" onclick={() => selectStore.startGames()}>SELECT</button>
+      <div class="tools">
+        <button type="button" class="tool" onclick={onAddLocal}>ADD EXISTING</button>
+        <button type="button" class="tool" onclick={() => selectStore.startGames()}>SELECT</button>
+      </div>
     {/if}
   </div>
   <div class="grid">
@@ -148,6 +154,11 @@
   .picked {
     font-size: var(--fs-small);
     color: var(--text-muted);
+  }
+
+  .tools {
+    display: flex;
+    gap: var(--sp-2);
   }
 
   .picked {

@@ -3,10 +3,12 @@
      paste and remove dialogs. -->
 <script lang="ts">
   import { flushSync, onMount, untrack } from "svelte";
+  import { getCurrentWebview } from "@tauri-apps/api/webview";
   import * as api from "./lib/api";
   import type { FileView, GameId, GameView, Schedule } from "./lib/api";
   import { gameAccent } from "./lib/color";
   import { focusPlace, shortcutFor } from "./lib/keys";
+  import { dropTarget } from "./lib/localAdd";
   import { Queue } from "./lib/queue.svelte";
   import { browseStore } from "./lib/browse.svelte";
   import { libraryStore, startLibrary, syncCovers } from "./lib/library.svelte";
@@ -29,6 +31,7 @@
   import ErrorStrip from "./lib/components/ErrorStrip.svelte";
   import BrowseView from "./lib/components/BrowseView.svelte";
   import Dashboard from "./lib/components/Dashboard.svelte";
+  import AddLocalDialog from "./lib/components/AddLocalDialog.svelte";
   import Header from "./lib/components/Header.svelte";
   import PasteDialog from "./lib/components/PasteDialog.svelte";
   import ContextMenu from "./lib/components/ContextMenu.svelte";
@@ -40,6 +43,11 @@
   let pasteOpen = $state(false);
   let paletteOpen = $state(false);
   let pasteDialog: PasteDialog | undefined = $state();
+  /** The add-existing-game dialog: open, and what it starts with (a dropped program or folder). */
+  let localOpen = $state(false);
+  let localStart: { kind: "exe" | "folder"; path: string } | null = $state(null);
+  /** True while files are dragged over the window and no dialog is open. */
+  let dragging = $state(false);
   /** The game the add dialog adds to; `null` starts a new game. */
   let addTo: { id: GameId; name: string } | null = $state(null);
   let view = $state<View>("dashboard");
@@ -97,17 +105,40 @@
 
   onMount(() => {
     let stopLibrary = () => {};
+    let stopDrop = () => {};
+    let gone = false;
     void startLibrary(showError).then((stop) => (stopLibrary = stop));
     void queue.connect();
     api.getSettings().then(
       (loaded) => (schedule = loaded.schedule),
       (error) => showError(error),
     );
+    // Dropping a program or folder on the window opens the add-existing-game dialog; other drops are ignored.
+    getCurrentWebview()
+      .onDragDropEvent((event) => {
+        const payload = event.payload;
+        if (payload.type === "enter" || payload.type === "over") {
+          dragging = document.querySelector("dialog[open]") === null;
+        } else if (payload.type === "leave") {
+          dragging = false;
+        } else {
+          dragging = false;
+          if (document.querySelector("dialog[open]") !== null) return;
+          const target = dropTarget(payload.paths);
+          if (target !== null) openLocal(target);
+        }
+      })
+      .then(
+        (stop) => (gone ? stop() : (stopDrop = stop)),
+        (error) => showError(error),
+      );
     // The opening time depends on the clock; refresh it twice a minute.
     const clock = setInterval(() => (now = new Date()), 30_000);
     return () => {
+      gone = true;
       clearInterval(clock);
       stopLibrary();
+      stopDrop();
       queue.disconnect();
     };
   });
@@ -198,6 +229,12 @@
     void pasteDialog?.openWith(url);
   }
 
+  /** Opens the add-existing-game dialog, empty or with a dropped program or folder. */
+  function openLocal(target: { kind: "exe" | "folder"; path: string } | null): void {
+    localStart = target;
+    localOpen = true;
+  }
+
   /** The games for the palette, in the sidebar's order. Play follows the rule of the Play button; pause and resume the bulk rule. */
   const paletteGames: PaletteGame[] = $derived(
     queue.games.map((game) => {
@@ -230,8 +267,8 @@
         case "add":
           openPaste(null);
           break;
-        case "settings":
-          if (view !== "settings") toggleSettings();
+        case "add-local":
+          openLocal(null);
           break;
         case "pause-all":
           void run(() => api.pause("all"));
@@ -583,6 +620,7 @@
           onRemove={(request) => (removeRequest = request)}
           onBrowse={() => (view = "browse")}
           onPaste={() => openPaste(null)}
+          onAddLocal={() => openLocal(null)}
         />
       {:else if selectedGame}
         {#key selectedGame.id}
@@ -616,6 +654,8 @@
     {schedule}
   />
 
+  <AddLocalDialog open={localOpen} start={localStart} onClose={() => (localOpen = false)} />
+
   <RemoveDialog
     request={removeRequest}
     liveGames={queue.games.map((game) => game.id)}
@@ -628,6 +668,12 @@
       <ContextMenu items={menu.items} x={menu.x} y={menu.y} onRun={runMenuItem} onClose={() => (menu = null)} />
     {/if}
   {/key}
+
+  {#if dragging}
+    <div class="drop" aria-hidden="true">
+      <p>Drop a game's .exe or folder</p>
+    </div>
+  {/if}
 </div>
 
 <style>
@@ -664,5 +710,26 @@
       transparent 70%
     );
     pointer-events: none;
+  }
+
+  /* The quiet full-window target while files are dragged over. It never fades, so reduced motion needs no special case. */
+  .drop {
+    position: fixed;
+    inset: 0;
+    z-index: 10;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border: 2px dashed var(--rule-strong);
+    background: color-mix(in srgb, var(--bg) 85%, transparent);
+    pointer-events: none;
+  }
+
+  .drop p {
+    margin: 0;
+    font-family: var(--font-display);
+    font-size: var(--fs-stat);
+    letter-spacing: 0.04em;
+    color: var(--text-muted);
   }
 </style>
