@@ -23,6 +23,7 @@
   import { linksText } from "../checks";
   import { menuRequest } from "../menuRequest.svelte";
   import { originLine, originTooltip } from "../origin";
+  import { isLocal } from "../library";
   import { windowLabel } from "../window";
   import { filesOf } from "../ui";
   import type { RemoveRequest, Run } from "../ui";
@@ -161,7 +162,22 @@
     </div>
   </div>
 
-  {#if files.length === 0}
+  {#if isLocal(game)}
+    <!-- Added from disk: no files, so only the library panel; its Play, folder and cover buttons are the page. -->
+    <div class="body">
+      <InstallPanel {game} {run} />
+      <div class="buttons">
+        <button
+          type="button"
+          title="Shortcut: Delete"
+          aria-keyshortcuts="Delete"
+          onclick={() => onRemove({ target: { game: game.id }, name: game.name })}
+        >
+          REMOVE
+        </button>
+      </div>
+    </div>
+  {:else if files.length === 0}
     <div class="body">
       <p class="note">This game has no files.</p>
       <div class="buttons">

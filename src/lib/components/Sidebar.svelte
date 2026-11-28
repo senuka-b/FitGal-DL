@@ -8,7 +8,7 @@
   import { barSegments, gamePercent, gameSidebarLine, type Speeds } from "../status";
   import { railLabel } from "../sidebar";
   import Cover from "./Cover.svelte";
-  import { libraryLine } from "../library";
+  import { libraryLine, libraryReady } from "../library";
   import { coverCache, coverLoading, libraryStore } from "../library.svelte";
   import ProgressBar from "./ProgressBar.svelte";
 
@@ -88,7 +88,7 @@
   <ul aria-label="Games">
     {#each games as game, index (game.id)}
       {@const line = gameSidebarLine(game, speeds, opensAt)}
-      {@const lib = libraryLine(libraryStore.views[game.id], game.extraction.state === "done")}
+      {@const lib = libraryLine(libraryStore.views[game.id], libraryReady(game))}
       {@const accent = gameAccent(game)}
       <li class="fade-up" style="--delay: {staggerDelayMs(index)}ms">
         <button

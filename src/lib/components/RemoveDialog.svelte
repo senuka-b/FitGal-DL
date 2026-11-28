@@ -3,7 +3,15 @@
      opens, and Cancel has focus first. -->
 <script lang="ts">
   import * as api from "../api";
-  import { bulkRemoveText, coversWholeGame, filesOf, gamesOf, libraryHasState, removeText } from "../ui";
+  import {
+    bulkDeleteSwitch,
+    bulkRemoveText,
+    coversWholeGame,
+    filesOf,
+    gamesOf,
+    libraryHasState,
+    removeText,
+  } from "../ui";
   import { libraryStore } from "../library.svelte";
   import { selectStore } from "../select.svelte";
   import type { RemoveRequest, Run } from "../ui";
@@ -15,11 +23,13 @@
     request: RemoveRequest | null;
     /** Ids of the games that exist now; a game-set request drops ids that left since it was made. */
     liveGames: GameId[];
+    /** Ids of the live games added from disk; they have nothing downloaded to delete. */
+    localGames?: GameId[];
     run: Run;
     onClose: () => void;
   }
 
-  let { request, liveGames, run, onClose }: Props = $props();
+  let { request, liveGames, localGames = [], run, onClose }: Props = $props();
 
   let deleteFiles = $state(false);
   /** True while the remove command runs, so a second click cannot send it twice. */
@@ -34,6 +44,15 @@
     const live = new Set(liveGames);
     return ids.filter((id) => live.has(id));
   });
+  /** How many of the game-set request's games were added from disk. */
+  const localCount = $derived(gameSet === null ? 0 : gameSet.filter((id) => localGames.includes(id)).length);
+  /** The one game a plain game target names, when it was added from disk. */
+  const localSingle = $derived(
+    request !== null &&
+      typeof request.target === "object" &&
+      "game" in request.target &&
+      localGames.includes(request.target.game),
+  );
 
   // A new request always starts with the box unchecked.
   $effect(() => {
@@ -79,15 +98,19 @@
         {@const text = bulkRemoveText(
           gameSet.length,
           gameSet.filter((id) => libraryHasState(libraryStore.views[id])).length,
+          localCount,
         )}
+        {@const switchLabel = bulkDeleteSwitch(gameSet.length, localCount)}
         <h2>{text.title}</h2>
         {#if text.note}
           <p class="note">{text.note}</p>
         {/if}
-        <label class="check">
-          <input type="checkbox" bind:checked={deleteFiles} />
-          <span>Also delete downloaded files</span>
-        </label>
+        {#if switchLabel}
+          <label class="check">
+            <input type="checkbox" bind:checked={deleteFiles} />
+            <span>{switchLabel}</span>
+          </label>
+        {/if}
       {:else if fileSet && request.game}
         {@const text = removeText(
           fileSet.length,
@@ -105,6 +128,10 @@
           <span>Also delete the files from disk</span>
         </label>
         <p class="note" aria-live="polite">{deleteFiles ? text.deletes : text.keeps}</p>
+      {:else if localSingle}
+        {@const text = removeText(0, true, request.name, "", false, true)}
+        <h2>{text.title}</h2>
+        <p class="note">{text.note}</p>
       {:else}
         <h2>Remove {request.name}?</h2>
         <label class="check">

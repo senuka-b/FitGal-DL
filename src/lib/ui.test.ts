@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { LibraryView } from "./api";
-import { bulkRemoveText, coversWholeGame, gamesOf, libraryHasState, removeText } from "./ui";
+import { bulkRemoveText, bulkDeleteSwitch, coversWholeGame, gamesOf, libraryHasState, removeText } from "./ui";
 
 describe("bulkRemoveText", () => {
   it("names_the_game_count_and_has_no_note_when_none_are_in_the_library", () => {
@@ -18,6 +18,29 @@ describe("bulkRemoveText", () => {
     const text = bulkRemoveText(1, 1);
     expect(text.title).toBe("Remove 1 game?");
     expect(text.note?.startsWith("1 of them is in the library: ")).toBe(true);
+  });
+});
+
+describe("local games in the remove dialog", () => {
+  it("remove_text_for_a_local_game_says_the_folder_stays_and_has_no_delete_switch", () => {
+    const text = removeText(0, true, "Alpha", "", true, true);
+    expect(text.title).toBe("Remove Alpha from My games?");
+    expect(text.note).toBe("Its folder and files stay on disk.");
+    expect(text.deleteSwitch).toBe(false);
+    expect(removeText(3, false, "Alpha", "").deleteSwitch).toBe(true);
+  });
+
+  it("bulk_delete_switch_is_hidden_for_all_local_and_labelled_for_a_mixed_set", () => {
+    expect(bulkDeleteSwitch(3, 3)).toBeNull();
+    expect(bulkDeleteSwitch(3, 0)).toBe("Also delete downloaded files");
+    expect(bulkDeleteSwitch(3, 1)).toBe("Also delete downloaded files (applies only to downloaded games)");
+  });
+
+  it("bulk_note_for_all_local_says_the_folders_stay", () => {
+    expect(bulkRemoveText(2, 2, 2)).toEqual({
+      title: "Remove 2 games?",
+      note: "Their folders and files stay on disk.",
+    });
   });
 });
 
