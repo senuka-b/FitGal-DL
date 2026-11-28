@@ -81,6 +81,16 @@ pub enum Command {
         /// Receives the new game's id, or why it was refused.
         reply: oneshot::Sender<Result<GameId, AddError>>,
     },
+    /// Add a game that is already installed: no files, `folder` is its
+    /// install folder, and removing it never deletes anything on disk.
+    AddLocalGame {
+        /// The name shown to the user.
+        name: String,
+        /// The install folder.
+        folder: PathBuf,
+        /// Receives the new game's id, or why it was refused.
+        reply: oneshot::Sender<Result<GameId, AddError>>,
+    },
     /// `Paused` to `Queued`. For a game or `All`, `Failed` files are retried too.
     Start(Target),
     /// Stop files; running ones stop within a moment and keep their `.part` files.
@@ -458,6 +468,23 @@ impl QueueHandle {
             folder,
             links,
             origin,
+            reply,
+        })
+        .await?;
+        let result: Result<GameId, AddError> = answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
+    /// Adds a game that is already installed (see [`Command::AddLocalGame`]).
+    pub async fn add_local_game(
+        &self,
+        name: String,
+        folder: PathBuf,
+    ) -> Result<GameId, QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::AddLocalGame {
+            name,
+            folder,
             reply,
         })
         .await?;

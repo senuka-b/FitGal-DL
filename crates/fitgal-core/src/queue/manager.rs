@@ -27,7 +27,7 @@ mod extract_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -329,6 +329,14 @@ where
                 // The caller may have stopped waiting; nothing to do then.
                 let _ = reply.send(result);
             }
+            Command::AddLocalGame {
+                name,
+                folder,
+                reply,
+            } => {
+                let result: Result<GameId, AddError> = self.add_local_game(name, folder);
+                let _ = reply.send(result);
+            }
             Command::Start(target) => self.start(target),
             Command::Pause(target) => self.pause(target),
             Command::Retry(target) => self.retry(target),
@@ -382,9 +390,7 @@ where
         if links.is_empty() {
             return Err(AddError::NoLinks);
         }
-        if self.games.iter().any(|game| game.folder == folder) {
-            return Err(AddError::FolderInUse);
-        }
+        self.check_folder_free(&folder)?;
         let known: HashSet<&str> = self
             .games
             .iter()
@@ -437,6 +443,38 @@ where
         self.games.push(game);
         self.dirty = true;
         Ok(id)
+    }
+
+    /// Adds a game that is already installed: no files, nothing to download
+    /// or unpack, and `folder` is its install folder. Refused like
+    /// [`Manager::add_game`] when another game uses the folder.
+    fn add_local_game(&mut self, name: String, folder: PathBuf) -> Result<GameId, AddError> {
+        self.check_folder_free(&folder)?;
+        let game = Game {
+            id: GameId::new(),
+            name,
+            folder,
+            created_at: unix_seconds(),
+            origin: Some(Origin::Local),
+            scheduled: false,
+            extraction: Extraction::NotStarted,
+            delete_archives: false,
+            delete_mode: DeleteMode::default(),
+            files: Vec::new(),
+        };
+        let id: GameId = game.id;
+        self.emit(QueueEvent::GameAdded(game_view(&game)));
+        self.games.push(game);
+        self.dirty = true;
+        Ok(id)
+    }
+
+    /// Refuses a folder another game already uses.
+    fn check_folder_free(&self, folder: &Path) -> Result<(), AddError> {
+        if self.games.iter().any(|game| game.folder == folder) {
+            return Err(AddError::FolderInUse);
+        }
+        Ok(())
     }
 
     /// One bulk command: resolves the selection to ids and runs the same

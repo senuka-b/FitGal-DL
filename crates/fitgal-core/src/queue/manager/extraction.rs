@@ -31,7 +31,7 @@ use crate::extract::{
     RunRequest, TrackedFile, archive_sets, run_extraction,
 };
 use crate::queue::api::QueueEvent;
-use crate::queue::{FileId, Game, GameId};
+use crate::queue::{FileId, Game, GameId, Origin};
 
 /// Why a running extraction is being stopped. A stronger reason replaces a
 /// weaker one: `Shutdown` < `Cancel` < `Reset` < `Redownload` < `Remove`.
@@ -359,14 +359,17 @@ where
     }
 
     fn extraction_before_game_removal(&mut self, game_id: GameId, delete_files: bool) {
-        let Some(folder) = self
+        let Some((folder, local)) = self
             .games
             .iter()
             .find(|game| game.id == game_id)
-            .map(|game| game.folder.clone())
+            .map(|game| (game.folder.clone(), game.origin == Some(Origin::Local)))
         else {
             return;
         };
+        // A local game's folder is the user's own install: it is never
+        // deleted, whatever the caller asked for.
+        let delete_files: bool = delete_files && !local;
         let stopping = self.stop_extraction(
             game_id,
             ExtractStop::Remove {

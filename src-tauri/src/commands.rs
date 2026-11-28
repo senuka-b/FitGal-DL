@@ -259,6 +259,12 @@ fn clean_origin(origin: Origin) -> Result<Origin, AppError> {
         Origin::Pasted => Ok(origin),
         Origin::TextFile { name } => clean_text_file_origin(&name),
         Origin::Page { url } => clean_page_origin(url),
+        // A game with links is never a local one: those come in through
+        // `QueueHandle::add_local_game`.
+        Origin::Local => Err(AppError::new(
+            "invalid_origin",
+            "A downloaded game cannot have a local origin.",
+        )),
     }
 }
 
