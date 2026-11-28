@@ -3,6 +3,7 @@
 
 import * as api from "./api";
 import { SvelteSet } from "svelte/reactivity";
+import { untrack } from "svelte";
 import type { GameId, LibraryEvent, LibraryView } from "./api";
 
 /** Applies one event to the map and returns the next map; the input is not changed. */
@@ -58,7 +59,8 @@ export function coversToLoad(
  * was. A request that arrives during a fetch (the cover was replaced) runs again after it.
  */
 export async function loadCover(id: GameId): Promise<void> {
-  if (loadingCovers.has(id)) {
+  // Read untracked: the caller may be an effect, which must not depend on the guard.
+  if (untrack(() => loadingCovers.has(id))) {
     staleCovers.add(id);
     return;
   }
@@ -92,7 +94,12 @@ export function syncCovers(views: Record<GameId, LibraryView>): void {
   for (const id of emptyCovers) {
     if (!views[id]?.has_cover) emptyCovers.delete(id);
   }
-  for (const id of coversToLoad(views, coverCache, emptyCovers)) void loadCover(id);
+  // A cover already being fetched is not asked for again: the effect that calls
+  // this re-runs whenever the cache changes, and a repeat request would mark the
+  // running fetch stale and fetch the same cover a second time.
+  for (const id of coversToLoad(views, coverCache, emptyCovers)) {
+    if (!untrack(() => loadingCovers.has(id))) void loadCover(id);
+  }
   for (const id of Object.keys(coverCache)) {
     if (!views[id]?.has_cover) delete coverCache[id];
   }

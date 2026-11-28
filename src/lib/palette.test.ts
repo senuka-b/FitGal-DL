@@ -13,17 +13,25 @@ function labels(query: string, games: PaletteGame[]): string[] {
 }
 
 describe("matchRank", () => {
-  it("ranks starts-with, word-start and anywhere", () => {
-    expect(matchRank("Elden Ring", "eld")).toBe(0);
-    expect(matchRank("Elden Ring", "ring")).toBe(1);
-    expect(matchRank("Elden Ring", "den")).toBe(2);
+  it("ranks equals, starts-with, word-start and anywhere", () => {
+    expect(matchRank("Elden", "elden")).toBe(0);
+    expect(matchRank("Elden Ring", "eld")).toBe(1);
+    expect(matchRank("Elden Ring", "ring")).toBe(2);
+    expect(matchRank("Elden Ring", "den")).toBe(3);
   });
   it("treats the query as plain text", () => {
-    expect(matchRank("C++ Game", "c++")).toBe(0);
+    expect(matchRank("C++ Game", "c++")).toBe(1);
   });
   it("returns null without a match and ignores case", () => {
     expect(matchRank("Elden", "x")).toBeNull();
     expect(matchRank("ELDEN", "elden")).toBe(0);
+  });
+  it("puts an exact name above a longer prefix match", () => {
+    const games = [game("s", "Hollow Knight: Silksong"), game("h", "Hollow Knight")];
+    expect(labels("hollow knight", games).slice(0, 2)).toEqual([
+      "Hollow Knight",
+      "Hollow Knight: Silksong",
+    ]);
   });
 });
 

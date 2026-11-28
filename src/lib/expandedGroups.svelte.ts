@@ -4,18 +4,18 @@
 import type { GameId } from "./api";
 
 class ExpandedGroups {
-  /** The expanded group names of each game. A set is replaced, never changed, so readers update. */
+  /** The expanded group keys (`groupKey`) of each game. A set is replaced, never changed, so readers update. */
   private byGame = $state<Record<GameId, Set<string>>>({});
 
-  /** The expanded group names of a game. */
+  /** The expanded group keys of a game. */
   of(game: GameId): ReadonlySet<string> {
     return this.byGame[game] ?? new Set();
   }
 
   /** Flips one group of a game. */
-  toggle(game: GameId, name: string): void {
+  toggle(game: GameId, key: string): void {
     const next = new Set(this.of(game));
-    if (!next.delete(name)) next.add(name);
+    if (!next.delete(key)) next.add(key);
     this.byGame[game] = next;
   }
 }

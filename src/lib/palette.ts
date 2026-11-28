@@ -35,17 +35,19 @@ const MAX_ROWS = 12;
 const MAX_GAMES_WITH_ACTIONS = 3;
 
 /**
- * How well `label` matches `query`: 0 starts with it, 1 a word starts with it,
- * 2 it appears anywhere, `null` no match. Case-insensitive, plain text.
+ * How well `label` matches `query`: 0 equals it, 1 starts with it, 2 a word
+ * starts with it, 3 it appears anywhere, `null` no match. Case-insensitive,
+ * plain text; surrounding spaces of the query are ignored.
  */
 export function matchRank(label: string, query: string): number | null {
   const text = label.toLowerCase();
-  const needle = query.toLowerCase();
+  const needle = query.trim().toLowerCase();
   const at = text.indexOf(needle);
   if (at === -1) return null;
-  if (at === 0) return 0;
-  if (text.includes(` ${needle}`)) return 1;
-  return 2;
+  if (text === needle) return 0;
+  if (at === 0) return 1;
+  if (text.includes(` ${needle}`)) return 2;
+  return 3;
 }
 
 /** Keeps the items whose label matches, best rank first, source order within a rank. */

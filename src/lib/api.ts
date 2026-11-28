@@ -223,7 +223,7 @@ export interface PageReply {
 /** One real file of a group: all of its archive pieces. */
 export interface BatchFile {
   name: string;
-  kind: "main" | "optional" | "selective" | "other";
+  kind: FileKind;
   links: string[];
 }
 
@@ -304,7 +304,7 @@ export interface PostCard {
 /** One real file of a post: its archive pieces folded together. */
 export interface PostFile {
   name: string;
-  kind: "main" | "optional" | "selective" | "other";
+  kind: FileKind;
   parts: number;
   note: string | null;
 }

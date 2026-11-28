@@ -10,7 +10,7 @@
   import { allState, fileBulk, indeterminate } from "../checks";
   import { menuRequest } from "../menuRequest.svelte";
   import { expandedGroups } from "../expandedGroups.svelte";
-  import { visibleRows } from "../fileGroups";
+  import { fileOrder, groupKey, visibleRows } from "../fileGroups";
   import { selectStore } from "../select.svelte";
   import { countSummary, gameSpeed } from "../status";
   import type { Speeds } from "../status";
@@ -33,7 +33,7 @@
   let { gameId, groups, files, speeds, opensAt, run, onRemove }: Props = $props();
 
   const summary = $derived(countSummary(files));
-  const order = $derived(files.map((file) => file.id));
+  const order = $derived(fileOrder(groups, files));
   const expanded = $derived(expandedGroups.of(gameId));
   const rows = $derived(visibleRows(groups, files, expanded));
 
@@ -121,7 +121,7 @@
     {/if}
   </header>
   <ul>
-    {#each rows as row, index (row.kind === "group" ? `group:${row.group.name}` : row.file.id)}
+    {#each rows as row, index (row.kind === "group" ? `group:${groupKey(row.group)}` : row.file.id)}
       {#if row.kind === "group"}
         {@const ids = row.group.file_ids}
         <FileGroupRow
@@ -130,8 +130,8 @@
           {index}
           speed={gameSpeed(row.files, speeds)}
           {opensAt}
-          expanded={expanded.has(row.group.name)}
-          onToggle={() => expandedGroups.toggle(gameId, row.group.name)}
+          expanded={expanded.has(groupKey(row.group))}
+          onToggle={() => expandedGroups.toggle(gameId, groupKey(row.group))}
           selecting={selectStore.filesOn}
           checked={allState(ids, selectStore.files)}
           onCheck={(on) => selectStore.setSomeFiles(ids, on)}

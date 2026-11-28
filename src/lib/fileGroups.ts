@@ -11,10 +11,16 @@ export type FileListRow =
   /** One piece; `indented` is true under an expanded group. */
   | { kind: "file"; file: FileView; indented: boolean };
 
+/** The key a group is expanded and drawn under: its first piece's id, unique where a display name need not be. */
+export function groupKey(group: FileGroupView): string {
+  return group.file_ids[0];
+}
+
 /**
  * The rows to draw, in group order. A group with one piece is a plain file
- * row whether or not its name is expanded, so an expanded name that outlives
- * all but one of its pieces just draws that piece. A file that no group lists
+ * row whether or not it is expanded, so an expansion that outlives all but
+ * one of its pieces just draws that piece. `expanded` holds group keys
+ * ([`groupKey`]). A file that no group lists
  * yet (the group list arrives a moment after the file list) goes last, so no
  * file is ever hidden.
  */
@@ -35,7 +41,7 @@ export function visibleRows(groups: FileGroupView[], files: FileView[], expanded
       rows.push({ kind: "file", file: pieces[0], indented: false });
     } else if (pieces.length > 1) {
       rows.push({ kind: "group", group, files: pieces });
-      if (expanded.has(group.name)) {
+      if (expanded.has(groupKey(group))) {
         for (const piece of pieces) rows.push({ kind: "file", file: piece, indented: true });
       }
     }
@@ -45,4 +51,15 @@ export function visibleRows(groups: FileGroupView[], files: FileView[], expanded
     if (!listed.has(file.id)) rows.push({ kind: "file", file, indented: false });
   }
   return rows;
+}
+
+/** Every file id in on-screen order: pieces group by group, then files no group lists yet. */
+export function fileOrder(groups: FileGroupView[], files: FileView[]): string[] {
+  const present = new Set(files.map((file) => file.id));
+  const ids = groups.flatMap((group) => group.file_ids).filter((id) => present.has(id));
+  const listed = new Set(ids);
+  for (const file of files) {
+    if (!listed.has(file.id)) ids.push(file.id);
+  }
+  return ids;
 }

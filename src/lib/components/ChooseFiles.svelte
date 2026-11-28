@@ -142,7 +142,7 @@
                     <span class="parts"> · {file.links.length} parts</span>
                   {/if}
                 </span>
-                {#if file.kind !== "main"}<span class="kind">{file.kind}</span>{/if}
+                {#if file.kind !== "other"}<span class="kind">{file.kind}</span>{/if}
               </label>
             </li>
           {/each}

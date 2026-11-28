@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest";
 import type { FileGroupView, FileView } from "./api";
-import { visibleRows } from "./fileGroups";
+import { fileOrder, visibleRows } from "./fileGroups";
 import type { FileListRow } from "./fileGroups";
 
 function file(id: string): FileView {
@@ -33,7 +33,7 @@ describe("visibleRows", () => {
     expect(shape(visibleRows(groups, files, new Set()))).toEqual(["group:Game", "file:c", "file:d"]);
   });
   it("shows an expanded group's pieces, indented, after its group row", () => {
-    expect(shape(visibleRows(groups, files, new Set(["Game"])))).toEqual([
+    expect(shape(visibleRows(groups, files, new Set(["a"])))).toEqual([
       "group:Game",
       "piece:a",
       "piece:b",
@@ -42,11 +42,11 @@ describe("visibleRows", () => {
     ]);
   });
   it("shows a one-piece group as a plain file row even when its name is expanded", () => {
-    expect(shape(visibleRows(groups, files, new Set(["opt.bin"])))).toEqual(["group:Game", "file:c", "file:d"]);
+    expect(shape(visibleRows(groups, files, new Set(["c"])))).toEqual(["group:Game", "file:c", "file:d"]);
   });
   it("expanded state survives a piece leaving", () => {
     const shrunk: FileGroupView[] = [{ name: "Game", kind: "main", file_ids: ["a"] }, ...groups.slice(1)];
-    expect(shape(visibleRows(shrunk, files.slice(0, 1).concat(files.slice(2)), new Set(["Game"])))).toEqual([
+    expect(shape(visibleRows(shrunk, files.slice(0, 1).concat(files.slice(2)), new Set(["a"])))).toEqual([
       "file:a",
       "file:c",
       "file:d",
@@ -58,5 +58,22 @@ describe("visibleRows", () => {
   it("carries a group row's pieces", () => {
     const [row] = visibleRows(groups, files, new Set());
     expect(row.kind === "group" && row.files.map((piece) => piece.id)).toEqual(["a", "b"]);
+  });
+  it("expands one of two groups that share a display name, not both", () => {
+    const twins: FileGroupView[] = [
+      { name: "Game", kind: "main", file_ids: ["a", "b"] },
+      { name: "Game", kind: "main", file_ids: ["c", "d"] },
+    ];
+    expect(shape(visibleRows(twins, files, new Set(["c"])))).toEqual(["group:Game", "group:Game", "piece:c", "piece:d"]);
+  });
+});
+
+describe("fileOrder", () => {
+  it("follows the screen: group pieces first, then files no group lists", () => {
+    const swapped: FileGroupView[] = [
+      { name: "Game", kind: "main", file_ids: ["d", "b"] },
+      { name: "opt.bin", kind: "optional", file_ids: ["c"] },
+    ];
+    expect(fileOrder(swapped, files)).toEqual(["d", "b", "c", "a"]);
   });
 });

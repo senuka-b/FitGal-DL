@@ -3,7 +3,13 @@ import { svelte } from "@sveltejs/vite-plugin-svelte";
 
 // Tauri loads the dev server at a fixed address, so the port must not move.
 export default defineConfig(({ mode }) => ({
-  plugins: [svelte()],
+  plugins: [
+    svelte({
+      // Effects and reactive reads only work in the client build; the node test runner compiles for the server by default.
+      dynamicCompileOptions: ({ filename }) =>
+        mode === "test" && filename.includes(".svelte.") ? { generate: "client" } : undefined,
+    }),
+  ],
   clearScreen: false,
   server: {
     port: 1420,

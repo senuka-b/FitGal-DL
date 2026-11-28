@@ -317,7 +317,8 @@
       if (error) return;
     }
     if (adding || busy || accepted.length === 0) return;
-    if (several || accepted.length > 1) choosing = true;
+    const realFiles = review.reduce((sum, game) => sum + game.files.length, 0);
+    if (several || realFiles > 1) choosing = true;
     else if (addTo) await addToGame(new Set());
     else await addChosen(new Set());
   }
