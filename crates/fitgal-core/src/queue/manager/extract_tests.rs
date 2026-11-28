@@ -1323,7 +1323,10 @@ async fn nested_and_parent_folders_of_another_game_are_refused() {
     let sibling = h
         .manager
         .add_local_game("Sibling".to_string(), h._root.path().join("game2"));
-    assert!(sibling.is_ok(), "a folder that only shares a prefix is free");
+    assert!(
+        sibling.is_ok(),
+        "a folder that only shares a prefix is free"
+    );
 }
 
 #[tokio::test]
@@ -1352,7 +1355,12 @@ async fn add_links_refuses_a_local_game() {
     let result = h.manager.add_links(id, vec![new_link("extra.rar")]);
 
     assert_eq!(result, Err(AddLinksError::LocalGame));
-    assert!(h.manager.games.iter().all(|game| game.id != id || game.files.is_empty()));
+    assert!(
+        h.manager
+            .games
+            .iter()
+            .all(|game| game.id != id || game.files.is_empty())
+    );
 }
 
 /// A folder shaped like an install that also holds the unpack output name.
