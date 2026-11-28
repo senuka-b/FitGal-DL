@@ -1695,3 +1695,83 @@ async fn runners_reports_wine_and_the_protons_of_the_home_folder() {
     // The machine-wide Proton folders may add more on a real host.
     assert!(report.protons.iter().any(|p| p.name == "GE-Proton9-20"));
 }
+
+// ----- adopting a game that is already installed -----
+
+#[tokio::test]
+async fn adopt_local_makes_a_playable_entry() {
+    let mut fx = fixture().await;
+    let folder: PathBuf = fx.data.path().join("Existing Game");
+    std::fs::create_dir_all(folder.join("bin")).unwrap();
+    let exe: PathBuf = folder.join("bin").join("existing.exe");
+    std::fs::write(&exe, b"MZ").unwrap();
+    std::fs::write(folder.join("other.exe"), b"MZ-bigger").unwrap();
+
+    fx.handle
+        .adopt_local(
+            fx.game,
+            "Existing Game".to_owned(),
+            folder.clone(),
+            exe.clone(),
+        )
+        .await
+        .unwrap();
+
+    let view = fx.view().await;
+    assert_eq!(view.install, Install::Installed);
+    assert_eq!(view.install_folder, Some(folder));
+    assert_eq!(view.executable, Some(exe.clone()));
+    assert!(view.executable_chosen);
+    assert!(view.candidates.contains(&exe));
+
+    fx.handle.play(fx.game).await.unwrap();
+    fx.view_where(|v| v.playing).await;
+    let specs = fx.runner.specs();
+    assert_eq!(specs.len(), 1);
+    assert_eq!(specs[0].args[0], OsString::from(&exe));
+}
+
+#[tokio::test]
+async fn adopt_local_refuses_an_exe_outside_the_folder() {
+    let fx = fixture().await;
+    let folder: PathBuf = fx.data.path().join("Existing Game");
+    std::fs::create_dir_all(&folder).unwrap();
+    let outside: PathBuf = fx.data.path().join("elsewhere.exe");
+    std::fs::write(&outside, b"MZ").unwrap();
+
+    // A `..` escape.
+    let escaping: PathBuf = folder.join("..").join("elsewhere.exe");
+    let result = fx
+        .handle
+        .adopt_local(fx.game, "x".to_owned(), folder.clone(), escaping)
+        .await;
+    assert!(matches!(result, Err(LibraryError::InvalidPath(_))));
+
+    // A symlink inside the folder that points outside it.
+    #[cfg(unix)]
+    {
+        let link: PathBuf = folder.join("link.exe");
+        std::os::unix::fs::symlink(&outside, &link).unwrap();
+        let result = fx
+            .handle
+            .adopt_local(fx.game, "x".to_owned(), folder.clone(), link)
+            .await;
+        assert!(matches!(result, Err(LibraryError::InvalidPath(_))));
+    }
+
+    // Nothing was adopted.
+    let views = fx.handle.snapshot().await.unwrap();
+    assert!(views.iter().all(|v| v.game != fx.game));
+}
+
+#[tokio::test]
+async fn adopt_local_refuses_a_folder_that_is_not_a_directory() {
+    let fx = fixture().await;
+    let file: PathBuf = fx.data.path().join("a.exe");
+    std::fs::write(&file, b"MZ").unwrap();
+    let result = fx
+        .handle
+        .adopt_local(fx.game, "x".to_owned(), file.clone(), file)
+        .await;
+    assert!(matches!(result, Err(LibraryError::InvalidPath(_))));
+}
