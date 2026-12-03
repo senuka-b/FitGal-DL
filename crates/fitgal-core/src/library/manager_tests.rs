@@ -1830,17 +1830,112 @@ async fn play_refused_while_moving() {
     assert!(!view.playing);
     assert!(fx.runner.specs().is_empty());
 
-    // Verify and setup are refused the same way.
-    fx.launch_setup().await;
-    fx.verify().await;
-    assert_eq!(fx.view().await.install, Install::Installed);
-    assert!(fx.runner.specs().is_empty());
-
     // After the move the game plays again.
     assert_eq!(fx.handle.set_moving(fx.game, false).await, Ok(()));
     fx.handle.play(fx.game).await.unwrap();
     fx.view_where(|v| v.last_played.is_some()).await;
     assert_eq!(fx.runner.specs().len(), 1);
+}
+
+#[tokio::test]
+async fn verify_refused_while_moving() {
+    // A game that is not installed, so only the moving flag can refuse the check.
+    let mut fx = fixture().await;
+    write_good_repack(fx.game_dir.path());
+    fx.probe().await;
+    assert_eq!(fx.handle.set_moving(fx.game, true).await, Ok(()));
+
+    fx.verify().await;
+    let view = fx.view_where(|v| v.last_error.is_some()).await;
+    assert_eq!(view.last_error, Some(LibraryError::Moving.to_string()));
+    assert_eq!(view.install, Install::NotChecked);
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(fx.view().await.install, Install::NotChecked);
+
+    // Once the move is over the check starts.
+    assert_eq!(fx.handle.set_moving(fx.game, false).await, Ok(()));
+    fx.verify().await;
+    fx.view_where(|v| matches!(v.install, Install::Ready { checked: true }))
+        .await;
+}
+
+#[tokio::test]
+async fn setup_refused_while_moving() {
+    let mut fx = fixture().await;
+    write_good_repack(fx.game_dir.path());
+    fx.probe().await;
+    assert_eq!(fx.handle.set_moving(fx.game, true).await, Ok(()));
+
+    fx.launch_setup().await;
+    let view = fx.view_where(|v| v.last_error.is_some()).await;
+    assert_eq!(view.last_error, Some(LibraryError::Moving.to_string()));
+    assert_eq!(view.install, Install::NotChecked);
+    assert!(fx.runner.specs().is_empty());
+
+    // Once the move is over setup starts.
+    assert_eq!(fx.handle.set_moving(fx.game, false).await, Ok(()));
+    fx.launch_setup().await;
+    fx.view_where(|v| !matches!(v.install, Install::NotChecked | Install::SettingUp { .. }))
+        .await;
+    assert_eq!(fx.runner.specs().len(), 1);
+}
+
+#[tokio::test(start_paused = true)]
+async fn set_moving_refused_during_setup_and_during_an_orphan_setup() {
+    let mut fx = fixture_with(
+        FakeRunner::exits_with(3).after(Duration::from_secs(10)),
+        true,
+    )
+    .await;
+    write_good_repack(fx.game_dir.path());
+    fx.launch_setup().await;
+    fx.view_where(|v| matches!(v.install, Install::SettingUp { .. }))
+        .await;
+    assert_eq!(
+        fx.handle.set_moving(fx.game, true).await,
+        Err(LibraryError::Busy)
+    );
+
+    // "I installed it myself" abandons the run, but the installer may still be alive.
+    fx.handle.mark_installed(fx.game).await.unwrap();
+    assert_eq!(
+        fx.handle.set_moving(fx.game, true).await,
+        Err(LibraryError::Busy)
+    );
+
+    // Once the old installer has ended the game can be moved.
+    tokio::time::sleep(Duration::from_secs(20)).await;
+    assert_eq!(fx.handle.set_moving(fx.game, true).await, Ok(()));
+}
+
+#[tokio::test]
+async fn clearing_the_moving_flag_clears_the_moving_error_only() {
+    let mut fx = fixture().await;
+    fx.install_by_hand().await;
+    assert_eq!(fx.handle.set_moving(fx.game, true).await, Ok(()));
+    fx.handle.play(fx.game).await.unwrap();
+    fx.view_where(|v| v.last_error.is_some()).await;
+
+    assert_eq!(fx.handle.set_moving(fx.game, false).await, Ok(()));
+    let view = fx.view_where(|v| v.last_error.is_none()).await;
+    assert!(view.last_error.is_none());
+    assert!(fx.view().await.last_error.is_none());
+
+    // Another message is not the move's to clear.
+    let empty = fx.data.path().join("empty");
+    std::fs::create_dir_all(&empty).unwrap();
+    fx.handle
+        .set_install_folder(fx.game, empty, NAME.into())
+        .await
+        .unwrap();
+    fx.handle.play(fx.game).await.unwrap();
+    let shown = fx.view_where(|v| v.last_error.is_some()).await;
+    assert_eq!(
+        shown.last_error,
+        Some(LibraryError::NoExecutable.to_string())
+    );
+    assert_eq!(fx.handle.set_moving(fx.game, false).await, Ok(()));
+    assert_eq!(fx.view().await.last_error, shown.last_error);
 }
 
 #[tokio::test]

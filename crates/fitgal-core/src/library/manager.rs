@@ -853,8 +853,14 @@ impl Manager {
     /// Sets or clears the "being moved" flag. Setting it needs an idle game.
     fn set_moving(&mut self, game: GameId, moving: bool) -> Result<(), LibraryError> {
         if !moving {
-            if let Some(slot) = self.slots.get_mut(&game) {
-                slot.moving = false;
+            let Some(slot) = self.slots.get_mut(&game) else {
+                return Ok(());
+            };
+            slot.moving = false;
+            // A "being moved" refusal must not outlive the move.
+            if slot.last_error.as_deref() == Some(LibraryError::Moving.to_string().as_str()) {
+                slot.last_error = None;
+                self.publish(game);
             }
             return Ok(());
         }
