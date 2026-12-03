@@ -15,15 +15,18 @@
 //!    a blocking thread. It writes `move.json` first (see [`relocate::note`]),
 //!    then calls [`relocate::move_tree`]; after a rename it deletes the note
 //!    at once, as nothing is left to clean up. Its progress and result come
-//!    back on the `move_finished` channel, like extraction results do. A game
-//!    with no folder on disk needs no worker: only its stored folder changes.
+//!    back on the `move_finished` channel, like extraction results do. A
+//!    worker that panics deletes nothing and leaves the note, so the next
+//!    start can clean up. A game with no folder on disk needs no worker:
+//!    only its stored folder changes.
 //! 3. The new folder is saved to `state.json` at once, awaited, before
 //!    anything else; nothing in the old folder is deleted before that. After
 //!    a copy, `DeletingOld` deletes the old copy in the background. If the
 //!    save fails the move is undone: a rename is renamed back at once, a copy
 //!    is removed in the background (`Undoing`).
 //! 4. The move ends with `MoveFinished` or `MoveFailed`, then a
-//!    `GameChanged`, and the remembered files go back to the queue.
+//!    `GameChanged`, and the remembered files go back to the queue. If one
+//!    of the game's files completed meanwhile, auto-extract may start now.
 //!
 //! Logs never carry a full path, only the folder's last name.
 
@@ -51,6 +54,9 @@ const NOT_SAVED: &str = "the new folder could not be saved, so the move was undo
 /// Why a move failed and the game still uses the new folder.
 const NOT_RESTORED: &str = "the new folder could not be saved, and the folder could not be moved back; the game keeps the new folder";
 
+/// Why a move failed when its worker ended without a result.
+const CRASHED: &str = "the move stopped unexpectedly; the game stays in its old folder, and the next start removes anything copied to the new place";
+
 /// Moves a folder on disk: [`relocate::move_tree`]; tests swap in fakes.
 pub(super) type Mover = Arc<
     dyn Fn(
@@ -67,8 +73,10 @@ pub(super) type Mover = Arc<
 pub(super) enum MoveReport {
     /// How far the copy has got; at most four a second.
     Progress(relocate::Progress),
-    /// The worker ended.
+    /// The worker ended with a result.
     Done(Result<MoveMethod, MoveFailure>),
+    /// The worker ended without a result: it panicked.
+    Crashed,
     /// The old copy was deleted after the save, or could not be.
     OldRemoved(io::Result<()>),
     /// The copy was removed after a failed save, or could not be.
@@ -111,6 +119,10 @@ pub(super) struct Moving {
     cancel: CancellationToken,
     /// The worker's newest progress, for the view.
     progress: relocate::Progress,
+    /// How many of the game's files were `Done` when the move began. More
+    /// at the end means a file completed while the downloads stopped; its
+    /// auto-extract was held back, as nothing may write to a moving folder.
+    done_at_start: usize,
 }
 
 impl Moving {
@@ -269,6 +281,11 @@ where
             .map(|file| file.id)
             .filter(|&id| !pausing(id))
             .collect();
+        let done_at_start: usize = game
+            .files
+            .iter()
+            .filter(|file| file.status == FileStatus::Done)
+            .count();
         self.check_move(game_id, from.clone(), to.clone()).await?;
 
         tracing::info!(folder = %relocate::folder_name(&to), "moving a game's folder");
@@ -288,6 +305,7 @@ where
                 bytes_done: 0,
                 bytes_total: 0,
             },
+            done_at_start,
         });
         self.emit_game_changed(game_id);
         Ok(())
@@ -370,7 +388,6 @@ where
             phase: NotePhase::Copying,
             created_at: unix_seconds(),
         };
-        let failed_at: PathBuf = moving.to.clone();
         let cancel: CancellationToken = moving.cancel.clone();
         let state_dir: PathBuf = self.state_dir.clone();
         let mover: Mover = Arc::clone(&self.mover);
@@ -380,22 +397,19 @@ where
             let work = tokio::task::spawn_blocking(move || {
                 run_worker(&state_dir, &note, &mover, &cancel, &progress)
             });
-            let result: Result<MoveMethod, MoveFailure> = match work.await {
-                Ok(result) => result,
+            let report: MoveReport = match work.await {
+                Ok(result) => MoveReport::Done(result),
                 Err(error) => {
                     // The panic payload is not printed: it could hold a path.
                     tracing::error!(
                         panicked = error.is_panic(),
                         "the move worker ended abnormally"
                     );
-                    Err(MoveFailure::Io {
-                        path: failed_at,
-                        kind: io::ErrorKind::Other,
-                    })
+                    MoveReport::Crashed
                 }
             };
             // The manager only stops after the move has reported.
-            let _ = reports.send(MoveReport::Done(result));
+            let _ = reports.send(report);
         });
     }
 
@@ -406,6 +420,7 @@ where
         match report {
             MoveReport::Progress(progress) => self.move_progressed(progress),
             MoveReport::Done(result) => self.worker_done(result).await,
+            MoveReport::Crashed => self.worker_crashed(),
             MoveReport::OldRemoved(result) => self.old_copy_removed(result),
             MoveReport::Undone(result) => self.copy_removed(result),
         }
@@ -473,6 +488,21 @@ where
                 }
             }
         }
+    }
+
+    /// The worker ended without a result: it panicked. What it left on disk
+    /// is unknown, so nothing is deleted here and `move.json` stays for the
+    /// next start to clean up from. The game keeps its old folder.
+    fn worker_crashed(&mut self) {
+        let working: bool = self
+            .moving
+            .as_ref()
+            .is_some_and(|moving| matches!(moving.phase, MovePhase::Working { .. }));
+        if !working {
+            tracing::warn!("a move worker crash arrived with no worker running");
+            return;
+        }
+        self.finish_failed(CRASHED.to_string());
     }
 
     /// The save failed after a rename: the folder goes back where it was.
@@ -611,7 +641,7 @@ where
             to: moving.to,
             warning,
         });
-        self.after_move(moving.game, &moving.resume);
+        self.after_move(moving.game, &moving.resume, moving.done_at_start);
     }
 
     /// The move did not complete: tell the listeners, then start the files again.
@@ -623,20 +653,25 @@ where
             game: moving.game,
             reason,
         });
-        self.after_move(moving.game, &moving.resume);
+        self.after_move(moving.game, &moving.resume, moving.done_at_start);
     }
 
     /// Either way the game's view loses the move, and the files that were
     /// running or queued when it began go back to the queue. Only a `Paused`
-    /// file starts, so one that finished meanwhile stays `Done`. Shutdown
-    /// keeps everything paused; those files are in `interrupted` already.
-    fn after_move(&mut self, game: GameId, resume: &[FileId]) {
+    /// file starts, so one that finished meanwhile stays `Done`. If a file
+    /// finished meanwhile, the auto-extract it could not start then gets its
+    /// chance now. Shutdown keeps everything paused; those files are in
+    /// `interrupted` already.
+    fn after_move(&mut self, game: GameId, resume: &[FileId], done_at_start: usize) {
         self.emit_game_changed(game);
         if self.shutting_down {
             return;
         }
         for &id in resume {
             self.change_status(id, &FileEvent::Start);
+        }
+        if self.done_count(game) > done_at_start {
+            self.maybe_auto_extract(game);
         }
     }
 
@@ -692,6 +727,20 @@ where
             self.find_file(id)
                 .is_some_and(|(owner, _)| owner.id == game)
         })
+    }
+
+    /// How many of `game`'s files are `Done`.
+    fn done_count(&self, game: GameId) -> usize {
+        self.games
+            .iter()
+            .find(|found| found.id == game)
+            .map_or(0, |found| {
+                found
+                    .files
+                    .iter()
+                    .filter(|file| file.status == FileStatus::Done)
+                    .count()
+            })
     }
 
     /// True while a background delete runs inside `folder`.

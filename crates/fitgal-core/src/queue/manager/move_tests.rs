@@ -199,6 +199,41 @@ fn undeletable_old_copy_mover() -> Mover {
     )
 }
 
+/// Copies like [`copying_mover`], reporting progress 100 times in a burst,
+/// far more often than four times a second.
+fn bursting_mover() -> Mover {
+    Arc::new(
+        |from: &Path,
+         to: &Path,
+         _cancel: &CancellationToken,
+         on_progress: &mut dyn FnMut(relocate::Progress)| {
+            copy_tree(from, to);
+            for bytes_done in 1..=100 {
+                on_progress(relocate::Progress {
+                    bytes_done,
+                    bytes_total: 100,
+                });
+            }
+            Ok(MoveMethod::Copied)
+        },
+    )
+}
+
+/// Starts a copy, then panics: the worker ends without a result.
+fn panicking_mover() -> Mover {
+    Arc::new(
+        |_from: &Path,
+         to: &Path,
+         _cancel: &CancellationToken,
+         _on_progress: &mut dyn FnMut(relocate::Progress)|
+         -> Result<MoveMethod, MoveFailure> {
+            std::fs::create_dir_all(to).unwrap();
+            std::fs::write(to.join("a.rar.part"), b"ab").unwrap();
+            panic!("the test mover broke down");
+        },
+    )
+}
+
 /// Makes every save of `state.json` fail: a folder sits where the save
 /// writes its temporary file. `move.json` can still be written.
 fn break_saves(state_dir: &Path) {
@@ -779,6 +814,31 @@ async fn the_note_is_gone_as_soon_as_a_rename_has_moved_the_folder() {
     finished_move(&h.drain_events(), id);
 }
 
+#[tokio::test]
+async fn a_burst_of_progress_reaches_the_manager_only_a_few_times() {
+    let root = TempDir::new().unwrap();
+    let game = make_game(root.path(), "g", &[("a.rar", FileStatus::Paused)]);
+    let id = game.id;
+    let mut h = harness_with(root, vec![game], bursting_mover());
+    let parent = h.root.path().join("d");
+
+    h.manager.move_game(id, parent).await.unwrap();
+    h.finish_move().await;
+
+    // Each progress report that reaches the manager becomes one event. The
+    // burst takes far less than 250 ms, so only its first report passes.
+    let events = h.drain_events();
+    finished_move(&events, id);
+    let reports: usize = events
+        .iter()
+        .filter(|event| matches!(event, QueueEvent::MoveProgress { .. }))
+        .count();
+    assert!(
+        (1..=3).contains(&reports),
+        "{reports} of 100 reports passed"
+    );
+}
+
 // ----- the game stays alone while it moves -----
 
 #[tokio::test]
@@ -1129,6 +1189,29 @@ async fn an_old_copy_that_cannot_be_deleted_is_a_warning() {
 }
 
 #[tokio::test]
+async fn a_worker_that_panics_leaves_the_note_and_deletes_nothing() {
+    let root = TempDir::new().unwrap();
+    let game = make_game(root.path(), "g", &[("a.rar", FileStatus::Queued)]);
+    let (id, from, a) = (game.id, game.folder.clone(), file_id(&game, "a.rar"));
+    let mut h = harness_with(root, vec![game], panicking_mover());
+    let parent = h.root.path().join("d");
+    let to = parent.join("g");
+
+    h.manager.move_game(id, parent).await.unwrap();
+    h.finish_move().await;
+
+    let reason = failure_reason(&h.drain_events(), id);
+    assert!(reason.contains("unexpectedly"), "{reason}");
+    assert_eq!(h.game(id).folder, from);
+    assert_eq!(std::fs::read(from.join("a.rar.part")).unwrap(), b"abc");
+    // What the worker left is unknown: nothing is deleted now, and the note
+    // stays so that the next start can remove the half-made copy.
+    assert_eq!(std::fs::read(to.join("a.rar.part")).unwrap(), b"ab");
+    assert_eq!(read_note(&h.state_dir()).phase, NotePhase::Copying);
+    assert_eq!(h.status(a), FileStatus::Queued);
+}
+
+#[tokio::test]
 async fn cancel_restores_and_resumes() {
     let root = TempDir::new().unwrap();
     let game = make_game(
@@ -1262,6 +1345,68 @@ async fn done_files_are_not_resumed() {
     finished_move(&h.drain_events(), id);
     assert_eq!(h.status(a), FileStatus::Done);
     assert_eq!(h.status(b), FileStatus::Queued);
+}
+
+#[tokio::test]
+async fn a_game_whose_last_file_finished_during_the_move_unpacks_after_it() {
+    let root = TempDir::new().unwrap();
+    let game = make_game(
+        root.path(),
+        "g",
+        &[
+            ("g.part1.rar", FileStatus::Done),
+            ("g.part2.rar", FileStatus::Paused),
+        ],
+    );
+    let (id, last) = (game.id, file_id(&game, "g.part2.rar"));
+    let mut h = harness(root, vec![game]);
+    h.manager.auto_extract = true;
+    h.make_running(last, FileStatus::Verifying);
+    let parent = h.root.path().join("d");
+    h.manager.move_game(id, parent).await.unwrap();
+
+    // The last file completes instead of pausing.
+    h.manager.handle_finished(TaskFinished {
+        file: last,
+        result: Ok(DownloadOutcome::Done {
+            path: PathBuf::from("/unused"),
+            total: 10,
+        }),
+    });
+    assert!(
+        h.manager.extracting.is_empty(),
+        "nothing unpacks while the folder moves"
+    );
+    h.finish_move().await;
+
+    finished_move(&h.drain_events(), id);
+    assert!(h.manager.extracting.contains_key(&id));
+    assert_eq!(h.game(id).extraction, Extraction::Extracting { percent: 0 });
+}
+
+#[tokio::test]
+async fn a_finished_game_left_unpacked_stays_so_after_a_move() {
+    // Its unpacking was cancelled, or auto-extract was off when it finished.
+    let root = TempDir::new().unwrap();
+    let game = make_game(
+        root.path(),
+        "g",
+        &[
+            ("g.part1.rar", FileStatus::Done),
+            ("g.part2.rar", FileStatus::Done),
+        ],
+    );
+    let id = game.id;
+    let mut h = harness(root, vec![game]);
+    h.manager.auto_extract = true;
+    let parent = h.root.path().join("d");
+
+    h.manager.move_game(id, parent).await.unwrap();
+    h.finish_move().await;
+
+    finished_move(&h.drain_events(), id);
+    assert!(h.manager.extracting.is_empty());
+    assert_eq!(h.game(id).extraction, Extraction::NotStarted);
 }
 
 #[tokio::test]
