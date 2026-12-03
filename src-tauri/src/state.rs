@@ -13,6 +13,7 @@ use tracing_appender::non_blocking::WorkerGuard;
 
 use crate::settings::SettingsHandle;
 use crate::shutdown::ShutdownTrigger;
+use crate::updater::UpdaterHandle;
 
 /// The label of the app's one window (`tauri.conf.json`).
 pub const MAIN_WINDOW: &str = "main";
@@ -35,6 +36,8 @@ pub struct AppState {
     pub window: WindowControl,
     /// Asks the shutdown task to stop the queue, the library and the browser, then exit.
     pub shutdown: ShutdownTrigger,
+    /// Asks the updater task for the update state and starts its download or install.
+    pub updater: UpdaterHandle,
 }
 
 /// Keeps the log writer alive for the app's whole life. Managed on its own,

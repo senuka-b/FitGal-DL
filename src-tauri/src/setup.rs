@@ -34,6 +34,7 @@ use crate::logging::init_logging;
 use crate::settings::{SettingsHandle, library_options, spawn_settings_owner};
 use crate::shutdown::{ShutdownTrigger, spawn_shutdown, unix_now};
 use crate::state::{AppState, LogGuard, MAIN_WINDOW};
+use crate::updater::{UpdaterHandle, spawn_updater};
 
 /// What starting the resolver worker and the queue produced.
 struct Core {
@@ -102,6 +103,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         bridge,
         data_dir_for_shutdown,
     );
+    let updater: UpdaterHandle = spawn_updater(app.handle().clone(), shutdown.clone());
     app.manage(AppState {
         queue: core.queue,
         library: core.library,
@@ -111,6 +113,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         settings: settings_handle,
         window: core.window,
         shutdown,
+        updater,
     });
     Ok(())
 }

@@ -32,6 +32,7 @@ use url::Url;
 use crate::error::AppError;
 use crate::settings::download_root;
 use crate::state::AppState;
+use crate::updater::UpdateView;
 
 /// What `parse_links` returns: the parsed rows, the games they make and a
 /// folder to suggest.
@@ -564,6 +565,25 @@ pub async fn open_folder(
 pub async fn show_browser(state: State<'_, AppState>) -> Result<(), AppError> {
     state.window.show();
     Ok(())
+}
+
+/// The update state: what was found, the download progress, or why it failed.
+#[tauri::command]
+pub async fn update_status(state: State<'_, AppState>) -> Result<UpdateView, String> {
+    state.updater.status().await
+}
+
+/// Starts downloading the update that was found. Refused when there is none,
+/// when one is already downloading, or when this install cannot update itself.
+#[tauri::command]
+pub async fn download_update(state: State<'_, AppState>) -> Result<(), String> {
+    state.updater.download().await
+}
+
+/// Closes the app cleanly, installs the downloaded update and starts it again.
+#[tauri::command]
+pub async fn install_update(state: State<'_, AppState>) -> Result<(), String> {
+    state.updater.install().await
 }
 
 /// The game with `id` as the queue holds it, or `unknown_game`.

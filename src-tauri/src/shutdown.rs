@@ -67,10 +67,6 @@ impl ShutdownTrigger {
     /// Requests a shutdown that ends by running `installer`. Returns false if
     /// a shutdown was already requested, even one the task has begun to
     /// handle (the installer is then dropped unused).
-    #[cfg_attr(
-        not(test),
-        expect(dead_code, reason = "the update command calls this from the next task")
-    )]
     pub fn request_install(&self, installer: Installer) -> bool {
         if self.requested.swap(true, Ordering::AcqRel) {
             return false;
