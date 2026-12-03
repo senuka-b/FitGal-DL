@@ -1,7 +1,7 @@
 // Moving a game's folder: when it is allowed, where the folder lands, and the
 // words of the move dialog. Pure: no DOM and no backend calls.
 
-import type { GameView, LibraryView } from "./api";
+import type { GameId, GameView, LibraryView } from "./api";
 import { formatBytes } from "./format";
 
 /** Whether the folder can be moved now; when not, `reason` says why in plain words. */
@@ -25,6 +25,27 @@ export function moveTarget(folder: string, parent: string): string {
   const name = folder.split(/[\\/]/).filter((part) => part !== "").pop() ?? "";
   const base = parent.replace(/[\\/]+$/, "");
   return `${base}${separator}${name}`;
+}
+
+/** The folder that holds `folder`, with `folder`'s own separator; `folder` itself when it has no parent. */
+export function parentOf(folder: string): string {
+  const trimmed = folder.replace(/[\\/]+$/, "");
+  const cut = Math.max(trimmed.lastIndexOf("/"), trimmed.lastIndexOf("\\"));
+  if (cut < 0) return folder;
+  const parent = cut === 0 ? trimmed.slice(0, 1) : trimmed.slice(0, cut);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}${trimmed[cut]}` : parent;
+}
+
+/** Whole percent of a move, or null when the size is unknown (a same-drive rename). */
+export function movePercent(bytesDone: number, bytesTotal: number): number | null {
+  return bytesTotal > 0 ? Math.min(100, Math.floor((bytesDone / bytesTotal) * 100)) : null;
+}
+
+/** A move waiting in the dialog: the game and the folder the user picked to move it into. */
+export interface MoveRequest {
+  game: GameId;
+  /** The folder the game folder lands in (the picked folder). */
+  parent: string;
 }
 
 /** Where the dialog is in the move. */
@@ -69,7 +90,7 @@ export function moveDialogView(name: string, s: MoveDialogState): MoveDialogView
         progress:
           s.bytesTotal > 0
             ? {
-                percent: Math.min(100, Math.floor((s.bytesDone / s.bytesTotal) * 100)),
+                percent: movePercent(s.bytesDone, s.bytesTotal),
                 text: `${formatBytes(s.bytesDone)} / ${formatBytes(s.bytesTotal)}`,
               }
             : { percent: null, text: "Moving…" },

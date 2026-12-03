@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GameView, LibraryView } from "./api";
-import { canMoveFolder, moveDialogView, moveTarget } from "./move";
+import { canMoveFolder, moveDialogView, moveTarget, parentOf } from "./move";
 
 function game(extra: Partial<GameView> = {}): GameView {
   return {
@@ -43,6 +43,16 @@ describe("moveTarget", () => {
     expect(moveTarget("/a/Game X/", "/mnt/d/")).toBe("/mnt/d/Game X");
     expect(moveTarget("C:\\a\\Game", "D:\\")).toBe("D:\\Game");
     expect(moveTarget("C:\\a\\Game", "D:\\games")).toBe("D:\\games\\Game");
+  });
+});
+
+describe("parentOf", () => {
+  it("parent_is_the_folder_above", () => {
+    expect(parentOf("/a/b/Game X")).toBe("/a/b");
+    expect(parentOf("/a/b/Game X/")).toBe("/a/b");
+    expect(parentOf("/Game")).toBe("/");
+    expect(parentOf("C:\\a\\Game")).toBe("C:\\a");
+    expect(parentOf("C:\\Game")).toBe("C:\\");
   });
 });
 

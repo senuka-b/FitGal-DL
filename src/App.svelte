@@ -19,7 +19,8 @@
   import { gameBulk, linkCopyText, linksText } from "./lib/checks";
   import { menuItems } from "./lib/menus";
   import type { PaletteGame, PaletteItem } from "./lib/palette";
-  import { canMoveFolder } from "./lib/move";
+  import { canMoveFolder, parentOf } from "./lib/move";
+  import type { MoveRequest } from "./lib/move";
   import type { MenuItem, MenuTarget } from "./lib/menus";
   import { cornerOf, isMenuKey, runTextAction, suppressNativeMenu, textMenuAt } from "./lib/menuDom";
   import type { TextField } from "./lib/menuDom";
@@ -38,6 +39,7 @@
   import PasteDialog from "./lib/components/PasteDialog.svelte";
   import ContextMenu from "./lib/components/ContextMenu.svelte";
   import RemoveDialog from "./lib/components/RemoveDialog.svelte";
+  import MoveDialog from "./lib/components/MoveDialog.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
   import UpdateDialog from "./lib/components/UpdateDialog.svelte";
@@ -73,6 +75,8 @@
   let now: Date = $state(new Date());
   const opensAt = $derived(opensAtText(schedule, now));
   let removeRequest: RemoveRequest | null = $state(null);
+  /** The folder move waiting in its dialog, or null. */
+  let moveRequest: MoveRequest | null = $state(null);
   /** The update as the backend last reported it; null before the first answer. */
   let update: UpdateView | null = $state(null);
   let updateOpen = $state(false);
@@ -296,6 +300,34 @@
     }),
   );
 
+  /** Asks for the folder to move a game into, then opens the confirmation. Nothing happens when the picker is dismissed. */
+  function startMove(game: GameView): void {
+    if (!canMoveFolder(game, libraryStore.views[game.id]).ok) return;
+    void run(async () => {
+      const parent = await api.pickFolder(parentOf(game.folder));
+      if (parent === null) return;
+      queue.clearMove(game.id);
+      moveRequest = { game: game.id, parent };
+    });
+  }
+
+  /** Closes the move dialog. A result it showed is forgotten; a move still running keeps going and its end is reported by the effect below. */
+  function closeMove(): void {
+    const request = moveRequest;
+    moveRequest = null;
+    if (request && !queue.games.find((game) => game.id === request.game)?.moving) queue.clearMove(request.game);
+  }
+
+  // A move that ends while its dialog is closed has nobody to tell the user: the error strip does.
+  $effect(() => {
+    for (const [id, result] of Object.entries(queue.lastMove)) {
+      if (moveRequest?.game === id) continue;
+      if (!result.ok) errorText = result.reason;
+      else if (result.warning !== null) errorText = result.warning;
+      queue.clearMove(id);
+    }
+  });
+
   /** Runs a palette row with the code the matching button already calls, then closes the palette. */
   function runPaletteItem(item: PaletteItem): void {
     paletteOpen = false;
@@ -342,6 +374,11 @@
         case "folder":
           void run(() => api.openFolder(item.gameId));
           break;
+        case "move-folder": {
+          const game = queue.games.find((candidate) => candidate.id === item.gameId);
+          if (game) startMove(game);
+          break;
+        }
         case "pause":
           void run(() => api.bulkAction("pause", { games }));
           break;
@@ -369,7 +406,8 @@
       meta: event.metaKey,
       alt: event.altKey,
       place: focusPlace(event.target),
-      dialogOpen: pasteOpen || removeRequest !== null || document.querySelector("dialog[open]") !== null,
+      dialogOpen:
+        pasteOpen || removeRequest !== null || moveRequest !== null || document.querySelector("dialog[open]") !== null,
       view,
     });
     if (shortcut === null) return;
@@ -535,6 +573,9 @@
         selectStore.startGames(game.id);
         view = "dashboard";
         break;
+      case "move-folder":
+        startMove(game);
+        break;
       case "remove":
         removeRequest = { target, name: game.name };
         break;
@@ -686,6 +727,7 @@
             {opensAt}
             {run}
             onRemove={(request) => (removeRequest = request)}
+            onMove={() => startMove(selectedGame)}
             onAddLinks={(target) => openPaste(target)}
           />
         {/key}
@@ -727,6 +769,13 @@
     localGames={queue.games.filter(isLocal).map((game) => game.id)}
     {run}
     onClose={() => (removeRequest = null)}
+  />
+
+  <MoveDialog
+    request={moveRequest}
+    game={moveRequest ? queue.games.find((game) => game.id === moveRequest?.game) : undefined}
+    result={moveRequest ? queue.lastMove[moveRequest.game] : undefined}
+    onClose={closeMove}
   />
 
   {#key menu}

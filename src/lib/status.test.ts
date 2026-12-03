@@ -563,6 +563,15 @@ describe("gameSidebarLine", () => {
     const game = extractGame({ state: "extracting", percent: 5 }, "Active");
     expect(gameSidebarLine(game, {})).toEqual(sidebarLine(game.files, {}));
   });
+  it("moving_game_shows_moving_percent", () => {
+    const game = {
+      ...extractGame({ state: "not_started" }),
+      moving: { to: "/d/G", bytes_done: 250, bytes_total: 1000 },
+    };
+    expect(gameSidebarLine(game, {})).toEqual({ text: "Moving 25%", key: "extracting", failedNote: null });
+    const rename = { ...game, moving: { to: "/d/G", bytes_done: 0, bytes_total: 0 } };
+    expect(gameSidebarLine(rename, {}).text).toBe("Moving…");
+  });
 });
 
 describe("tile edge tokens", () => {

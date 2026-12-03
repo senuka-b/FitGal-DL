@@ -4,6 +4,7 @@
 
 import type { ExtractFailure, FailReason, FileId, FileStatus, FileView, GameStatus, GameView } from "./api";
 import { formatBytes, formatDuration, formatPercent, formatSpeed } from "./format";
+import { movePercent } from "./move";
 
 /** Colour family of a status; CSS reads it as `var(--st-${key})`. */
 export type StatusKey =
@@ -508,8 +509,12 @@ export function extractAction(game: GameView): ExtractAction | null {
   return gameExtraction(game)?.action ?? null;
 }
 
-/** Sidebar line of a game: the extraction word replaces `done` once a finished game has an extraction state worth showing. */
+/** Sidebar line of a game: a move in progress shows `Moving n%`; else the extraction word replaces `done` once a finished game has an extraction state worth showing. */
 export function gameSidebarLine(game: GameView, speeds: Speeds, opensAt: string | null = null): SidebarLine {
+  if (game.moving) {
+    const percent = movePercent(game.moving.bytes_done, game.moving.bytes_total);
+    return { text: percent === null ? "Moving…" : `Moving ${percent}%`, key: "extracting", failedNote: null };
+  }
   const line = sidebarLine(game.files, speeds, opensAt);
   const extraction = gameExtraction(game);
   if (extraction === null || extraction.word === "done") return line;
