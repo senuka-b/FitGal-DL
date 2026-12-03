@@ -102,6 +102,20 @@ describe("game menu", () => {
     expect(items).toContain("Remove…");
   });
 
+  it("offers Move folder… after Open folder, greyed while not allowed", () => {
+    const g = game([file("Queued")]);
+    const items = labels(menuItems(gameTarget(g), false));
+    expect(items.indexOf("Move folder…")).toBe(items.indexOf("Open folder") + 1);
+    expect(find(menuItems(gameTarget(g), false), "Move folder…")).toMatchObject({ disabled: false });
+    const playing = gameTarget(g, { view: view({ state: "installed" }, true) });
+    expect(find(menuItems(playing, false), "Move folder…")).toMatchObject({ disabled: true });
+  });
+
+  it("leaves Move folder… out for a game added from disk", () => {
+    const g = game([], { origin: { kind: "local" } });
+    expect(labels(menuItems(gameTarget(g), false))).not.toContain("Move folder…");
+  });
+
   it("shows the switches as check items with the game's state", () => {
     const g = game([file("Queued")], { scheduled: true, delete_archives: true });
     const items = menuItems(gameTarget(g), false);

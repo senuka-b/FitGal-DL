@@ -2,7 +2,12 @@
 // `queue-event` and `queue-resync` events and keeps `games`, `speeds` and
 // `waitingFile` in step. The IPC is injected (`QueueSource`) so tests can fake it.
 
-import type { FileId, FileView, GameView, QueueEvent, QueueSnapshot } from "./api";
+import type { FileId, FileView, GameId, GameView, QueueEvent, QueueSnapshot } from "./api";
+
+/** How a folder move ended. `leftAtTarget`: a failed move left files at the target folder. */
+export type MoveResult =
+  | { ok: true; from: string; to: string; warning: string | null }
+  | { ok: false; from: string; leftAtTarget: boolean; reason: string };
 
 /** Where the queue gets its data: one snapshot command and two event streams. */
 export interface QueueSource {
@@ -18,6 +23,8 @@ export class Queue {
   waitingFile: FileId | null = $state(null);
   /** Current bytes per second of each downloading file. */
   speeds: Record<FileId, number> = $state({});
+  /** How each game's last folder move ended, until `clearMove` is called. */
+  lastMove: Record<GameId, MoveResult> = $state({});
 
   #source: QueueSource;
   #onError: (error: unknown) => void;
@@ -55,6 +62,11 @@ export class Queue {
     this.#disposed = true;
     for (const unlisten of this.#unlisteners) unlisten();
     this.#unlisteners = [];
+  }
+
+  /** Forgets the result of a game's last move, once the user has seen it. */
+  clearMove(game: GameId): void {
+    delete this.lastMove[game];
   }
 
   /**
@@ -139,6 +151,16 @@ export class Queue {
       if (game?.extraction.state === "extracting") {
         game.extraction = { state: "extracting", percent: event.ExtractProgress.percent };
       }
+    } else if ("MoveProgress" in event) {
+      const { game: id, bytes_done, bytes_total } = event.MoveProgress;
+      const game = this.games.find((candidate) => candidate.id === id);
+      if (game?.moving) game.moving = { to: game.moving.to, bytes_done, bytes_total };
+    } else if ("MoveFinished" in event) {
+      const { game, from, to, warning } = event.MoveFinished;
+      this.lastMove[game] = { ok: true, from, to, warning };
+    } else if ("MoveFailed" in event) {
+      const { game, from, left_at_target, reason } = event.MoveFailed;
+      this.lastMove[game] = { ok: false, from, leftAtTarget: left_at_target, reason };
     }
   }
 }

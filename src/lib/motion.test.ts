@@ -31,6 +31,7 @@ function game(status: GameStatus, extraction: Extraction, filename = "a.rar"): G
     extraction,
     delete_archives: false,
     delete_mode: "after_all",
+    moving: null,
   };
 }
 

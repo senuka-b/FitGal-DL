@@ -119,6 +119,13 @@ export interface FileGroupView {
   file_ids: FileId[];
 }
 
+/** `MoveView`: a folder move in progress; `bytes_total` is 0 for a same-drive rename. */
+export interface MoveView {
+  to: string;
+  bytes_done: number;
+  bytes_total: number;
+}
+
 export interface GameView {
   id: GameId;
   name: string;
@@ -139,6 +146,8 @@ export interface GameView {
   delete_archives: boolean;
   /** When the archives are deleted; only used while `delete_archives` is on. */
   delete_mode: DeleteMode;
+  /** The folder move in progress, or null. View only: never stored. */
+  moving: MoveView | null;
 }
 
 export interface FileProgress {
@@ -164,7 +173,10 @@ export type QueueEvent =
   | { FileChanged: FileView }
   | { Progress: FileProgress[] }
   | { ResolverWaiting: FileId | null }
-  | { ExtractProgress: { game: GameId; percent: number } };
+  | { ExtractProgress: { game: GameId; percent: number } }
+  | { MoveProgress: { game: GameId; bytes_done: number; bytes_total: number } }
+  | { MoveFinished: { game: GameId; from: string; to: string; warning: string | null } }
+  | { MoveFailed: { game: GameId; from: string; left_at_target: boolean; reason: string } };
 
 export type RejectReason =
   | "invalid_url"
@@ -377,9 +389,9 @@ export function onQueueResync(handler: () => void): Promise<() => void> {
   return listen("queue-resync", () => handler());
 }
 
-/** Asks the user for a folder; `null` when they cancel. */
-export async function pickFolder(): Promise<string | null> {
-  const chosen = await open({ directory: true });
+/** Asks the user for a folder, starting in `defaultPath` when given; `null` when they cancel. */
+export async function pickFolder(defaultPath?: string): Promise<string | null> {
+  const chosen = await open({ directory: true, defaultPath });
   return typeof chosen === "string" ? chosen : null;
 }
 
@@ -435,6 +447,9 @@ export const getSettings = (): Promise<Settings> => invoke("get_settings");
 export const setSettings = (settings: Settings): Promise<Settings> =>
   invoke("set_settings", { settings });
 export const openFolder = (gameId: GameId): Promise<void> => invoke("open_folder", { gameId });
+export const moveGameFolder = (gameId: GameId, parent: string): Promise<void> =>
+  invoke("move_game_folder", { gameId, parent });
+export const cancelMove = (gameId: GameId): Promise<void> => invoke("cancel_move", { gameId });
 export const showBrowser = (): Promise<void> => invoke("show_browser");
 
 /** `UpdatePhase`, camelCase. */

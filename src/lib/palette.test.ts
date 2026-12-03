@@ -5,7 +5,7 @@ import { ACTIONS, matchRank, paletteItems } from "./palette";
 import type { PaletteGame } from "./palette";
 
 function game(id: string, name: string, over: Partial<PaletteGame> = {}): PaletteGame {
-  return { id, name, canPlay: false, canPause: false, canResume: false, ...over };
+  return { id, name, canPlay: false, canPause: false, canResume: false, canMove: false, ...over };
 }
 
 function labels(query: string, games: PaletteGame[]): string[] {
@@ -76,6 +76,12 @@ describe("paletteItems", () => {
     expect(resumable).toContain("Resume Alpha");
     expect(resumable).not.toContain("Play Alpha");
     expect(resumable).not.toContain("Pause Alpha");
+  });
+
+  it("offers Move folder of X, after Open folder, only when the game can move", () => {
+    const movable = labels("alpha", [game("a", "Alpha", { canMove: true })]);
+    expect(movable.indexOf("Move folder of Alpha")).toBe(movable.indexOf("Open folder of Alpha") + 1);
+    expect(labels("alpha", [game("a", "Alpha")])).not.toContain("Move folder of Alpha");
   });
 
   it("gives per-game actions to at most three games", () => {

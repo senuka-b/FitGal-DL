@@ -19,6 +19,7 @@
   import { gameBulk, linkCopyText, linksText } from "./lib/checks";
   import { menuItems } from "./lib/menus";
   import type { PaletteGame, PaletteItem } from "./lib/palette";
+  import { canMoveFolder } from "./lib/move";
   import type { MenuItem, MenuTarget } from "./lib/menus";
   import { cornerOf, isMenuKey, runTextAction, suppressNativeMenu, textMenuAt } from "./lib/menuDom";
   import type { TextField } from "./lib/menuDom";
@@ -289,6 +290,7 @@
         name: game.name,
         canPlay: library?.install.state === "installed" && !library.playing,
         canPause: bulk.pause,
+        canMove: canMoveFolder(game, library).ok,
         canResume: bulk.start,
       };
     }),

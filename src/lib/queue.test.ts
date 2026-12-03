@@ -35,6 +35,7 @@ function game(id: string, files: FileView[]): GameView {
     extraction: { state: "not_started" },
     delete_archives: false,
     delete_mode: "after_all",
+    moving: null,
   };
 }
 
@@ -273,5 +274,37 @@ describe("Queue", () => {
     expect(queue.games[1].extraction).toEqual({ state: "not_started" });
     fake.emit({ ExtractProgress: { game: "nope", percent: 10 } });
     expect(queue.games.length).toBe(2);
+  });
+
+  it("move_progress_event_updates_moving", async () => {
+    const fake = fakeSource();
+    const queue = new Queue(fake.source, () => {});
+    const connecting = queue.connect();
+    await tick();
+    const moving = { ...game("g1", []), moving: { to: "/t", bytes_done: 0, bytes_total: 100 } };
+    fake.pending[0].resolve(snap([moving, game("g2", [])]));
+    await connecting;
+    fake.emit({ MoveProgress: { game: "g1", bytes_done: 40, bytes_total: 100 } });
+    expect(queue.games[0].moving).toEqual({ to: "/t", bytes_done: 40, bytes_total: 100 });
+    // A game that is not moving, or is gone, is left alone.
+    fake.emit({ MoveProgress: { game: "g2", bytes_done: 1, bytes_total: 2 } });
+    expect(queue.games[1].moving).toBeNull();
+    fake.emit({ MoveProgress: { game: "nope", bytes_done: 1, bytes_total: 2 } });
+    expect(queue.games.length).toBe(2);
+  });
+
+  it("keeps how a move ended until it is cleared", async () => {
+    const fake = fakeSource();
+    const queue = new Queue(fake.source, () => {});
+    const connecting = queue.connect();
+    await tick();
+    fake.pending[0].resolve(snap([game("g1", [])]));
+    await connecting;
+    fake.emit({ MoveFinished: { game: "g1", from: "/a", to: "/b", warning: "old copy left" } });
+    expect(queue.lastMove.g1).toEqual({ ok: true, from: "/a", to: "/b", warning: "old copy left" });
+    fake.emit({ MoveFailed: { game: "g1", from: "/a", left_at_target: true, reason: "no space" } });
+    expect(queue.lastMove.g1).toEqual({ ok: false, from: "/a", leftAtTarget: true, reason: "no space" });
+    queue.clearMove("g1");
+    expect(queue.lastMove.g1).toBeUndefined();
   });
 });
