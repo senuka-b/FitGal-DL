@@ -940,3 +940,96 @@ fn delete_note(dir: &Path) {
         Err(error) => tracing::warn!(kind = %error.kind(), "could not delete the move note"),
     }
 }
+
+/// Cleans up after a move that a crash or a kill interrupted (spec 6.4).
+///
+/// Reads and always deletes `move.json`, then:
+///
+/// - phase `copying`, the game still stored at `from`: the copy at `to` is
+///   removed (only its contents when `to` existed before the move). If `from`
+///   is gone while `to` exists, `to` may be the only copy, so nothing is
+///   deleted.
+/// - the game stored at `to`: the old folder `from` is removed.
+/// - anything else (game removed, paths changed): nothing is touched.
+///
+/// A folder the stored game points into is never deleted. Failures are
+/// logged (by folder name only) and never stop the start.
+pub(super) fn recover_interrupted_move(state_dir: &Path, games: &[Game]) {
+    let Some(note) = relocate::take_note(state_dir) else {
+        return;
+    };
+    let Some(game) = games.iter().find(|game| game.id == note.game) else {
+        tracing::info!("the move note names a game that is gone; nothing was touched");
+        return;
+    };
+    if game.folder == note.from && note.phase == NotePhase::Copying {
+        remove_unfinished_copy(&note, &game.folder);
+    } else if game.folder == note.to {
+        remove_old_copy(&note, &game.folder);
+    } else {
+        tracing::info!("the move note no longer matches the game; nothing was touched");
+    }
+}
+
+/// Removes the half-made copy at `note.to`; the game is stored at `stored`
+/// (`note.from`).
+fn remove_unfinished_copy(note: &MoveNote, stored: &Path) {
+    if nested(&note.to, stored) {
+        tracing::warn!(
+            "the interrupted move's target overlaps the game folder; nothing was removed"
+        );
+        return;
+    }
+    match std::fs::symlink_metadata(&note.from) {
+        Ok(_) => {}
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            // `to` may now hold the only copy of the data.
+            tracing::warn!(
+                folder = %relocate::folder_name(&note.to),
+                "the old folder is gone after an interrupted move; the copy was kept"
+            );
+            return;
+        }
+        Err(error) => {
+            tracing::warn!(kind = %error.kind(), "could not check the old folder; nothing was removed");
+            return;
+        }
+    }
+    match relocate::remove_partial(&note.to, note.to_created) {
+        Ok(()) => tracing::info!(
+            folder = %relocate::folder_name(&note.to),
+            "removed the copy of an interrupted move"
+        ),
+        Err(error) => tracing::warn!(
+            folder = %relocate::folder_name(&note.to),
+            kind = %error.kind(),
+            "could not remove the copy of an interrupted move"
+        ),
+    }
+}
+
+/// Removes the old folder `note.from` of a move that was saved; the game is
+/// stored at `stored` (`note.to`).
+fn remove_old_copy(note: &MoveNote, stored: &Path) {
+    if nested(&note.from, stored) {
+        tracing::warn!("the old folder overlaps the game folder; nothing was removed");
+        return;
+    }
+    match relocate::remove_old(&note.from) {
+        Ok(()) => tracing::info!(
+            folder = %relocate::folder_name(&note.from),
+            "removed the old folder of a saved move"
+        ),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => tracing::warn!(
+            folder = %relocate::folder_name(&note.from),
+            kind = %error.kind(),
+            "could not remove the old folder of a saved move"
+        ),
+    }
+}
+
+/// Whether one path is the other or lies inside it.
+fn nested(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
+}

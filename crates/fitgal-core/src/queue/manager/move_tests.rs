@@ -11,7 +11,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
-use super::moving::{MoveReport, Mover, Throttle, has_room};
+use super::moving::{MoveReport, Mover, Throttle, has_room, recover_interrupted_move};
 use super::*;
 use crate::download::{FetchRequest, FetchResponse};
 use crate::error::ResolveError;
@@ -1447,6 +1447,182 @@ async fn shutdown_merges_moving_resume_into_interrupted() {
     assert_eq!(saved[0].folder, from);
     assert_eq!(saved[0].files[0].status, FileStatus::Paused);
     assert!(!state_dir.join(MOVE_NOTE).exists());
+}
+
+// ----- recovery from move.json at start -----
+
+/// Writes a note for `game` moving `from` to `to` in `state_dir`.
+fn put_note(
+    state_dir: &Path,
+    game: &Game,
+    from: &Path,
+    to: &Path,
+    to_created: bool,
+    phase: NotePhase,
+) {
+    let note = MoveNote {
+        game: game.id,
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+        to_created,
+        phase,
+        created_at: 0,
+    };
+    relocate::write_note(state_dir, &note).unwrap();
+}
+
+#[test]
+fn note_copying_with_old_folder_removes_the_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let game = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    let to = root.path().join("elsewhere").join("a");
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::write(to.join("a.rar.part"), b"ab").unwrap();
+    put_note(
+        root.path(),
+        &game,
+        &game.folder,
+        &to,
+        true,
+        NotePhase::Copying,
+    );
+
+    recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert!(!to.exists());
+    assert!(game.folder.join("a.rar.part").exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_copying_with_preexisting_empty_target_empties_it() {
+    let root = tempfile::tempdir().unwrap();
+    let game = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    let to = root.path().join("elsewhere").join("a");
+    std::fs::create_dir_all(to.join("sub")).unwrap();
+    std::fs::write(to.join("a.rar.part"), b"ab").unwrap();
+    put_note(
+        root.path(),
+        &game,
+        &game.folder,
+        &to,
+        false,
+        NotePhase::Copying,
+    );
+
+    recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert!(to.is_dir());
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 0);
+    assert!(game.folder.join("a.rar.part").exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_copying_with_missing_old_folder_keeps_the_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let game = game_at(
+        root.path().join("games").join("a"),
+        "a",
+        &[("a.rar", FileStatus::Paused)],
+    );
+    let to = root.path().join("elsewhere").join("a");
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::write(to.join("a.rar.part"), b"abc").unwrap();
+    put_note(
+        root.path(),
+        &game,
+        &game.folder,
+        &to,
+        true,
+        NotePhase::Copying,
+    );
+
+    recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert!(
+        to.join("a.rar.part").exists(),
+        "the copy may be the only one"
+    );
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_with_saved_folder_removes_the_old_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let old = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    let to = root.path().join("elsewhere").join("a");
+    copy_tree(&old.folder, &to);
+    let game = game_at(to.clone(), "a", &[("a.rar", FileStatus::Paused)]);
+    put_note(root.path(), &game, &old.folder, &to, true, NotePhase::Saved);
+
+    recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert!(!old.folder.exists());
+    assert!(to.join("a.rar.part").exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_for_unknown_game_touches_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let game = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    let other = make_game(root.path(), "b", &[("b.rar", FileStatus::Paused)]);
+    let to = root.path().join("elsewhere").join("a");
+    std::fs::create_dir_all(&to).unwrap();
+    put_note(
+        root.path(),
+        &game,
+        &game.folder,
+        &to,
+        true,
+        NotePhase::Copying,
+    );
+
+    recover_interrupted_move(root.path(), std::slice::from_ref(&other));
+
+    assert!(game.folder.join("a.rar.part").exists());
+    assert!(to.exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_that_no_longer_matches_the_game_touches_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let game = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    let from = root.path().join("old").join("a");
+    let to = root.path().join("new").join("a");
+    std::fs::create_dir_all(&from).unwrap();
+    std::fs::create_dir_all(&to).unwrap();
+    put_note(root.path(), &game, &from, &to, true, NotePhase::Copying);
+
+    recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert!(from.exists() && to.exists() && game.folder.exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_never_deletes_a_folder_the_game_is_stored_in() {
+    let root = tempfile::tempdir().unwrap();
+    let game = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    // A damaged note whose target lies inside the stored folder.
+    let to = game.folder.join("inner");
+    std::fs::create_dir_all(&to).unwrap();
+    put_note(
+        root.path(),
+        &game,
+        &game.folder,
+        &to,
+        true,
+        NotePhase::Copying,
+    );
+
+    recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert!(to.exists());
+    assert!(game.folder.join("a.rar.part").exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
 }
 
 // ----- small rules -----

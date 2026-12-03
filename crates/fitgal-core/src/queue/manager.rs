@@ -120,6 +120,7 @@ where
         extract_target,
     } = config;
     let games: Vec<Game> = load_games(state_dir.clone()).await?;
+    recover_move(state_dir.clone(), games.clone()).await;
 
     let (command_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let (events, _first_listener) = broadcast::channel(EVENT_CAPACITY);
@@ -176,6 +177,17 @@ async fn load_games(state_dir: PathBuf) -> Result<Vec<Game>, StoreError> {
     match tokio::task::spawn_blocking(move || load_state(&state_dir)).await {
         Ok(result) => result,
         Err(join_error) => Err(StoreError::Io(std::io::Error::other(join_error))),
+    }
+}
+
+/// Cleans up after an interrupted folder move (see [`moving::recover_interrupted_move`])
+/// on a blocking thread. It only logs failures: a start never fails because of it.
+async fn recover_move(state_dir: PathBuf, games: Vec<Game>) {
+    let result =
+        tokio::task::spawn_blocking(move || moving::recover_interrupted_move(&state_dir, &games))
+            .await;
+    if let Err(join_error) = result {
+        tracing::error!(error = %join_error, "recovering an interrupted move panicked");
     }
 }
 
