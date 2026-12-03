@@ -133,11 +133,24 @@
       (error) => showError(error),
     );
     // Listen first, then ask: the check may finish before the listener is attached.
-    api.onUpdateEvent(applyUpdate).then(
-      (stop) => (gone ? stop() : (stopUpdate = stop)),
-      (error) => showError(error),
-    );
-    api.updateStatus().then(applyUpdate, (error) => showError(error));
+    // A reply that arrives after an event is older than it, so it is dropped.
+    let eventSeen = false;
+    api
+      .onUpdateEvent((next) => {
+        eventSeen = true;
+        applyUpdate(next);
+      })
+      .then(
+        (stop) => {
+          if (gone) stop();
+          else stopUpdate = stop;
+          return api.updateStatus().then((reply) => {
+            if (!eventSeen) applyUpdate(reply);
+          });
+        },
+        (error) => showError(error),
+      )
+      .catch((error) => showError(error));
     // Dropping a program or folder on the window opens the add-existing-game dialog; other drops are ignored.
     getCurrentWebview()
       .onDragDropEvent((event) => {

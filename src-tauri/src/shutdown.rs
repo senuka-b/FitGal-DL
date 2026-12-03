@@ -102,19 +102,23 @@ enum StopOutcome {
 enum AfterStop {
     /// Exit quietly.
     Exit,
-    /// Tell the user the save failed, then exit. Never installs.
+    /// Tell the user the save failed, then exit (a normal exit).
     WarnSaveThenExit,
+    /// An update was requested but the save was not confirmed: tell the user
+    /// it was skipped, then exit without installing.
+    WarnUpdateSkippedThenExit,
     /// Write the resume note, then run the installer.
     WriteNoteAndInstall,
 }
 
 /// Decides what follows the stop. Only a clean save may lead to an install:
-/// without `state.json` on disk the installer must not run.
+/// without `state.json` on disk the installer must not run, and the user is told.
 fn after_stop(wants_install: bool, stop: &StopOutcome) -> AfterStop {
     match (wants_install, stop) {
         (true, StopOutcome::Saved(_)) => AfterStop::WriteNoteAndInstall,
-        (_, StopOutcome::SaveFailed) => AfterStop::WarnSaveThenExit,
-        _ => AfterStop::Exit,
+        (true, _) => AfterStop::WarnUpdateSkippedThenExit,
+        (false, StopOutcome::SaveFailed) => AfterStop::WarnSaveThenExit,
+        (false, _) => AfterStop::Exit,
     }
 }
 
@@ -206,6 +210,10 @@ pub fn spawn_shutdown(
                 warn_save_failed(&app).await;
                 bridge.abort();
             }
+            (AfterStop::WarnUpdateSkippedThenExit, ..) => {
+                warn_update_skipped(&app).await;
+                bridge.abort();
+            }
             _ => bridge.abort(),
         }
         app.exit(0);
@@ -249,6 +257,15 @@ async fn warn_save_failed(app: &AppHandle) {
     show_error(
         app,
         "The download list could not be saved. Recent changes may be lost.",
+    )
+    .await;
+}
+
+/// Tells the user the update was skipped because the save was not confirmed.
+async fn warn_update_skipped(app: &AppHandle) {
+    show_error(
+        app,
+        "The update was not installed because the download list could not be confirmed saved. It will be offered again at the next start.",
     )
     .await;
 }
@@ -451,10 +468,18 @@ mod tests {
         assert_eq!(after_stop(true, &saved()), AfterStop::WriteNoteAndInstall);
         assert_eq!(
             after_stop(true, &StopOutcome::SaveFailed),
-            AfterStop::WarnSaveThenExit
+            AfterStop::WarnUpdateSkippedThenExit
         );
-        assert_eq!(after_stop(true, &StopOutcome::TimedOut), AfterStop::Exit);
-        assert_eq!(after_stop(true, &StopOutcome::OtherError), AfterStop::Exit);
+        assert_eq!(
+            after_stop(true, &StopOutcome::TimedOut),
+            AfterStop::WarnUpdateSkippedThenExit
+        );
+        assert_eq!(
+            after_stop(true, &StopOutcome::OtherError),
+            AfterStop::WarnUpdateSkippedThenExit
+        );
+        assert_eq!(after_stop(false, &StopOutcome::TimedOut), AfterStop::Exit);
+        assert_eq!(after_stop(false, &StopOutcome::OtherError), AfterStop::Exit);
         assert_eq!(after_stop(false, &saved()), AfterStop::Exit);
         assert_eq!(
             after_stop(false, &StopOutcome::SaveFailed),
