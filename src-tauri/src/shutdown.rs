@@ -14,6 +14,8 @@
 //! running are written to a resume note first, so the next start can go on.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fitgal_core::library::LibraryHandle;
@@ -41,28 +43,38 @@ pub enum ShutdownThen {
     InstallUpdate(Installer),
 }
 
-/// Asks the shutdown task to start. Cheap to clone.
+/// Asks the shutdown task to start. Cheap to clone; clones share one
+/// "already requested" flag.
 #[derive(Clone)]
 pub struct ShutdownTrigger {
     sender: mpsc::Sender<ShutdownThen>,
+    /// Set by the first request. The channel alone cannot tell: its slot frees
+    /// as soon as the shutdown task reads the message.
+    requested: Arc<AtomicBool>,
 }
 
 impl ShutdownTrigger {
-    /// Requests a shutdown. Only the first request counts: the channel holds
-    /// one message, so later requests are dropped.
+    /// Requests a shutdown. Only the first request, of either kind, counts;
+    /// later ones do nothing.
     pub fn request(&self) {
-        // A full channel means a shutdown is already requested; a closed one
-        // means it is already over. Either way there is nothing to do.
+        if self.requested.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // A closed channel means the shutdown task is already gone.
         let _ = self.sender.try_send(ShutdownThen::Exit);
     }
 
     /// Requests a shutdown that ends by running `installer`. Returns false if
-    /// a shutdown was already requested (the installer is then dropped unused).
+    /// a shutdown was already requested, even one the task has begun to
+    /// handle (the installer is then dropped unused).
     #[cfg_attr(
         not(test),
         expect(dead_code, reason = "the update command calls this from the next task")
     )]
     pub fn request_install(&self, installer: Installer) -> bool {
+        if self.requested.swap(true, Ordering::AcqRel) {
+            return false;
+        }
         self.sender
             .try_send(ShutdownThen::InstallUpdate(installer))
             .is_ok()
@@ -72,7 +84,8 @@ impl ShutdownTrigger {
 /// The trigger and the receiver the shutdown task waits on.
 fn shutdown_channel() -> (ShutdownTrigger, mpsc::Receiver<ShutdownThen>) {
     let (sender, receiver) = mpsc::channel(1);
-    (ShutdownTrigger { sender }, receiver)
+    let requested = Arc::new(AtomicBool::new(false));
+    (ShutdownTrigger { sender, requested }, receiver)
 }
 
 /// How stopping the queue went.
@@ -410,6 +423,17 @@ mod tests {
 
         assert!(matches!(requests.recv().await, Some(ShutdownThen::Exit)));
         assert!(requests.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn an_install_after_the_request_was_taken_is_refused() {
+        let (trigger, mut requests) = shutdown_channel();
+
+        trigger.request();
+        assert!(matches!(requests.recv().await, Some(ShutdownThen::Exit)));
+        let accepted: bool = trigger.request_install(Box::new(|| Ok(())));
+
+        assert!(!accepted);
     }
 
     #[tokio::test]
