@@ -268,6 +268,9 @@ fn harness(files: &[(&str, FileStatus)], auto_extract: bool) -> Harness {
         next_extract_run: 0,
         auto_extract,
         extract_target: ExtractTarget::Subfolder,
+        moving: None,
+        move_finished_sender: mpsc::unbounded_channel().0,
+        mover: Arc::new(crate::relocate::move_tree),
     };
     Harness {
         manager,

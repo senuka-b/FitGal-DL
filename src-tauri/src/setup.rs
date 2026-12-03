@@ -290,6 +290,7 @@ mod tests {
                 extraction: Extraction::NotStarted,
                 delete_archives: false,
                 delete_mode: DeleteMode::default(),
+                moving: None,
             }],
             max_concurrent: 3,
             resolver_waiting: None,

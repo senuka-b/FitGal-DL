@@ -413,6 +413,7 @@ mod tests {
             extraction,
             delete_archives: false,
             delete_mode: DeleteMode::default(),
+            moving: None,
         }
     }
 

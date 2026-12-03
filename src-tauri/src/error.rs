@@ -88,6 +88,12 @@ impl From<QueueError> for AppError {
                 "duplicate_filename",
                 "Two of these links would be saved under the same file name.",
             ),
+            QueueError::AddLinks(AddLinksError::Moving)
+            | QueueError::LinkEdit(LinkEditError::Moving) => AppError::new(
+                "game_moving",
+                "The game's folder is being moved. Try again when the move is over.",
+            ),
+            QueueError::Move(error) => AppError::new("move_refused", error.to_string()),
             QueueError::Stopped => {
                 AppError::new("queue_stopped", "The download queue has stopped.")
             }
@@ -174,7 +180,7 @@ impl From<ImportError> for AppError {
 mod tests {
     use super::*;
     use fitgal_core::error::{LinkError, StoreError};
-    use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
+    use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, MoveError, QueueError};
 
     #[test]
     fn queue_errors_map_to_their_kinds() {
@@ -220,7 +226,27 @@ mod tests {
             ),
             (QueueError::Stopped, "queue_stopped"),
             (QueueError::SaveFailed, "save_failed"),
+            (QueueError::AddLinks(AddLinksError::Moving), "game_moving"),
+            (QueueError::LinkEdit(LinkEditError::Moving), "game_moving"),
         ];
+        let refusals: [MoveError; 11] = [
+            MoveError::NotFound,
+            MoveError::LocalGame,
+            MoveError::Busy,
+            MoveError::AnotherMove,
+            MoveError::NotAbsolute,
+            MoveError::SameFolder,
+            MoveError::InsideItself,
+            MoveError::TargetNotEmpty,
+            MoveError::FolderInUse,
+            MoveError::NotEnoughSpace,
+            MoveError::Unreadable,
+        ];
+        let cases = cases.into_iter().chain(
+            refusals
+                .into_iter()
+                .map(|refusal| (QueueError::Move(refusal), "move_refused")),
+        );
         for (error, kind) in cases {
             assert_eq!(AppError::from(error).kind, kind);
         }

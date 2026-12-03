@@ -3,7 +3,7 @@
 //! Nothing else touches the data. Other code sends [`Command`]s and listens to
 //! [`QueueEvent`]s (see `api.rs`), so there is no lock anywhere.
 //!
-//! The manager loop waits for seven things and handles one at a time:
+//! The manager loop waits for eight things and handles one at a time:
 //!
 //! 1. a command from a [`QueueHandle`];
 //! 2. a download task that ended (`TaskFinished`);
@@ -11,19 +11,25 @@
 //! 4. a 250 ms tick: copy each running file's progress into the state and publish it;
 //! 5. a 1 s tick: save the state if it changed (the debounce of FR-22);
 //! 6. a finished background delete (the files of a removed or redownloaded file);
-//! 7. an extraction task that ended (`ExtractFinished`, see `extraction.rs`).
+//! 7. an extraction task that ended (`ExtractFinished`, see `extraction.rs`);
+//! 8. a report from a folder move (`MoveReport`, see `moving.rs`).
 //!
-//! After each of them it runs the window sweep ([`Manager::apply_schedule`]),
-//! then the scheduler, which starts queued files while there are free slots.
+//! After each of them it lets a move whose downloads have stopped go on
+//! ([`Manager::advance_move`]), runs the window sweep
+//! ([`Manager::apply_schedule`]), then the scheduler, which starts queued
+//! files while there are free slots.
 //!
 //! A running file has a [`Running`] entry. Stopping it only cancels its token
 //! and records *why* ([`StopIntent`]); the file gets its new status when the
 //! task has really ended, so a slot is never freed early.
 
 mod extraction;
+mod moving;
 
 #[cfg(test)]
 mod extract_tests;
+#[cfg(test)]
+mod move_tests;
 
 use std::collections::{HashMap, HashSet};
 use std::io::ErrorKind;
@@ -38,10 +44,11 @@ use tokio_util::sync::CancellationToken;
 
 use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor};
 use extraction::{ExtractFinished, RunningExtraction};
+use moving::{MoveReport, Mover, Moving};
 
 use super::api::{
     AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
-    FileView, GameView, LinkEditError, QueueConfig, QueueError, QueueEvent, QueueHandle,
+    FileView, GameView, LinkEditError, MoveError, QueueConfig, QueueError, QueueEvent, QueueHandle,
     QueueSnapshot, Selection, Target,
 };
 use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
@@ -63,6 +70,17 @@ use crate::window::{Clock, Schedule};
 /// The canonical form of `path`, or `path` itself when it cannot be resolved.
 fn canonical_or_same(path: &Path) -> PathBuf {
     path.canonicalize().unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// True when `folder` equals, contains or sits inside one of `used`. Paths
+/// are compared in canonical form (the raw path when it cannot be resolved),
+/// so a symlink or `..` does not hide an overlap.
+fn overlaps_any<'a>(folder: &Path, mut used: impl Iterator<Item = &'a Path>) -> bool {
+    let wanted: PathBuf = canonical_or_same(folder);
+    used.any(|other| {
+        let other: PathBuf = canonical_or_same(other);
+        other.starts_with(&wanted) || wanted.starts_with(&other)
+    })
 }
 
 /// How many commands may wait for the manager.
@@ -108,6 +126,7 @@ where
     let (finished_sender, finished) = mpsc::unbounded_channel();
     let (deleted_sender, deleted) = mpsc::unbounded_channel();
     let (extract_finished_sender, extract_finished) = mpsc::unbounded_channel();
+    let (move_finished_sender, move_finished) = mpsc::unbounded_channel();
 
     let mut manager = Manager {
         games,
@@ -136,9 +155,19 @@ where
         next_extract_run: 0,
         auto_extract,
         extract_target,
+        moving: None,
+        move_finished_sender,
+        mover: Arc::new(crate::relocate::move_tree),
     };
     manager.discard_stale_staging();
-    tokio::spawn(manager.run(commands, finished, deleted, extract_finished, worker_events));
+    tokio::spawn(manager.run(
+        commands,
+        finished,
+        deleted,
+        extract_finished,
+        move_finished,
+        worker_events,
+    ));
     Ok(QueueHandle::new(command_sender, events))
 }
 
@@ -164,14 +193,18 @@ enum StopIntent {
     Remove { delete_files: bool },
     /// The user wants it downloaded again from byte 0.
     Redownload,
+    /// The game's folder is about to move: the file ends `Paused`, like a
+    /// pause, and the move starts it again afterwards.
+    Move,
 }
 
 impl StopIntent {
     /// How strong the intent is: a destructive one beats a gentle one.
     fn strength(self) -> u8 {
         match self {
-            StopIntent::Remove { .. } => 4,
-            StopIntent::Redownload => 3,
+            StopIntent::Remove { .. } => 5,
+            StopIntent::Redownload => 4,
+            StopIntent::Move => 3,
             StopIntent::Pause => 2,
             StopIntent::Defer => 1,
             StopIntent::Requeue => 0,
@@ -179,8 +212,8 @@ impl StopIntent {
     }
 
     /// The intent to keep when a second stop arrives before the task has ended:
-    /// `Remove` beats `Redownload` beats `Pause` beats `Defer` beats `Requeue`.
-    /// Two removes delete the files if either one asked for it.
+    /// `Remove` beats `Redownload` beats `Move` beats `Pause` beats `Defer`
+    /// beats `Requeue`. Two removes delete the files if either one asked for it.
     fn or(self, other: StopIntent) -> StopIntent {
         match (self, other) {
             (
@@ -256,6 +289,11 @@ struct Manager<F> {
     auto_extract: bool,
     /// Where unpacked files go.
     extract_target: ExtractTarget,
+    /// The move of a game's folder, while one runs (one at a time).
+    moving: Option<Moving>,
+    move_finished_sender: mpsc::UnboundedSender<MoveReport>,
+    /// Moves a folder on disk: [`crate::relocate::move_tree`]; tests use fakes.
+    mover: Mover,
 }
 
 impl<F> Manager<F>
@@ -269,6 +307,7 @@ where
         mut finished: mpsc::UnboundedReceiver<TaskFinished>,
         mut deleted: mpsc::UnboundedReceiver<PathBuf>,
         mut extract_finished: mpsc::UnboundedReceiver<ExtractFinished>,
+        mut move_finished: mpsc::UnboundedReceiver<MoveReport>,
         mut worker_events: mpsc::UnboundedReceiver<WorkerEvent>,
     ) {
         let mut progress_tick = interval_at(Instant::now() + PROGRESS_TICK, PROGRESS_TICK);
@@ -292,6 +331,7 @@ where
                 Some(done) = finished.recv() => self.handle_finished(done),
                 Some(path) = deleted.recv() => self.delete_finished(&path),
                 Some(done) = extract_finished.recv() => self.handle_extract_finished(done),
+                Some(report) = move_finished.recv() => self.handle_move_report(report).await,
                 event = worker_events.recv(), if worker_open => match event {
                     Some(event) => self.handle_worker_event(event),
                     None => {
@@ -304,12 +344,14 @@ where
                 _ = progress_tick.tick() => self.poll_progress(),
                 _ = save_tick.tick() => self.save_if_dirty().await,
             }
+            self.advance_move().await;
             self.apply_schedule();
             self.schedule();
             if self.shutting_down
                 && self.running.is_empty()
                 && self.extracting.is_empty()
                 && self.deleting.is_empty()
+                && self.moving.is_none()
             {
                 self.finish_shutdown().await;
                 return;
@@ -382,6 +424,15 @@ where
             Command::SetGameScheduled { game, scheduled } => {
                 self.set_game_scheduled(game, scheduled);
             }
+            Command::MoveGame {
+                game,
+                parent,
+                reply,
+            } => {
+                let result: Result<(), MoveError> = self.move_game(game, parent).await;
+                let _ = reply.send(result);
+            }
+            Command::CancelMove(game) => self.cancel_move(game),
             Command::Snapshot(reply) => {
                 let _ = reply.send(self.snapshot());
             }
@@ -452,7 +503,7 @@ where
             files,
         };
         let id: GameId = game.id;
-        self.emit(QueueEvent::GameAdded(game_view(&game)));
+        self.emit(QueueEvent::GameAdded(game_view(&game, None)));
         self.games.push(game);
         self.dirty = true;
         Ok(id)
@@ -476,22 +527,22 @@ where
             files: Vec::new(),
         };
         let id: GameId = game.id;
-        self.emit(QueueEvent::GameAdded(game_view(&game)));
+        self.emit(QueueEvent::GameAdded(game_view(&game, None)));
         self.games.push(game);
         self.dirty = true;
         Ok(id)
     }
 
     /// Refuses a folder that equals, contains or sits inside another game's
-    /// folder. Paths are compared in canonical form (the raw path when it
-    /// cannot be resolved), so a symlink or `..` does not hide an overlap.
+    /// folder, or a folder a running move uses (see [`overlaps_any`] and
+    /// [`Manager::move_folders`]).
     fn check_folder_free(&self, folder: &Path) -> Result<(), AddError> {
-        let wanted: PathBuf = canonical_or_same(folder);
-        let overlaps: bool = self.games.iter().any(|game| {
-            let used: PathBuf = canonical_or_same(&game.folder);
-            used.starts_with(&wanted) || wanted.starts_with(&used)
-        });
-        if overlaps {
+        let used = self
+            .games
+            .iter()
+            .map(|game| game.folder.as_path())
+            .chain(self.move_folders());
+        if overlaps_any(folder, used) {
             return Err(AddError::FolderInUse);
         }
         Ok(())
@@ -507,11 +558,11 @@ where
         match (action, selection) {
             (BulkAction::Start, Selection::Files(files)) => {
                 let ids: Vec<FileId> = self.existing_files(&files);
-                self.start_files(&ids, false);
+                self.start_files(ids, false);
             }
             (BulkAction::Start, Selection::Games(games)) => {
                 let ids: Vec<FileId> = self.files_of_games(&games);
-                self.start_files(&ids, true);
+                self.start_files(ids, true);
             }
             (BulkAction::Pause, selection) => {
                 let ids: Vec<FileId> = self.selection_ids(&selection);
@@ -519,15 +570,15 @@ where
             }
             (BulkAction::Retry, selection) => {
                 let ids: Vec<FileId> = self.selection_ids(&selection);
-                self.retry_files(&ids);
+                self.retry_files(ids);
             }
             (BulkAction::Remove { delete_files }, Selection::Files(files)) => {
                 let ids: Vec<FileId> = self.existing_files(&files);
-                self.remove_files(&ids, delete_files);
+                self.remove_files(ids, delete_files);
             }
             (BulkAction::Remove { delete_files }, Selection::Games(games)) => {
                 let games: Vec<GameId> = self.existing_games(&games);
-                self.remove_games(&games, delete_files);
+                self.remove_games(games, delete_files);
             }
         }
     }
@@ -576,16 +627,16 @@ where
     fn start(&mut self, target: Target) {
         let retry_failed: bool = !matches!(target, Target::File(_));
         let ids: Vec<FileId> = self.file_ids(target);
-        self.start_files(&ids, retry_failed);
+        self.start_files(ids, retry_failed);
     }
 
     /// `Paused` to `Queued` for each file; with `retry_failed`, `Failed` files
-    /// are retried too.
+    /// are retried too. Files of a game whose folder is moving are left alone.
     ///
     /// A running file that is only being paused is started again: its pause
     /// becomes a requeue, so the user's last word wins.
-    fn start_files(&mut self, ids: &[FileId], retry_failed: bool) {
-        for &id in ids {
+    fn start_files(&mut self, ids: Vec<FileId>, retry_failed: bool) {
+        for id in self.without_moving_files(ids, "start") {
             if self.refuse_unreadable(id, "start") {
                 continue;
             }
@@ -617,7 +668,8 @@ where
     }
 
     /// Idle files become `Paused` at once; a running file is told to stop and
-    /// settles when its task reports.
+    /// settles when its task reports. A file paused while its game's folder
+    /// moves stays paused after the move.
     fn pause_files(&mut self, ids: &[FileId]) {
         for &id in ids {
             let was_running: bool = self.stop_running(id, StopIntent::Pause);
@@ -625,15 +677,17 @@ where
                 self.change_status(id, &FileEvent::Paused);
             }
         }
+        self.keep_paused_after_move(ids);
     }
 
     fn retry(&mut self, target: Target) {
         let ids: Vec<FileId> = self.file_ids(target);
-        self.retry_files(&ids);
+        self.retry_files(ids);
     }
 
-    fn retry_files(&mut self, ids: &[FileId]) {
-        for &id in ids {
+    /// Retries each file; files of a game whose folder is moving are left alone.
+    fn retry_files(&mut self, ids: Vec<FileId>) {
+        for id in self.without_moving_files(ids, "retry") {
             self.retry_file(id);
         }
     }
@@ -656,7 +710,8 @@ where
     }
 
     fn redownload(&mut self, target: Target) {
-        for id in self.file_ids(target) {
+        let ids: Vec<FileId> = self.file_ids(target);
+        for id in self.without_moving_files(ids, "redownload") {
             if self.refuse_unreadable(id, "redownload") {
                 continue;
             }
@@ -703,6 +758,9 @@ where
         let (game, file) = self.find_file(id).ok_or(LinkEditError::NotFound)?;
         if self.pending_game_removal.contains(&game.id) {
             return Err(LinkEditError::NotFound);
+        }
+        if self.is_moving(game.id) {
+            return Err(LinkEditError::Moving);
         }
         if file.status.is_active() || self.running.contains_key(&id) {
             return Err(LinkEditError::Busy);
@@ -763,7 +821,10 @@ where
         }
         self.file_updated(id);
         if let Some(game) = self.games.iter().find(|game| game.id == game_id) {
-            self.emit(QueueEvent::GameChanged(game_view(game)));
+            self.emit(QueueEvent::GameChanged(game_view(
+                game,
+                self.moving.as_ref(),
+            )));
         }
         Ok(())
     }
@@ -792,6 +853,10 @@ where
         // A marked game never regains files.
         if self.pending_game_removal.contains(&game_id) {
             return Err(AddLinksError::GameNotFound);
+        }
+        // Nothing may write to the folder while it moves.
+        if self.is_moving(game_id) {
+            return Err(AddLinksError::Moving);
         }
         if links.is_empty() {
             return Err(AddLinksError::NoLinks);
@@ -860,28 +925,32 @@ where
         // After the append, so the event the reset sends already carries the new files.
         self.extraction_after_links_added(game_id);
         if !reset_emits && let Some(game) = self.games.iter().find(|game| game.id == game_id) {
-            self.emit(QueueEvent::GameChanged(game_view(game)));
+            self.emit(QueueEvent::GameChanged(game_view(
+                game,
+                self.moving.as_ref(),
+            )));
         }
         Ok(AddedLinks { added, skipped })
     }
 
     fn remove(&mut self, target: Target, delete_files: bool) {
         match target {
-            Target::File(id) => self.remove_files(&[id], delete_files),
-            Target::Game(game_id) => self.remove_games(&[game_id], delete_files),
+            Target::File(id) => self.remove_files(vec![id], delete_files),
+            Target::Game(game_id) => self.remove_games(vec![game_id], delete_files),
             Target::All => {
                 let all: Vec<GameId> = self.games.iter().map(|game| game.id).collect();
-                self.remove_games(&all, delete_files);
+                self.remove_games(all, delete_files);
             }
         }
     }
 
     /// Removes whole games, with their unpacked output if `delete_files`.
-    /// `games` must not repeat an id.
-    fn remove_games(&mut self, games: &[GameId], delete_files: bool) {
-        self.extractions_before_game_removal(games, delete_files);
+    /// `games` must not repeat an id. A game whose folder is moving stays.
+    fn remove_games(&mut self, games: Vec<GameId>, delete_files: bool) {
+        let games: Vec<GameId> = self.without_moving_game(games, "remove");
+        self.extractions_before_game_removal(&games, delete_files);
         self.pending_game_removal.extend(games.iter().copied());
-        for &game_id in games {
+        for &game_id in &games {
             for id in self.file_ids(Target::Game(game_id)) {
                 if !self.stop_running(id, StopIntent::Remove { delete_files }) {
                     self.remove_idle(id, delete_files);
@@ -898,7 +967,9 @@ where
     /// files, and [`Manager::finish_game_removals`] drops it once its tasks
     /// and its extraction have stopped. A file whose task is already stopping
     /// for a removal counts as removed. The unpacked output is never deleted.
-    fn remove_files(&mut self, ids: &[FileId], delete_files: bool) {
+    /// Files of a game whose folder is moving stay.
+    fn remove_files(&mut self, ids: Vec<FileId>, delete_files: bool) {
+        let ids: Vec<FileId> = self.without_moving_files(ids, "remove");
         let wanted: HashSet<FileId> = ids.iter().copied().collect();
         let mut touched: Vec<GameId> = Vec::new();
         for game in &self.games {
@@ -918,7 +989,7 @@ where
             }
         }
         self.extractions_before_file_removal(&touched);
-        for &id in ids {
+        for &id in &ids {
             if !self.stop_running(id, StopIntent::Remove { delete_files }) {
                 self.remove_idle(id, delete_files);
             }
@@ -950,7 +1021,10 @@ where
         if !self.pending_game_removal.contains(&game_id)
             && let Some(game) = self.games.iter().find(|game| game.id == game_id)
         {
-            self.emit(QueueEvent::GameChanged(game_view(game)));
+            self.emit(QueueEvent::GameChanged(game_view(
+                game,
+                self.moving.as_ref(),
+            )));
         }
     }
 
@@ -995,8 +1069,13 @@ where
     }
 
     /// Turns a game's scheduling on or off and tells the listeners. The file
-    /// moves that follow are the window sweep's job.
+    /// moves that follow are the window sweep's job. Ignored while the game's
+    /// folder moves.
     fn set_game_scheduled(&mut self, game_id: GameId, scheduled: bool) {
+        if self.is_moving(game_id) {
+            tracing::info!("schedule switch ignored: the game's folder is being moved");
+            return;
+        }
         let Some(game) = self.games.iter_mut().find(|game| game.id == game_id) else {
             return;
         };
@@ -1004,7 +1083,7 @@ where
             return;
         }
         game.scheduled = scheduled;
-        let view: GameView = game_view(game);
+        let view: GameView = game_view(game, self.moving.as_ref());
         self.dirty = true;
         self.emit(QueueEvent::GameChanged(view));
     }
@@ -1044,7 +1123,11 @@ where
 
     fn snapshot(&self) -> QueueSnapshot {
         QueueSnapshot {
-            games: self.games.iter().map(game_view).collect(),
+            games: self
+                .games
+                .iter()
+                .map(|game| game_view(game, self.moving.as_ref()))
+                .collect(),
             max_concurrent: self.max_concurrent,
             resolver_waiting: self.resolver_waiting,
         }
@@ -1060,7 +1143,9 @@ where
     /// starts by itself in the next window (the opt-in exception to FR-23).
     ///
     /// Before anything is paused, the running and queued files of unscheduled
-    /// games are remembered in `interrupted`, for the update resume note.
+    /// games are remembered in `interrupted`, for the update resume note,
+    /// together with the files a running move would have started again. The
+    /// move is cancelled; the loop waits for it to clean up.
     fn begin_shutdown(&mut self, reply: Option<oneshot::Sender<Result<Vec<FileId>, QueueError>>>) {
         self.shutdown_replies.extend(reply);
         if self.shutting_down {
@@ -1068,6 +1153,7 @@ where
         }
         self.shutting_down = true;
         self.interrupted = self.unscheduled_running_or_queued();
+        self.stop_move_for_shutdown();
         self.cancel_all_extractions();
         for id in self.file_ids(Target::All) {
             let scheduled: bool = self.find_file(id).is_some_and(|(game, _)| game.scheduled);
@@ -1180,7 +1266,8 @@ where
             Some(StopIntent::Defer) => {
                 self.change_status(id, &FileEvent::WindowClosed);
             }
-            Some(StopIntent::Pause) => {
+            // A move starts the file again once the folder has moved.
+            Some(StopIntent::Pause | StopIntent::Move) => {
                 self.change_status(id, &FileEvent::Paused);
             }
             None => {
@@ -1298,7 +1385,8 @@ where
     ///
     /// A file whose finished file is being deleted in the background (after a
     /// redownload or a remove) is skipped until the delete is done, so a
-    /// restart can never race the deletion of its own files.
+    /// restart can never race the deletion of its own files. The files of a
+    /// game whose folder is moving are skipped until the move is over.
     fn schedule(&mut self) {
         if self.shutting_down {
             return;
@@ -1308,6 +1396,7 @@ where
             self.running.len(),
             self.max_concurrent,
             self.resolver_waiting.is_some(),
+            self.moving_game(),
         );
         picked.retain(|id| !self.is_being_deleted(*id));
         for id in picked {
@@ -1635,7 +1724,9 @@ fn file_view(game_id: GameId, file: &File) -> FileView {
     }
 }
 
-fn game_view(game: &Game) -> GameView {
+/// The view of `game`. `moving` is the move in progress, if any: the view
+/// shows it when it is this game's.
+fn game_view(game: &Game, moving: Option<&Moving>) -> GameView {
     let bytes_done: u64 = game.files.iter().map(|file| file.bytes_done).sum();
     let totals: Option<Vec<u64>> = game.files.iter().map(|file| file.bytes_total).collect();
     GameView {
@@ -1658,6 +1749,7 @@ fn game_view(game: &Game) -> GameView {
             .iter()
             .map(|file| file_view(game.id, file))
             .collect(),
+        moving: moving.and_then(|moving| moving.view_of(game.id)),
     }
 }
 
@@ -1754,7 +1846,7 @@ mod tests {
         game.extraction = Extraction::Extracting { percent: 42 };
         game.delete_archives = true;
 
-        let view = game_view(&game);
+        let view = game_view(&game, None);
 
         assert_eq!(view.extraction, Extraction::Extracting { percent: 42 });
         assert!(view.delete_archives);
@@ -1763,11 +1855,11 @@ mod tests {
     #[test]
     fn game_view_carries_delete_mode() {
         let mut game = crate::queue::test_support::game(Vec::new());
-        assert_eq!(game_view(&game).delete_mode, DeleteMode::AfterAll);
+        assert_eq!(game_view(&game, None).delete_mode, DeleteMode::AfterAll);
 
         game.delete_mode = DeleteMode::AfterEachSet;
 
-        assert_eq!(game_view(&game).delete_mode, DeleteMode::AfterEachSet);
+        assert_eq!(game_view(&game, None).delete_mode, DeleteMode::AfterEachSet);
     }
 
     #[test]
@@ -1792,7 +1884,7 @@ mod tests {
         let ids: Vec<FileId> = files.iter().map(|file| file.id).collect();
         let game = crate::queue::test_support::game(files);
 
-        let groups = game_view(&game).file_groups;
+        let groups = game_view(&game, None).file_groups;
 
         assert_eq!(groups.len(), 2);
         assert_eq!(groups[0].name, "opt.bin");
@@ -1869,6 +1961,9 @@ mod tests {
             next_extract_run: 0,
             auto_extract: false,
             extract_target: ExtractTarget::Subfolder,
+            moving: None,
+            move_finished_sender: mpsc::unbounded_channel().0,
+            mover: Arc::new(crate::relocate::move_tree),
         };
         Fixture {
             manager,

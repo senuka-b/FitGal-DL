@@ -188,6 +188,22 @@ pub enum Command {
         /// The new mode, used by the next run.
         mode: DeleteMode,
     },
+    /// Move a game's whole folder into `parent`: the game ends up in
+    /// `parent/<its folder's name>` (see [`MoveError`] for the refusals).
+    /// Its downloads pause for the move, and the files that were running or
+    /// queued start again after it. `Ok` means the move started; how it ends
+    /// arrives as [`QueueEvent::MoveFinished`] or [`QueueEvent::MoveFailed`].
+    MoveGame {
+        /// The game.
+        game: GameId,
+        /// The folder to move the game's folder into. Must be absolute.
+        parent: PathBuf,
+        /// Receives `Ok` once the move has started, or why it was refused.
+        reply: oneshot::Sender<Result<(), MoveError>>,
+    },
+    /// Stop a running move. The game stays in its old folder, unless the
+    /// move has got too far to stop (then it finishes).
+    CancelMove(GameId),
     /// Ask for a copy of everything.
     Snapshot(oneshot::Sender<QueueSnapshot>),
     /// Pause everything, wait for the tasks to stop, save and stop the manager.
@@ -238,6 +254,9 @@ pub enum LinkEditError {
     /// without regard to case).
     #[error("another file of the game has the same file name")]
     DuplicateFilename,
+    /// The file's game is being moved to another folder.
+    #[error("the game's folder is being moved")]
+    Moving,
 }
 
 /// What [`QueueHandle::add_links`] did.
@@ -268,6 +287,48 @@ pub enum AddLinksError {
     /// without regard to case).
     #[error("two links have the same file name")]
     DuplicateFilename,
+    /// The game is being moved to another folder.
+    #[error("the game's folder is being moved")]
+    Moving,
+}
+
+/// Why a game's folder was not moved. Nothing changed, on disk or in the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum MoveError {
+    /// No such game.
+    #[error("the game is not in the queue")]
+    NotFound,
+    /// The game was added from disk: its folder is the user's own install.
+    #[error("a game added from disk cannot be moved")]
+    LocalGame,
+    /// The game is unpacking, being removed, or deleting some of its files.
+    #[error("the game is busy; try again when it has finished")]
+    Busy,
+    /// Another game's folder is being moved (one move at a time).
+    #[error("another folder is being moved")]
+    AnotherMove,
+    /// The new place is not a full path.
+    #[error("the new place must be a full path")]
+    NotAbsolute,
+    /// The game is already there.
+    #[error("the game is already in that folder")]
+    SameFolder,
+    /// The new place is inside the game's own folder.
+    #[error("a folder cannot be moved into itself")]
+    InsideItself,
+    /// Something is already at the new place (an empty folder is fine).
+    #[error("the folder there is not empty")]
+    TargetNotEmpty,
+    /// The new place is, holds, or sits inside another game's folder.
+    #[error("another game uses that folder")]
+    FolderInUse,
+    /// The other drive has too little free space for a copy.
+    #[error("there is not enough free space there")]
+    NotEnoughSpace,
+    /// The game's folder or the new place could not be read, so the move
+    /// could not be checked.
+    #[error("the folders could not be read")]
+    Unreadable,
 }
 
 /// Why a [`QueueHandle`] call failed.
@@ -288,6 +349,9 @@ pub enum QueueError {
     /// The final save at shutdown failed; the state on disk may be out of date.
     #[error("the queue state could not be saved")]
     SaveFailed,
+    /// A game's folder was not moved.
+    #[error("could not move the folder: {0}")]
+    Move(#[from] MoveError),
 }
 
 /// Something that happened in the queue.
@@ -313,6 +377,39 @@ pub enum QueueEvent {
         game: GameId,
         /// Progress, 0 to 100.
         percent: u8,
+    },
+    /// A move to another drive copied more of the folder (coalesced, at
+    /// most four a second). A move within one drive is a single rename and
+    /// sends none.
+    MoveProgress {
+        /// The game being moved.
+        game: GameId,
+        /// Bytes copied so far.
+        bytes_done: u64,
+        /// Bytes to copy in total.
+        bytes_total: u64,
+    },
+    /// A game's folder moved and the new folder is saved. A `GameChanged`
+    /// with the new folder follows.
+    MoveFinished {
+        /// The game that moved.
+        game: GameId,
+        /// The old folder.
+        from: PathBuf,
+        /// The new folder.
+        to: PathBuf,
+        /// Something the user should know, such as an old copy that could
+        /// not be deleted.
+        warning: Option<String>,
+    },
+    /// A move did not complete: it was cancelled, refused at the last check
+    /// or failed. The game stays in its old folder, except when the reason
+    /// says the folder could not be moved back. A `GameChanged` follows.
+    MoveFailed {
+        /// The game that did not move.
+        game: GameId,
+        /// Why, in plain words.
+        reason: String,
     },
 }
 
@@ -385,6 +482,20 @@ pub struct GameView {
     pub delete_archives: bool,
     /// When the archives are deleted; only used while `delete_archives` is on.
     pub delete_mode: DeleteMode,
+    /// The move of the game's folder, while one runs. Derived, never stored.
+    pub moving: Option<MoveView>,
+}
+
+/// A move of a game's folder, as the UI shows it. Never stored.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct MoveView {
+    /// Where the folder goes.
+    pub to: PathBuf,
+    /// Bytes copied so far: 0 while the downloads stop, and for a move within
+    /// one drive, which is a single rename.
+    pub bytes_done: u64,
+    /// Bytes to copy in total, once the copy has started (0 before).
+    pub bytes_total: u64,
 }
 
 /// The numbers that change while a file downloads.
@@ -627,6 +738,26 @@ impl QueueHandle {
         mode: DeleteMode,
     ) -> Result<(), QueueError> {
         self.send(Command::SetGameDeleteMode { game, mode }).await
+    }
+
+    /// Moves a game's folder into `parent` (see [`Command::MoveGame`]). `Ok`
+    /// means the move started; [`QueueEvent::MoveFinished`] or
+    /// [`QueueEvent::MoveFailed`] says how it ended.
+    pub async fn move_game(&self, game: GameId, parent: PathBuf) -> Result<(), QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::MoveGame {
+            game,
+            parent,
+            reply,
+        })
+        .await?;
+        let result: Result<(), MoveError> = answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
+    /// Stops a running move (see [`Command::CancelMove`]).
+    pub async fn cancel_move(&self, game: GameId) -> Result<(), QueueError> {
+        self.send(Command::CancelMove(game)).await
     }
 
     /// A copy of everything, taken after every command sent before this one.
