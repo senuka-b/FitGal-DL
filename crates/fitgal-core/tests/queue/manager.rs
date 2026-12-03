@@ -1892,7 +1892,13 @@ async fn shutdown_reports_only_unscheduled_running_or_queued() {
     add_game(
         &rig.queue,
         &folder,
-        &["done.rar", "failed.rar", "down.rar", "queued.rar", "paused.rar"],
+        &[
+            "done.rar",
+            "failed.rar",
+            "down.rar",
+            "queued.rar",
+            "paused.rar",
+        ],
     )
     .await;
     add_scheduled_game(&rig.queue, &game_dir(dir.path(), "s"), &["sched.rar"]).await;
@@ -1913,14 +1919,13 @@ async fn shutdown_reports_only_unscheduled_running_or_queued() {
 
     let interrupted = rig.queue.shutdown().await.unwrap();
 
-    let expected: std::collections::HashSet<FileId> = [
-        id_of(&snapshot, "down.rar"),
-        id_of(&snapshot, "queued.rar"),
-    ]
-    .into();
+    let expected: std::collections::HashSet<FileId> =
+        [id_of(&snapshot, "down.rar"), id_of(&snapshot, "queued.rar")].into();
     assert_eq!(interrupted.len(), 2);
     assert_eq!(
-        interrupted.into_iter().collect::<std::collections::HashSet<_>>(),
+        interrupted
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>(),
         expected
     );
 }
