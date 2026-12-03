@@ -7,12 +7,19 @@
 //! is capped at [`SHUTDOWN_CAP`]; past that the app exits anyway, because a
 //! hung browser must not keep it alive. A second request while shutting down
 //! changes nothing.
+//!
+//! A request may also ask to install an update once the app has stopped. The
+//! installer runs only after the queue saved cleanly: it may replace this very
+//! program, so `state.json` must already be on disk. The files that were
+//! running are written to a resume note first, so the next start can go on.
 
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fitgal_core::library::LibraryHandle;
-use fitgal_core::queue::{QueueError, QueueHandle};
+use fitgal_core::queue::{FileId, QueueError, QueueHandle};
 use fitgal_core::resolve::{BrowserLauncher, LazyResolver};
+use fitgal_core::store::resume_note::save_resume_note;
 use tauri::AppHandle;
 use tauri::async_runtime::JoinHandle;
 use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
@@ -22,10 +29,22 @@ use tokio::time::timeout;
 /// The longest the app waits for the queue and browser to stop.
 pub const SHUTDOWN_CAP: Duration = Duration::from_secs(10);
 
+/// Installs an update and, where needed, restarts the app. It returns only on
+/// failure, or on Windows, where the process is ending anyway.
+pub type Installer = Box<dyn FnOnce() -> Result<(), String> + Send>;
+
+/// What the app does once everything has stopped.
+pub enum ShutdownThen {
+    /// Just exit.
+    Exit,
+    /// Install the update, if the queue saved cleanly; otherwise just exit.
+    InstallUpdate(Installer),
+}
+
 /// Asks the shutdown task to start. Cheap to clone.
 #[derive(Clone)]
 pub struct ShutdownTrigger {
-    sender: mpsc::Sender<()>,
+    sender: mpsc::Sender<ShutdownThen>,
 }
 
 impl ShutdownTrigger {
@@ -34,24 +53,70 @@ impl ShutdownTrigger {
     pub fn request(&self) {
         // A full channel means a shutdown is already requested; a closed one
         // means it is already over. Either way there is nothing to do.
-        let _ = self.sender.try_send(());
+        let _ = self.sender.try_send(ShutdownThen::Exit);
+    }
+
+    /// Requests a shutdown that ends by running `installer`. Returns false if
+    /// a shutdown was already requested (the installer is then dropped unused).
+    #[cfg_attr(
+        not(test),
+        expect(dead_code, reason = "the update command calls this from the next task")
+    )]
+    pub fn request_install(&self, installer: Installer) -> bool {
+        self.sender
+            .try_send(ShutdownThen::InstallUpdate(installer))
+            .is_ok()
     }
 }
 
 /// The trigger and the receiver the shutdown task waits on.
-fn shutdown_channel() -> (ShutdownTrigger, mpsc::Receiver<()>) {
+fn shutdown_channel() -> (ShutdownTrigger, mpsc::Receiver<ShutdownThen>) {
     let (sender, receiver) = mpsc::channel(1);
     (ShutdownTrigger { sender }, receiver)
 }
 
+/// How stopping the queue went.
+#[derive(Debug)]
+enum StopOutcome {
+    /// Saved cleanly; holds the files that were running or queued.
+    Saved(Vec<FileId>),
+    /// The final save of `state.json` failed.
+    SaveFailed,
+    /// The queue failed in some other way.
+    OtherError,
+    /// The stop took longer than [`SHUTDOWN_CAP`].
+    TimedOut,
+}
+
+/// What to do after the stop.
+#[derive(Debug, PartialEq, Eq)]
+enum AfterStop {
+    /// Exit quietly.
+    Exit,
+    /// Tell the user the save failed, then exit. Never installs.
+    WarnSaveThenExit,
+    /// Write the resume note, then run the installer.
+    WriteNoteAndInstall,
+}
+
+/// Decides what follows the stop. Only a clean save may lead to an install:
+/// without `state.json` on disk the installer must not run.
+fn after_stop(wants_install: bool, stop: &StopOutcome) -> AfterStop {
+    match (wants_install, stop) {
+        (true, StopOutcome::Saved(_)) => AfterStop::WriteNoteAndInstall,
+        (_, StopOutcome::SaveFailed) => AfterStop::WarnSaveThenExit,
+        _ => AfterStop::Exit,
+    }
+}
+
 /// Stops the queue, then the library, waits for the resolver worker to hand
-/// the resolver back, and closes the browser. Returns the queue's result; a
-/// library or browser that fails to stop is only logged.
+/// the resolver back, and closes the browser. Returns the files that were
+/// running or queued; a library or browser that fails to stop is only logged.
 pub async fn stop_all(
     queue: &QueueHandle,
     library: &LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver>,
-) -> Result<(), QueueError> {
+) -> Result<Vec<FileId>, QueueError> {
     stop_with(queue, library, worker).await
 }
 
@@ -60,8 +125,8 @@ async fn stop_with<L: BrowserLauncher>(
     queue: &QueueHandle,
     library: &LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver<L>>,
-) -> Result<(), QueueError> {
-    let result: Result<(), QueueError> = queue.shutdown().await.map(|_interrupted| ());
+) -> Result<Vec<FileId>, QueueError> {
+    let result: Result<Vec<FileId>, QueueError> = queue.shutdown().await;
     // The library goes after the queue: it only saves what it holds.
     if let Err(error) = library.shutdown().await {
         tracing::error!(%error, "the library did not shut down cleanly");
@@ -78,51 +143,120 @@ async fn stop_with<L: BrowserLauncher>(
     result
 }
 
+/// Seconds since the Unix epoch; a clock set before it reads as 0.
+pub fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs())
+}
+
 /// Starts the shutdown task and returns the trigger that wakes it. After the
-/// stop it aborts the event bridge and exits the app with code 0.
+/// stop it aborts the event bridge and exits the app with code 0, or runs the
+/// update installer first when one was requested and the queue saved cleanly.
 pub fn spawn_shutdown(
     app: AppHandle,
     queue: QueueHandle,
     library: LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver>,
     bridge: JoinHandle<()>,
+    data_dir: PathBuf,
 ) -> ShutdownTrigger {
     let (trigger, mut requests) = shutdown_channel();
     tauri::async_runtime::spawn(async move {
-        if requests.recv().await.is_none() {
+        let Some(then) = requests.recv().await else {
             return;
-        }
-        tracing::info!("shutting down");
-        match timeout(SHUTDOWN_CAP, stop_all(&queue, &library, worker)).await {
-            Err(_) => tracing::error!("shutdown took longer than the cap; exiting anyway"),
-            Ok(Err(error)) => {
-                tracing::error!(%error, "the queue did not shut down cleanly");
-                if error == QueueError::SaveFailed {
-                    warn_save_failed(&app).await;
+        };
+        let installer: Option<Installer> = match then {
+            ShutdownThen::Exit => None,
+            ShutdownThen::InstallUpdate(installer) => Some(installer),
+        };
+        tracing::info!(install = installer.is_some(), "shutting down");
+        let stop: StopOutcome =
+            match timeout(SHUTDOWN_CAP, stop_all(&queue, &library, worker)).await {
+                Err(_) => {
+                    tracing::error!("shutdown took longer than the cap; exiting anyway");
+                    StopOutcome::TimedOut
                 }
+                Ok(Err(QueueError::SaveFailed)) => {
+                    tracing::error!("the queue did not shut down cleanly: the final save failed");
+                    StopOutcome::SaveFailed
+                }
+                Ok(Err(error)) => {
+                    tracing::error!(%error, "the queue did not shut down cleanly");
+                    StopOutcome::OtherError
+                }
+                Ok(Ok(files)) => StopOutcome::Saved(files),
+            };
+        match (after_stop(installer.is_some(), &stop), stop, installer) {
+            (AfterStop::WriteNoteAndInstall, StopOutcome::Saved(files), Some(installer)) => {
+                write_resume_note(&data_dir, files).await;
+                bridge.abort();
+                run_installer(&app, installer).await;
             }
-            Ok(Ok(())) => {}
+            (AfterStop::WarnSaveThenExit, ..) => {
+                warn_save_failed(&app).await;
+                bridge.abort();
+            }
+            _ => bridge.abort(),
         }
-        bridge.abort();
         app.exit(0);
     });
     trigger
 }
 
-/// Tells the user the last save failed. The dialog blocks, so it runs on a
-/// blocking thread.
+/// Saves the files to start again after the update. A failure is only logged:
+/// the update still goes ahead, and the files simply stay paused.
+async fn write_resume_note(data_dir: &Path, files: Vec<FileId>) {
+    let dir: PathBuf = data_dir.to_path_buf();
+    let saved =
+        tauri::async_runtime::spawn_blocking(move || save_resume_note(&dir, &files, unix_now()))
+            .await;
+    match saved {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => tracing::error!(%error, "the resume note was not saved"),
+        Err(error) => tracing::error!(%error, "the resume note task failed"),
+    }
+}
+
+/// Runs the installer on a blocking thread. If it comes back with an error,
+/// tells the user; the caller then exits the app.
+async fn run_installer(app: &AppHandle, installer: Installer) {
+    let outcome = tauri::async_runtime::spawn_blocking(installer).await;
+    let message: String = match outcome {
+        Ok(Ok(())) => return,
+        Ok(Err(message)) => message,
+        Err(error) => error.to_string(),
+    };
+    tracing::error!(%message, "the update could not be installed");
+    show_error(
+        app,
+        "The update could not be installed. FitGal-DL will close; start it again to keep using the current version.",
+    )
+    .await;
+}
+
+/// Tells the user the last save failed.
 async fn warn_save_failed(app: &AppHandle) {
+    show_error(
+        app,
+        "The download list could not be saved. Recent changes may be lost.",
+    )
+    .await;
+}
+
+/// Shows a blocking error dialog on a blocking thread.
+async fn show_error(app: &AppHandle, message: &'static str) {
     let app: AppHandle = app.clone();
     let shown = tauri::async_runtime::spawn_blocking(move || {
         app.dialog()
-            .message("The download list could not be saved. Recent changes may be lost.")
+            .message(message)
             .title("FitGal-DL")
             .kind(MessageDialogKind::Error)
             .blocking_show()
     })
     .await;
     if let Err(error) = shown {
-        tracing::warn!(%error, "the save-failed dialog did not run");
+        tracing::warn!(%error, "the error dialog did not run");
     }
 }
 
@@ -234,7 +368,8 @@ mod tests {
 
         let result = tokio::time::timeout(SHUTDOWN_CAP, stop_with(&queue, &library, worker)).await;
 
-        assert_eq!(result, Ok(Ok(())));
+        let interrupted = result.unwrap().unwrap();
+        assert_eq!(interrupted.len(), 1);
         assert!(dir.path().join(STATE_FILE).exists());
         assert!(launched.load(Ordering::SeqCst));
         assert!(closed.load(Ordering::SeqCst));
@@ -273,7 +408,37 @@ mod tests {
         trigger.request();
         drop(trigger);
 
-        assert_eq!(requests.recv().await, Some(()));
-        assert_eq!(requests.recv().await, None);
+        assert!(matches!(requests.recv().await, Some(ShutdownThen::Exit)));
+        assert!(requests.recv().await.is_none());
+    }
+
+    #[tokio::test]
+    async fn first_request_wins_exit_then_install() {
+        let (trigger, mut requests) = shutdown_channel();
+
+        trigger.request();
+        let accepted: bool = trigger.request_install(Box::new(|| Ok(())));
+        drop(trigger);
+
+        assert!(!accepted);
+        assert!(matches!(requests.recv().await, Some(ShutdownThen::Exit)));
+        assert!(requests.recv().await.is_none());
+    }
+
+    #[test]
+    fn after_stop_installs_only_after_a_clean_save() {
+        let saved = || StopOutcome::Saved(vec![]);
+        assert_eq!(after_stop(true, &saved()), AfterStop::WriteNoteAndInstall);
+        assert_eq!(
+            after_stop(true, &StopOutcome::SaveFailed),
+            AfterStop::WarnSaveThenExit
+        );
+        assert_eq!(after_stop(true, &StopOutcome::TimedOut), AfterStop::Exit);
+        assert_eq!(after_stop(true, &StopOutcome::OtherError), AfterStop::Exit);
+        assert_eq!(after_stop(false, &saved()), AfterStop::Exit);
+        assert_eq!(
+            after_stop(false, &StopOutcome::SaveFailed),
+            AfterStop::WarnSaveThenExit
+        );
     }
 }
