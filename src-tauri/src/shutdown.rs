@@ -61,7 +61,7 @@ async fn stop_with<L: BrowserLauncher>(
     library: &LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver<L>>,
 ) -> Result<(), QueueError> {
-    let result: Result<(), QueueError> = queue.shutdown().await;
+    let result: Result<(), QueueError> = queue.shutdown().await.map(|_interrupted| ());
     // The library goes after the queue: it only saves what it holds.
     if let Err(error) = library.shutdown().await {
         tracing::error!(%error, "the library did not shut down cleanly");

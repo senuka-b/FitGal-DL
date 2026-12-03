@@ -161,10 +161,14 @@ pub fn game_status(files: &[File]) -> GameStatus {
 
 /// The status a file has after the app restarts.
 ///
-/// Nothing may start by itself (FR-23), with one opt-in exception: in a
+/// Nothing may start by itself (FR-23), with two exceptions. In a
 /// *scheduled* game, an active, `Queued` or waiting file becomes
 /// `WaitingForSchedule`, and the queue starts it when the window is open.
 /// In any other game those statuses become `Paused`. Other statuses are kept.
+///
+/// The second exception (B16, FR-71) is not decided here: files that were
+/// running or queued at an update restart start again through the resume note
+/// (`store::resume_note`), after this function has paused them.
 pub fn status_after_restart(status: &FileStatus, scheduled: bool) -> FileStatus {
     let was_running_or_waiting: bool =
         status.is_active() || matches!(status, FileStatus::Queued | FileStatus::WaitingForSchedule);

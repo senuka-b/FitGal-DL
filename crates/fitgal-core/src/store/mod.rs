@@ -3,13 +3,15 @@
 //! - [`atomic`]: write a file so a crash leaves the old or the new content, never half.
 //! - [`state_file`]: the games and files (`state.json`).
 //! - [`settings`]: the user's settings (`settings.json`).
+//! - [`resume_note`]: files to start again after an update (`update-resume.json`).
 //!
-//! Both JSON files start with a `schema_version`. A file with a *newer*
+//! The state and settings files start with a `schema_version`. A file with a *newer*
 //! version is refused and never overwritten, so an older build cannot destroy
 //! data it does not understand.
 
 pub mod atomic;
 pub mod settings;
+pub mod resume_note;
 pub mod state_file;
 
 use std::path::PathBuf;
