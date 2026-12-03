@@ -941,45 +941,43 @@ fn delete_note(dir: &Path) {
     }
 }
 
-/// Cleans up after a move that a crash or a kill interrupted (spec 6.4).
+/// Decides what to clean up after a move that a crash or a kill interrupted
+/// (spec 6.4), and does the quick part of it.
 ///
 /// Reads and always deletes `move.json`, then:
 ///
 /// - phase `copying`, the game still stored at `from`: the copy at `to` is
-///   removed (only its contents when `to` existed before the move). If `from`
-///   is gone while `to` exists, `to` may be the only copy, so nothing is
-///   deleted.
-/// - the game stored at `to`: the old folder `from` is removed.
+///   removed here (only its contents when `to` existed before the move). If
+///   `from` is gone while `to` exists, `to` may be the only copy, so nothing
+///   is deleted.
+/// - the game stored at `to`: the old folder `from` has to go, which can take
+///   long, so its real path is returned for the caller to delete in the
+///   background (see [`Manager::remove_old_folder_in_background`]).
 /// - anything else (game removed, paths changed): nothing is touched.
 ///
-/// A folder the stored game points into is never deleted. Failures are
-/// logged (by folder name only) and never stop the start.
-pub(super) fn recover_interrupted_move(state_dir: &Path, games: &[Game]) {
-    let Some(note) = relocate::take_note(state_dir) else {
-        return;
-    };
+/// Deletions are checked on resolved paths (symlinks followed): nothing is
+/// deleted that contains or lies inside the stored game's folder or any
+/// other game's folder. A path that cannot be resolved is not deleted.
+/// Failures are logged (by folder name only) and never stop the start.
+pub(super) fn recover_interrupted_move(state_dir: &Path, games: &[Game]) -> Option<PathBuf> {
+    let note = relocate::take_note(state_dir)?;
     let Some(game) = games.iter().find(|game| game.id == note.game) else {
         tracing::info!("the move note names a game that is gone; nothing was touched");
-        return;
+        return None;
     };
     if game.folder == note.from && note.phase == NotePhase::Copying {
-        remove_unfinished_copy(&note, &game.folder);
+        remove_unfinished_copy(&note, game, games);
+        None
     } else if game.folder == note.to {
-        remove_old_copy(&note, &game.folder);
+        real_old_folder(&note, game, games)
     } else {
         tracing::info!("the move note no longer matches the game; nothing was touched");
+        None
     }
 }
 
-/// Removes the half-made copy at `note.to`; the game is stored at `stored`
-/// (`note.from`).
-fn remove_unfinished_copy(note: &MoveNote, stored: &Path) {
-    if nested(&note.to, stored) {
-        tracing::warn!(
-            "the interrupted move's target overlaps the game folder; nothing was removed"
-        );
-        return;
-    }
+/// Removes the half-made copy at `note.to`; `game` is stored at `note.from`.
+fn remove_unfinished_copy(note: &MoveNote, game: &Game, games: &[Game]) {
     match std::fs::symlink_metadata(&note.from) {
         Ok(_) => {}
         Err(error) if error.kind() == io::ErrorKind::NotFound => {
@@ -995,6 +993,10 @@ fn remove_unfinished_copy(note: &MoveNote, stored: &Path) {
             return;
         }
     }
+    match deletable(&note.to, game, games) {
+        Deletable::Yes(_) => {}
+        Deletable::Gone | Deletable::No => return,
+    }
     match relocate::remove_partial(&note.to, note.to_created) {
         Ok(()) => tracing::info!(
             folder = %relocate::folder_name(&note.to),
@@ -1008,28 +1010,91 @@ fn remove_unfinished_copy(note: &MoveNote, stored: &Path) {
     }
 }
 
-/// Removes the old folder `note.from` of a move that was saved; the game is
-/// stored at `stored` (`note.to`).
-fn remove_old_copy(note: &MoveNote, stored: &Path) {
-    if nested(&note.from, stored) {
-        tracing::warn!("the old folder overlaps the game folder; nothing was removed");
-        return;
+/// The real path of the old folder `note.from` of a saved move, if it may be
+/// deleted; `game` is stored at `note.to`.
+fn real_old_folder(note: &MoveNote, game: &Game, games: &[Game]) -> Option<PathBuf> {
+    match deletable(&note.from, game, games) {
+        Deletable::Yes(real) => Some(real),
+        Deletable::Gone | Deletable::No => None,
     }
-    match relocate::remove_old(&note.from) {
-        Ok(()) => tracing::info!(
-            folder = %relocate::folder_name(&note.from),
-            "removed the old folder of a saved move"
-        ),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-        Err(error) => tracing::warn!(
-            folder = %relocate::folder_name(&note.from),
-            kind = %error.kind(),
-            "could not remove the old folder of a saved move"
-        ),
+}
+
+/// Whether a folder named by the note may be deleted.
+enum Deletable {
+    /// It may; this is its resolved path.
+    Yes(PathBuf),
+    /// It is already gone.
+    Gone,
+    /// It may not (it overlaps a game's folder, or cannot be resolved);
+    /// this was logged.
+    No,
+}
+
+/// Resolves `target` (following symlinks) and checks it against the stored
+/// folder of `stored` and every other game's folder.
+fn deletable(target: &Path, stored: &Game, games: &[Game]) -> Deletable {
+    let name: String = relocate::folder_name(target);
+    let real: PathBuf = match target.canonicalize() {
+        Ok(real) => real,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Deletable::Gone,
+        Err(error) => {
+            tracing::warn!(folder = %name, kind = %error.kind(), "could not resolve a folder of an interrupted move; nothing was removed");
+            return Deletable::No;
+        }
+    };
+    let stored_real: PathBuf = match stored.folder.canonicalize() {
+        Ok(real) => real,
+        Err(error) => {
+            tracing::warn!(kind = %error.kind(), "could not resolve the game's folder; nothing was removed after an interrupted move");
+            return Deletable::No;
+        }
+    };
+    let others = games
+        .iter()
+        .filter(|other| other.id != stored.id)
+        .map(|other| other.folder.as_path());
+    if nested(&real, &stored_real) || overlaps_any(&real, others) {
+        tracing::warn!(folder = %name, "a folder of an interrupted move overlaps a game's folder; nothing was removed");
+        return Deletable::No;
     }
+    Deletable::Yes(real)
 }
 
 /// Whether one path is the other or lies inside it.
 fn nested(a: &Path, b: &Path) -> bool {
     a.starts_with(b) || b.starts_with(a)
+}
+
+impl<F> Manager<F>
+where
+    F: HttpFetcher + Clone + Send + Sync + 'static,
+{
+    /// Deletes the old folder of a recovered move on a blocking thread, so
+    /// the start does not wait for it. The folder is listed in `deleting`
+    /// until the delete reports back, so shutdown waits for it and no game
+    /// may take the folder meanwhile. `remove` does the deleting; the start
+    /// passes [`relocate::remove_old`], tests pass fakes.
+    pub(super) fn remove_old_folder_in_background(
+        &mut self,
+        old: PathBuf,
+        remove: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+    ) {
+        *self.deleting.entry(old.clone()).or_insert(0) += 1;
+        let done = self.deleted_sender.clone();
+        tokio::task::spawn_blocking(move || {
+            match remove(&old) {
+                Ok(()) => tracing::info!(
+                    folder = %relocate::folder_name(&old),
+                    "removed the old folder of a saved move"
+                ),
+                Err(error) => tracing::warn!(
+                    folder = %relocate::folder_name(&old),
+                    kind = %error.kind(),
+                    "could not remove the old folder of a saved move"
+                ),
+            }
+            // The manager only stops after every delete has reported.
+            let _ = done.send(old);
+        });
+    }
 }

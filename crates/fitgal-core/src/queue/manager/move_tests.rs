@@ -1547,20 +1547,208 @@ fn note_copying_with_missing_old_folder_keeps_the_copy() {
     assert!(!root.path().join(MOVE_NOTE).exists());
 }
 
-#[test]
-fn note_with_saved_folder_removes_the_old_copy() {
-    let root = tempfile::tempdir().unwrap();
+#[tokio::test]
+async fn note_with_saved_folder_removes_the_old_copy_in_the_background() {
+    let root = TempDir::new().unwrap();
     let old = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
     let to = root.path().join("elsewhere").join("a");
     copy_tree(&old.folder, &to);
     let game = game_at(to.clone(), "a", &[("a.rar", FileStatus::Paused)]);
     put_note(root.path(), &game, &old.folder, &to, true, NotePhase::Saved);
 
-    recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+    let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
 
+    assert_eq!(found, Some(old.folder.canonicalize().unwrap()));
+    assert!(old.folder.exists(), "the decision deletes nothing itself");
+    assert!(!root.path().join(MOVE_NOTE).exists());
+    let mut h = harness(root, vec![game]);
+    h.manager
+        .remove_old_folder_in_background(found.unwrap(), relocate::remove_old);
+    let done = timeout(WAIT, h.deleted.recv()).await.unwrap().unwrap();
+    h.manager.delete_finished(&done);
     assert!(!old.folder.exists());
     assert!(to.join("a.rar.part").exists());
+    assert!(h.manager.deleting.is_empty());
+}
+
+#[test]
+fn note_copying_with_game_stored_at_the_target_removes_the_old_copy() {
+    let root = tempfile::tempdir().unwrap();
+    let old = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    let to = root.path().join("elsewhere").join("a");
+    copy_tree(&old.folder, &to);
+    let game = game_at(to.clone(), "a", &[("a.rar", FileStatus::Paused)]);
+    put_note(
+        root.path(),
+        &game,
+        &old.folder,
+        &to,
+        true,
+        NotePhase::Copying,
+    );
+
+    let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert_eq!(found, Some(old.folder.canonicalize().unwrap()));
+    assert!(to.join("a.rar.part").exists());
     assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_saved_with_game_stored_at_the_old_folder_touches_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let game = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    let to = root.path().join("elsewhere").join("a");
+    copy_tree(&game.folder, &to);
+    put_note(
+        root.path(),
+        &game,
+        &game.folder,
+        &to,
+        true,
+        NotePhase::Saved,
+    );
+
+    let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert_eq!(found, None);
+    assert!(game.folder.join("a.rar.part").exists());
+    assert!(to.join("a.rar.part").exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_saved_with_old_folder_already_gone_deletes_nothing() {
+    let root = tempfile::tempdir().unwrap();
+    let to = root.path().join("elsewhere").join("a");
+    std::fs::create_dir_all(&to).unwrap();
+    let game = game_at(to.clone(), "a", &[("a.rar", FileStatus::Paused)]);
+    let from = root.path().join("games").join("a");
+    put_note(root.path(), &game, &from, &to, true, NotePhase::Saved);
+
+    let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert_eq!(found, None);
+    assert!(to.exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[test]
+fn note_saved_never_deletes_a_folder_around_the_stored_one() {
+    let root = tempfile::tempdir().unwrap();
+    let from = root.path().join("elsewhere");
+    let to = from.join("a");
+    std::fs::create_dir_all(&to).unwrap();
+    let game = game_at(to.clone(), "a", &[("a.rar", FileStatus::Paused)]);
+    put_note(root.path(), &game, &from, &to, true, NotePhase::Saved);
+
+    let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert_eq!(found, None);
+    assert!(to.exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn note_saved_with_old_folder_symlinked_to_the_stored_folder_keeps_it() {
+    let root = tempfile::tempdir().unwrap();
+    let to = root.path().join("elsewhere").join("a");
+    std::fs::create_dir_all(&to).unwrap();
+    std::fs::write(to.join("a.rar.part"), b"abc").unwrap();
+    let from = root.path().join("games").join("a");
+    std::fs::create_dir_all(from.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&to, &from).unwrap();
+    let game = game_at(to.clone(), "a", &[("a.rar", FileStatus::Paused)]);
+    put_note(root.path(), &game, &from, &to, true, NotePhase::Saved);
+
+    let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert_eq!(found, None);
+    assert!(to.join("a.rar.part").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn note_copying_with_target_under_a_symlink_into_the_stored_folder_keeps_it() {
+    let root = tempfile::tempdir().unwrap();
+    let game = make_game(root.path(), "a", &[("a.rar", FileStatus::Paused)]);
+    std::fs::create_dir_all(game.folder.join("inner")).unwrap();
+    let elsewhere = root.path().join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&game.folder, elsewhere.join("link")).unwrap();
+    let to = elsewhere.join("link").join("inner");
+    put_note(
+        root.path(),
+        &game,
+        &game.folder,
+        &to,
+        true,
+        NotePhase::Copying,
+    );
+
+    recover_interrupted_move(root.path(), std::slice::from_ref(&game));
+
+    assert!(game.folder.join("inner").exists());
+    assert!(game.folder.join("a.rar.part").exists());
+}
+
+#[test]
+fn note_never_deletes_a_folder_around_another_game() {
+    let root = tempfile::tempdir().unwrap();
+    let other = make_game(root.path(), "b", &[("b.rar", FileStatus::Paused)]);
+    let own = root.path().join("x").join("a");
+    std::fs::create_dir_all(&own).unwrap();
+    let game = game_at(own, "a", &[("a.rar", FileStatus::Paused)]);
+    let to = root.path().join("games");
+    put_note(
+        root.path(),
+        &game,
+        &game.folder,
+        &to,
+        true,
+        NotePhase::Copying,
+    );
+
+    recover_interrupted_move(root.path(), &[game.clone(), other.clone()]);
+
+    assert!(other.folder.join("b.rar.part").exists());
+    assert!(!root.path().join(MOVE_NOTE).exists());
+}
+
+#[tokio::test]
+async fn the_old_folder_delete_runs_in_the_background_and_shutdown_waits_for_it() {
+    let root = TempDir::new().unwrap();
+    let game = make_game(root.path(), "g", &[("a.rar", FileStatus::Paused)]);
+    let old = root.path().join("old").join("g");
+    let mut h = harness(root, vec![game]);
+    let (release, held) = std::sync::mpsc::channel::<()>();
+    let removed = Arc::new(AtomicBool::new(false));
+    let flag = Arc::clone(&removed);
+    h.manager
+        .remove_old_folder_in_background(old.clone(), move |_| {
+            held.recv().unwrap();
+            flag.store(true, Ordering::SeqCst);
+            Ok(())
+        });
+
+    assert!(h.manager.deleting.contains_key(&old));
+    assert!(matches!(
+        h.manager.check_folder_free(&old),
+        Err(AddError::FolderInUse)
+    ));
+    let live = h.spawn();
+    timeout(WAIT, live.queue.snapshot())
+        .await
+        .expect("the queue answers while the delete runs")
+        .unwrap();
+    assert!(!removed.load(Ordering::SeqCst));
+    release.send(()).unwrap();
+    timeout(WAIT, live.queue.shutdown())
+        .await
+        .expect("shutdown must not hang")
+        .unwrap();
+    assert!(removed.load(Ordering::SeqCst));
 }
 
 #[test]

@@ -120,7 +120,7 @@ where
         extract_target,
     } = config;
     let games: Vec<Game> = load_games(state_dir.clone()).await?;
-    recover_move(state_dir.clone(), games.clone()).await;
+    let old_folder: Option<PathBuf> = recover_move(state_dir.clone(), games.clone()).await;
 
     let (command_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let (events, _first_listener) = broadcast::channel(EVENT_CAPACITY);
@@ -160,6 +160,9 @@ where
         move_finished_sender,
         mover: Arc::new(crate::relocate::move_tree),
     };
+    if let Some(old_folder) = old_folder {
+        manager.remove_old_folder_in_background(old_folder, crate::relocate::remove_old);
+    }
     manager.discard_stale_staging();
     tokio::spawn(manager.run(
         commands,
@@ -182,12 +185,17 @@ async fn load_games(state_dir: PathBuf) -> Result<Vec<Game>, StoreError> {
 
 /// Cleans up after an interrupted folder move (see [`moving::recover_interrupted_move`])
 /// on a blocking thread. It only logs failures: a start never fails because of it.
-async fn recover_move(state_dir: PathBuf, games: Vec<Game>) {
+/// Returns the old folder to delete in the background, if there is one.
+async fn recover_move(state_dir: PathBuf, games: Vec<Game>) -> Option<PathBuf> {
     let result =
         tokio::task::spawn_blocking(move || moving::recover_interrupted_move(&state_dir, &games))
             .await;
-    if let Err(join_error) = result {
-        tracing::error!(error = %join_error, "recovering an interrupted move panicked");
+    match result {
+        Ok(old_folder) => old_folder,
+        Err(join_error) => {
+            tracing::error!(error = %join_error, "recovering an interrupted move panicked");
+            None
+        }
     }
 }
 
@@ -553,7 +561,8 @@ where
             .games
             .iter()
             .map(|game| game.folder.as_path())
-            .chain(self.move_folders());
+            .chain(self.move_folders())
+            .chain(self.deleting.keys().map(PathBuf::as_path));
         if overlaps_any(folder, used) {
             return Err(AddError::FolderInUse);
         }
