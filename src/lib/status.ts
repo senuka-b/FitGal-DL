@@ -307,6 +307,18 @@ export function activeFileCount(games: GameView[]): number {
   return games.reduce((sum, game) => sum + game.files.filter((file) => isActive(file.status)).length, 0);
 }
 
+/** Number of files an update restart interrupts and resumes: active, queued or waiting for the schedule (the backend's resume rule). */
+export function resumableFileCount(games: GameView[]): number {
+  return games.reduce(
+    (sum, game) =>
+      sum +
+      game.files.filter(
+        (file) => isActive(file.status) || file.status === "Queued" || file.status === "WaitingForSchedule",
+      ).length,
+    0,
+  );
+}
+
 /** Sum of all file speeds, in bytes per second. */
 export function totalSpeed(speeds: Speeds): number {
   return Object.values(speeds).reduce((sum, speed) => sum + speed, 0);

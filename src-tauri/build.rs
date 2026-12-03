@@ -55,6 +55,7 @@ const COMMANDS: &[&str] = &[
     "update_status",
     "download_update",
     "install_update",
+    "open_release_page",
 ];
 
 /// Where the built frontend goes, relative to this crate (`frontendDist` in

@@ -27,6 +27,9 @@ use crate::shutdown::{Installer, ShutdownTrigger};
 /// The event the page listens to; its payload is an [`UpdateView`].
 pub const UPDATE_EVENT: &str = "update-event";
 
+/// The page where every release can be downloaded by hand.
+pub const RELEASE_PAGE: &str = "https://github.com/senuka-b/FitGal-DL/releases/latest";
+
 /// The debug-only variable that replaces the update address.
 const ENDPOINT_VARIABLE: &str = "FITGAL_UPDATE_ENDPOINT";
 

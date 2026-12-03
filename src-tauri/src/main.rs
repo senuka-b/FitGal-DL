@@ -132,6 +132,7 @@ fn main() {
             commands::update_status,
             commands::download_update,
             commands::install_update,
+            commands::open_release_page,
         ])
         .build(tauri::generate_context!())
         .expect("the Tauri app should build")
