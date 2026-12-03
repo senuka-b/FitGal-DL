@@ -27,6 +27,17 @@ pub(crate) fn io_failure(path: &Path, e: io::Error) -> MoveFailure {
     }
 }
 
+/// A log-safe description of a failure: never a path.
+fn failure_label(e: &MoveFailure) -> String {
+    match e {
+        MoveFailure::Cancelled => "cancelled".to_owned(),
+        MoveFailure::Io { kind, .. } => format!("io error: {kind}"),
+        MoveFailure::VerifyFailed { .. } => "verify failed".to_owned(),
+        MoveFailure::Unsupported { .. } => "unsupported entry".to_owned(),
+        MoveFailure::NotEnoughSpace => "not enough space".to_owned(),
+    }
+}
+
 /// True when a failed `rename` should be retried as a copy: the folders are on
 /// different drives, or the source is a mount point.
 pub(crate) fn needs_copy(kind: io::ErrorKind) -> bool {
@@ -62,7 +73,7 @@ pub(crate) fn copy_with_cleanup(
 ) -> Result<(), MoveFailure> {
     let result: Result<(), MoveFailure> = copy_tree(from, to, cancel, on_progress);
     if let Err(e) = &result {
-        tracing::warn!(folder = %folder_name(to), error = %e, "copy failed, removing the partial copy");
+        tracing::warn!(folder = %folder_name(to), reason = %failure_label(e), "copy failed, removing the partial copy");
         if let Err(clean) = remove_partial(to, created) {
             tracing::warn!(folder = %folder_name(to), kind = %clean.kind(), "could not remove the partial copy");
         }
@@ -101,6 +112,9 @@ pub(crate) fn copy_tree(
     verify_sizes(from, to)?;
     for dir in copier.dirs.iter().rev() {
         sync_dir(dir).map_err(|e| io_failure(dir, e))?;
+    }
+    if let Some(parent) = to.parent() {
+        sync_dir(parent).map_err(|e| io_failure(parent, e))?;
     }
     copier.report();
     Ok(())
@@ -227,10 +241,13 @@ fn sync_dir(dir: &Path) -> io::Result<()> {
 /// differs from its parent's) only the contents go and the empty directory stays.
 pub fn remove_old(from: &Path) -> io::Result<()> {
     require_absolute(from)?;
-    if is_mount_point(from)? {
-        remove_contents(from)
+    // `from` may be a symlink to the real data; delete the data, not the link.
+    let real: PathBuf = fs::canonicalize(from)?;
+    require_absolute(&real)?;
+    if is_mount_point(&real)? {
+        remove_contents(&real)
     } else {
-        fs::remove_dir_all(from)
+        fs::remove_dir_all(&real)
     }
 }
 
@@ -443,6 +460,18 @@ mod tests {
         make_tree(&from);
         remove_old(&from).unwrap();
         assert!(!from.exists());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn remove_old_deletes_the_real_tree_behind_a_symlink() {
+        let dir = tempfile::tempdir().unwrap();
+        let real = dir.path().join("real");
+        make_tree(&real);
+        let link = dir.path().join("Game");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+        remove_old(&link).unwrap();
+        assert!(!real.exists());
     }
 
     #[test]
