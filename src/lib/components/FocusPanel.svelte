@@ -265,6 +265,7 @@
             {movingPercent === null ? "Moving…" : `Moving ${movingPercent}%`}
           </p>
           <p class="hint" title={game.moving.to}>to {game.moving.to}</p>
+          <button type="button" class="reopen" onclick={onMove}>Show progress</button>
         </div>
       {/if}
 
@@ -761,6 +762,15 @@
     .track::after {
       transition: none;
     }
+  }
+
+  .reopen {
+    align-self: flex-start;
+    padding: 0;
+    color: var(--text);
+    font-size: var(--fs-small);
+    text-decoration: underline;
+    text-underline-offset: 2px;
   }
 
   .moving {

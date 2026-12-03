@@ -302,6 +302,11 @@
 
   /** Asks for the folder to move a game into, then opens the confirmation. Nothing happens when the picker is dismissed. */
   function startMove(game: GameView): void {
+    // A move already running: reopen its dialog on the progress.
+    if (game.moving) {
+      moveRequest = { game: game.id, parent: parentOf(game.moving.to) };
+      return;
+    }
     if (!canMoveFolder(game, libraryStore.views[game.id]).ok) return;
     void run(async () => {
       const parent = await api.pickFolder(parentOf(game.folder));
