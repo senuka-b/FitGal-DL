@@ -26,6 +26,7 @@ use super::{
     ExtractError, ExtractFailure, ExtractJob, Extractor, Password, SetListing, ToolKind, ToolRef,
     Tools, find_tools_on_system,
 };
+use crate::host_env::use_host_env;
 
 /// How much of the end of an extraction's output is kept for `classify`.
 const OUTPUT_TAIL: usize = 64 * 1024;
@@ -150,6 +151,7 @@ async fn run_tool(
         return Err(ExtractError::cancelled());
     }
     let mut command = Command::new(&tool.path);
+    use_host_env(command.as_std_mut());
     command
         .args(&args)
         .stdin(Stdio::piped())
