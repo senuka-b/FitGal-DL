@@ -141,6 +141,14 @@ impl From<LibraryError> for AppError {
                 AppError::new("unknown_game", "The library does not know this game.")
             }
             LibraryError::Stopped => AppError::new("library_stopped", "The app is closing."),
+            LibraryError::Moving => AppError::new(
+                "game_moving",
+                "The game's folder is being moved. Try again when the move is over.",
+            ),
+            LibraryError::Busy => AppError::new(
+                "library_busy",
+                "The game is being checked, installed or played. Try again when it is done.",
+            ),
         }
     }
 }
@@ -317,6 +325,8 @@ mod tests {
     #[test]
     fn library_errors_map_to_their_kinds() {
         let cases: Vec<(LibraryError, &str)> = vec![
+            (LibraryError::Moving, "game_moving"),
+            (LibraryError::Busy, "library_busy"),
             (LibraryError::NotInstalled, "not_installed"),
             (LibraryError::NoExecutable, "no_executable"),
             (LibraryError::InvalidPath("x".into()), "invalid_path"),
