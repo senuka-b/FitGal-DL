@@ -118,6 +118,22 @@ pub enum LibraryAction {
     },
     /// Drop the game's library entry.
     Forget(GameId),
+    /// Point the game's library paths from the old folder to the new one.
+    Rebase {
+        /// The game.
+        game: GameId,
+        /// The folder before the move.
+        from: PathBuf,
+        /// The folder after the move.
+        to: PathBuf,
+    },
+    /// Lift the library's hold on the game: its move is over.
+    SetMoving {
+        /// The game.
+        game: GameId,
+        /// The new value of the flag.
+        moving: bool,
+    },
 }
 
 /// What the library should do after `event`. `previous` is the extraction
@@ -151,6 +167,38 @@ pub fn library_triggers(
             actions
         }
         QueueEvent::GameRemoved(id) => vec![LibraryAction::Forget(*id)],
+        QueueEvent::MoveFinished { game, from, to, .. } => vec![
+            LibraryAction::Rebase {
+                game: *game,
+                from: from.clone(),
+                to: to.clone(),
+            },
+            LibraryAction::SetMoving {
+                game: *game,
+                moving: false,
+            },
+        ],
+        QueueEvent::MoveFailed {
+            game,
+            from,
+            to,
+            left_at_target,
+            ..
+        } => {
+            let mut actions: Vec<LibraryAction> = Vec::new();
+            if *left_at_target {
+                actions.push(LibraryAction::Rebase {
+                    game: *game,
+                    from: from.clone(),
+                    to: to.clone(),
+                });
+            }
+            actions.push(LibraryAction::SetMoving {
+                game: *game,
+                moving: false,
+            });
+            actions
+        }
         _ => Vec::new(),
     }
 }
@@ -220,6 +268,8 @@ async fn send_actions(library: &LibraryHandle, actions: Vec<LibraryAction>) {
             LibraryAction::Probe { game, folder, name } => library.probe(game, folder, name).await,
             LibraryAction::Verify { game, folder } => library.verify(game, folder).await,
             LibraryAction::Forget(game) => library.forget(game).await,
+            LibraryAction::Rebase { game, from, to } => library.rebase_paths(game, from, to).await,
+            LibraryAction::SetMoving { game, moving } => library.set_moving(game, moving).await,
         };
         if let Err(error) = result {
             tracing::warn!(%error, "could not tell the library about a queue change");
@@ -562,6 +612,64 @@ mod tests {
         assert_eq!(
             library_triggers(Some(&done()), &QueueEvent::GameRemoved(id), false),
             vec![LibraryAction::Forget(id)]
+        );
+    }
+
+    #[test]
+    fn a_finished_move_rebases_the_library_then_clears_the_flag() {
+        let id = GameId::new();
+        let event = QueueEvent::MoveFinished {
+            game: id,
+            from: PathBuf::from("/a/g"),
+            to: PathBuf::from("/b/g"),
+            warning: None,
+        };
+
+        assert_eq!(
+            library_triggers(None, &event, false),
+            vec![
+                LibraryAction::Rebase {
+                    game: id,
+                    from: PathBuf::from("/a/g"),
+                    to: PathBuf::from("/b/g"),
+                },
+                LibraryAction::SetMoving {
+                    game: id,
+                    moving: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_move_clears_the_flag_and_rebases_only_if_left_at_the_target() {
+        let id = GameId::new();
+        let failed = |left_at_target: bool| QueueEvent::MoveFailed {
+            game: id,
+            from: PathBuf::from("/a/g"),
+            to: PathBuf::from("/b/g"),
+            left_at_target,
+            reason: "no".to_string(),
+        };
+        let clear = LibraryAction::SetMoving {
+            game: id,
+            moving: false,
+        };
+
+        assert_eq!(
+            library_triggers(None, &failed(false), false),
+            vec![clear.clone()]
+        );
+        assert_eq!(
+            library_triggers(None, &failed(true), false),
+            vec![
+                LibraryAction::Rebase {
+                    game: id,
+                    from: PathBuf::from("/a/g"),
+                    to: PathBuf::from("/b/g"),
+                },
+                clear,
+            ]
         );
     }
 

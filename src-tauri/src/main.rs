@@ -128,6 +128,8 @@ fn main() {
             commands::scan_folder,
             commands::game_folder_for_exe,
             commands::path_kinds,
+            commands::move_game_folder,
+            commands::cancel_move,
             commands::steam_lookup,
             commands::update_status,
             commands::download_update,

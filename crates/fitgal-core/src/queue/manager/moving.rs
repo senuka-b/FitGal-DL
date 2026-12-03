@@ -531,7 +531,7 @@ where
                     kind = %error.kind(),
                     "could not move a folder back after a failed save; the game keeps the new folder"
                 );
-                self.finish_failed(NOT_RESTORED.to_string());
+                self.end_failed(NOT_RESTORED.to_string(), true);
             }
         }
     }
@@ -646,11 +646,20 @@ where
 
     /// The move did not complete: tell the listeners, then start the files again.
     fn finish_failed(&mut self, reason: String) {
+        self.end_failed(reason, false);
+    }
+
+    /// Ends a failed move. `left_at_target` is true only when the folder
+    /// stays at the new place because it could not be moved back.
+    fn end_failed(&mut self, reason: String, left_at_target: bool) {
         let Some(moving) = self.moving.take() else {
             return;
         };
         self.emit(QueueEvent::MoveFailed {
             game: moving.game,
+            from: moving.from,
+            to: moving.to,
+            left_at_target,
             reason,
         });
         self.after_move(moving.game, &moving.resume, moving.done_at_start);

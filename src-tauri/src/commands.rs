@@ -18,9 +18,10 @@ use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
 use fitgal_core::queue::{
-    AddedLinks, BulkAction, FileId, GameId, GameView, Origin, QueueHandle, QueueSnapshot,
-    Selection, Target,
+    AddedLinks, BulkAction, FileId, GameId, GameView, MoveError, Origin, QueueError, QueueHandle,
+    QueueSnapshot, Selection, Target,
 };
+use fitgal_core::relocate;
 use fitgal_core::steam::{self, SteamMatch};
 use fitgal_core::store::Settings;
 use fitgal_core::trust::check_page_trusted;
@@ -981,6 +982,59 @@ async fn used_folders(
     Ok(folders)
 }
 
+/// The install folders of every game in `library` except `game`'s own.
+fn used_folders_except(game: GameId, library: &[LibraryView]) -> Vec<PathBuf> {
+    library
+        .iter()
+        .filter(|view| view.game != game)
+        .filter_map(|view| view.install_folder.clone())
+        .collect()
+}
+
+/// Whether `to` equals, contains or sits inside the install folder of a game
+/// other than `game`. The queue checks the other games' download folders.
+fn overlaps_library(to: &Path, game: GameId, library: &[LibraryView]) -> bool {
+    overlaps_any(to, &used_folders_except(game, library))
+}
+
+/// Moves a game's folder into `parent` (the folder keeps its name). It
+/// returns once the move has started; the end arrives as a `MoveFinished` or
+/// `MoveFailed` queue event. The library is told first, so the game cannot
+/// be checked, set up or played meanwhile.
+#[tauri::command]
+pub async fn move_game_folder(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    parent: PathBuf,
+) -> Result<(), AppError> {
+    require_full_path(&parent)?;
+    let game: GameView = find_game(&state, game_id).await?;
+    let Some(to) = relocate::target_for(&game.folder, &parent) else {
+        return Err(AppError::new(
+            "invalid_path",
+            "This game's folder has no name to keep, so it cannot be moved.",
+        ));
+    };
+    let library: Vec<LibraryView> = state.library.snapshot().await?;
+    if overlaps_library(&to, game_id, &library) {
+        return Err(QueueError::Move(MoveError::FolderInUse).into());
+    }
+    state.library.set_moving(game_id, true).await?;
+    if let Err(error) = state.queue.move_game(game_id, parent).await {
+        if let Err(library_error) = state.library.set_moving(game_id, false).await {
+            tracing::warn!(error = %library_error, "could not lift the move hold in the library");
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Cancels the game's running move. The end arrives as a `MoveFailed` event.
+#[tauri::command]
+pub async fn cancel_move(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
+    Ok(state.queue.cancel_move(game_id).await?)
+}
+
 /// Scans `root` for games and marks the ones whose folder overlaps one of
 /// `game_folders` (equal, containing or inside). Reads the disk.
 fn scan_with_known(root: &Path, game_folders: &[PathBuf]) -> Vec<ScanCandidate> {
@@ -1155,6 +1209,58 @@ pub async fn steam_lookup(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A library entry for `game` installed in `folder`.
+    fn installed(game: GameId, folder: &str) -> LibraryView {
+        LibraryView {
+            game,
+            install: fitgal_core::library::Install::Installed,
+            install_folder: Some(PathBuf::from(folder)),
+            executable: None,
+            executable_chosen: false,
+            has_cover: false,
+            play_seconds: 0,
+            last_played: None,
+            playing: false,
+            repack: None,
+            candidates: Vec::new(),
+            last_error: None,
+            launch: Default::default(),
+        }
+    }
+
+    #[test]
+    fn used_folders_except_drops_own_install_folder() {
+        let (mine, other) = (GameId::new(), GameId::new());
+        let library = vec![
+            installed(mine, "/games/mine"),
+            installed(other, "/games/other"),
+        ];
+
+        assert_eq!(
+            used_folders_except(mine, &library),
+            vec![PathBuf::from("/games/other")]
+        );
+    }
+
+    #[test]
+    fn move_refused_when_target_overlaps_a_library_install_folder() {
+        let (mine, other) = (GameId::new(), GameId::new());
+        let library = vec![
+            installed(mine, "/games/mine"),
+            installed(other, "/games/other"),
+        ];
+
+        assert!(overlaps_library(Path::new("/games/other"), mine, &library));
+        assert!(overlaps_library(
+            Path::new("/games/other/inner"),
+            mine,
+            &library
+        ));
+        assert!(overlaps_library(Path::new("/games"), mine, &library));
+        assert!(!overlaps_library(Path::new("/games/mine"), mine, &library));
+        assert!(!overlaps_library(Path::new("/elsewhere/x"), mine, &library));
+    }
 
     #[test]
     fn empty_name_relative_folder_and_bad_link_are_refused() {

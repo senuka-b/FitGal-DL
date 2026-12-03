@@ -1,0 +1,11 @@
+# Automatically generated - DO NOT EDIT!
+
+[[permission]]
+identifier = "allow-cancel-move"
+description = "Enables the cancel_move command without any pre-configured scope."
+commands.allow = ["cancel_move"]
+
+[[permission]]
+identifier = "deny-cancel-move"
+description = "Denies the cancel_move command without any pre-configured scope."
+commands.deny = ["cancel_move"]

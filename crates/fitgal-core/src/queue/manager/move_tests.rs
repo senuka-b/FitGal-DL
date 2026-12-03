@@ -457,6 +457,7 @@ fn failure_reason(events: &[QueueEvent], game: GameId) -> String {
             QueueEvent::MoveFailed {
                 game: failed,
                 reason,
+                ..
             } if *failed == game => Some(reason.clone()),
             _ => None,
         })
@@ -1131,7 +1132,18 @@ async fn save_failure_after_a_rename_moves_the_folder_back() {
     h.manager.move_game(id, parent.clone()).await.unwrap();
     h.finish_move().await;
 
-    let reason = failure_reason(&h.drain_events(), id);
+    let events = h.drain_events();
+    let reason = failure_reason(&events, id);
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            QueueEvent::MoveFailed {
+                left_at_target: false,
+                ..
+            }
+        )),
+        "{events:?}"
+    );
     assert!(reason.contains("could not be saved"), "{reason}");
     assert_eq!(h.game(id).folder, from);
     assert_eq!(std::fs::read(from.join("a.rar.part")).unwrap(), b"abc");
@@ -1153,8 +1165,15 @@ async fn a_failed_move_back_keeps_the_new_folder_and_deletes_nothing() {
     h.manager.move_game(id, parent).await.unwrap();
     h.finish_move().await;
 
-    let reason = failure_reason(&h.drain_events(), id);
+    let events = h.drain_events();
+    let reason = failure_reason(&events, id);
     assert!(reason.contains("could not be moved back"), "{reason}");
+    assert!(
+        events.iter().any(|event| matches!(event,
+            QueueEvent::MoveFailed { from: f, to: t, left_at_target: true, .. }
+                if *f == from && *t == to)),
+        "{events:?}"
+    );
     assert_eq!(h.game(id).folder, to, "the game follows its data");
     assert_eq!(std::fs::read(to.join("a.rar.part")).unwrap(), b"abc");
     assert_eq!(std::fs::read(from.join("intruder.txt")).unwrap(), b"new");

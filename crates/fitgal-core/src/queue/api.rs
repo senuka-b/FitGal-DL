@@ -403,11 +403,18 @@ pub enum QueueEvent {
         warning: Option<String>,
     },
     /// A move did not complete: it was cancelled, refused at the last check
-    /// or failed. The game stays in its old folder, except when the reason
-    /// says the folder could not be moved back. A `GameChanged` follows.
+    /// or failed. The game stays in its old folder, except when
+    /// `left_at_target` is set. A `GameChanged` follows.
     MoveFailed {
         /// The game that did not move.
         game: GameId,
+        /// The folder before the move.
+        from: PathBuf,
+        /// The folder the move was going to.
+        to: PathBuf,
+        /// True if the folder could not be moved back, so the game keeps
+        /// the new folder (`to`) and its data is there.
+        left_at_target: bool,
         /// Why, in plain words.
         reason: String,
     },
