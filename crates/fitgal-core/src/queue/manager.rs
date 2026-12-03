@@ -126,6 +126,7 @@ where
         dirty: false,
         shutting_down: false,
         shutdown_replies: Vec::new(),
+        interrupted: Vec::new(),
         save_counter,
         window: schedule.clamped(),
         clock,
@@ -235,7 +236,10 @@ struct Manager<F> {
     /// True if the state changed since the last successful save.
     dirty: bool,
     shutting_down: bool,
-    shutdown_replies: Vec<oneshot::Sender<Result<(), QueueError>>>,
+    shutdown_replies: Vec<oneshot::Sender<Result<Vec<FileId>, QueueError>>>,
+    /// Files of unscheduled games that were running or queued when the
+    /// shutdown began; every `Shutdown` is answered with this list.
+    interrupted: Vec<FileId>,
     /// The daily download window (kept in memory; the settings file owns it).
     window: Schedule,
     /// Where the window rules read the local time from.
@@ -1054,12 +1058,16 @@ where
     /// file is deferred (it ends as `WaitingForSchedule`) and a queued or
     /// waiting file becomes (or stays) `WaitingForSchedule`, so the file is saved as waiting and
     /// starts by itself in the next window (the opt-in exception to FR-23).
-    fn begin_shutdown(&mut self, reply: Option<oneshot::Sender<Result<(), QueueError>>>) {
+    ///
+    /// Before anything is paused, the running and queued files of unscheduled
+    /// games are remembered in `interrupted`, for the update resume note.
+    fn begin_shutdown(&mut self, reply: Option<oneshot::Sender<Result<Vec<FileId>, QueueError>>>) {
         self.shutdown_replies.extend(reply);
         if self.shutting_down {
             return;
         }
         self.shutting_down = true;
+        self.interrupted = self.unscheduled_running_or_queued();
         self.cancel_all_extractions();
         for id in self.file_ids(Target::All) {
             let scheduled: bool = self.find_file(id).is_some_and(|(game, _)| game.scheduled);
@@ -1080,14 +1088,25 @@ where
     /// Saves for the last time and answers every `Shutdown`, with an error if
     /// the save failed.
     async fn finish_shutdown(&mut self) {
-        let result: Result<(), QueueError> = if self.save().await {
-            Ok(())
+        let result: Result<Vec<FileId>, QueueError> = if self.save().await {
+            Ok(self.interrupted.clone())
         } else {
             Err(QueueError::SaveFailed)
         };
         for reply in self.shutdown_replies.drain(..) {
             let _ = reply.send(result.clone());
         }
+    }
+
+    /// The files of unscheduled games that are running or `Queued` right now.
+    fn unscheduled_running_or_queued(&self) -> Vec<FileId> {
+        self.games
+            .iter()
+            .filter(|game| !game.scheduled)
+            .flat_map(|game| game.files.iter())
+            .filter(|file| file.status.is_active() || file.status == FileStatus::Queued)
+            .map(|file| file.id)
+            .collect()
     }
 
     // ----- stopping and finishing downloads -----
@@ -1840,6 +1859,7 @@ mod tests {
             dirty: false,
             shutting_down: false,
             shutdown_replies: Vec::new(),
+            interrupted: Vec::new(),
             save_counter: None,
             window: Schedule::default(),
             clock: Arc::new(SystemClock),

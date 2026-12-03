@@ -5,7 +5,7 @@
   import { flushSync, onMount, untrack } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import * as api from "./lib/api";
-  import type { FileView, GameId, GameView, Schedule } from "./lib/api";
+  import type { FileView, GameId, GameView, Schedule, UpdateView } from "./lib/api";
   import { gameAccent } from "./lib/color";
   import { focusPlace, shortcutFor } from "./lib/keys";
   import { dropTarget } from "./lib/localAdd";
@@ -15,7 +15,7 @@
   import { isLocal } from "./lib/library";
   import { pickSelection } from "./lib/selection";
   import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
-  import { activeFileCount, primaryAction, showDeleteSwitch, totalSpeed } from "./lib/status";
+  import { activeFileCount, primaryAction, resumableFileCount, showDeleteSwitch, totalSpeed } from "./lib/status";
   import { gameBulk, linkCopyText, linksText } from "./lib/checks";
   import { menuItems } from "./lib/menus";
   import type { PaletteGame, PaletteItem } from "./lib/palette";
@@ -39,6 +39,7 @@
   import RemoveDialog from "./lib/components/RemoveDialog.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
+  import UpdateDialog from "./lib/components/UpdateDialog.svelte";
 
   let errorText = $state("");
   let pasteOpen = $state(false);
@@ -71,6 +72,11 @@
   let now: Date = $state(new Date());
   const opensAt = $derived(opensAtText(schedule, now));
   let removeRequest: RemoveRequest | null = $state(null);
+  /** The update as the backend last reported it; null before the first answer. */
+  let update: UpdateView | null = $state(null);
+  let updateOpen = $state(false);
+  /** The dialog opens by itself once per start, when an update is first found. */
+  let offered = false;
 
   let selectedId: GameId | null = $state(null);
   /** A game just added; it is selected as soon as it appears in the list. */
@@ -104,8 +110,20 @@
     }
   };
 
+  /** Takes the backend's update state; opens the dialog the first time one is found, and while installing. */
+  function applyUpdate(next: UpdateView): void {
+    update = next;
+    if (next.state === "available" && !offered) {
+      offered = true;
+      updateOpen = true;
+    } else if (next.state === "installing") {
+      updateOpen = true;
+    }
+  }
+
   onMount(() => {
     let stopLibrary = () => {};
+    let stopUpdate = () => {};
     let stopDrop = () => {};
     let gone = false;
     void startLibrary(showError).then((stop) => (stopLibrary = stop));
@@ -114,6 +132,25 @@
       (loaded) => (schedule = loaded.schedule),
       (error) => showError(error),
     );
+    // Listen first, then ask: the check may finish before the listener is attached.
+    // A reply that arrives after an event is older than it, so it is dropped.
+    let eventSeen = false;
+    api
+      .onUpdateEvent((next) => {
+        eventSeen = true;
+        applyUpdate(next);
+      })
+      .then(
+        (stop) => {
+          if (gone) stop();
+          else stopUpdate = stop;
+          return api.updateStatus().then((reply) => {
+            if (!eventSeen) applyUpdate(reply);
+          });
+        },
+        (error) => showError(error),
+      )
+      .catch((error) => showError(error));
     // Dropping a program or folder on the window opens the add-existing-game dialog; other drops are ignored.
     getCurrentWebview()
       .onDragDropEvent((event) => {
@@ -143,6 +180,7 @@
     return () => {
       gone = true;
       clearInterval(clock);
+      stopUpdate();
       stopLibrary();
       stopDrop();
       queue.disconnect();
@@ -614,6 +652,8 @@
         settingsOpen={view === "settings"}
         onToggleSettings={toggleSettings}
         onSearch={() => (paletteOpen = true)}
+        {update}
+        onUpdate={() => (updateOpen = true)}
       />
       {#if errorText}
         <ErrorStrip message={errorText} onDismiss={() => (errorText = "")} />
@@ -668,6 +708,16 @@
   />
 
   <AddLocalDialog open={localOpen} start={localStart} onClose={() => (localOpen = false)} />
+
+  {#if update}
+    <UpdateDialog
+      open={updateOpen}
+      view={update}
+      resumable={resumableFileCount(queue.games)}
+      {run}
+      onClose={() => (updateOpen = false)}
+    />
+  {/if}
 
   <RemoveDialog
     request={removeRequest}

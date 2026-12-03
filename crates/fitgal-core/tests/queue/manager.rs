@@ -1871,6 +1871,61 @@ async fn shutdown_saves_running_and_queued_files_of_an_unscheduled_game_as_pause
 }
 
 #[tokio::test]
+async fn shutdown_reports_only_unscheduled_running_or_queued() {
+    let dir = TempDir::new().unwrap();
+    let clock = at_one_am();
+    let folder = game_dir(dir.path(), "g");
+    let fetcher = FakeFetcher::new()
+        .script("done.rar", vec![serve(10)])
+        .script("failed.rar", vec![Behavior::Status(403)])
+        .script("down.rar", vec![stall(100)]);
+    let rig = start_queue_configured(
+        &state_dir(&dir),
+        fetcher,
+        quick_retry(),
+        None,
+        1,
+        daily_window(0, 5),
+        Arc::new(clock.clone()),
+    )
+    .await;
+    add_game(
+        &rig.queue,
+        &folder,
+        &["done.rar", "failed.rar", "down.rar", "queued.rar", "paused.rar"],
+    )
+    .await;
+    add_scheduled_game(&rig.queue, &game_dir(dir.path(), "s"), &["sched.rar"]).await;
+    rig.queue.start(Target::All).await.unwrap();
+    wait_for_part(&folder.join("down.rar.part"), 40).await;
+    let snapshot = wait_until(&rig.queue, "everything settled", |snapshot| {
+        status_of(snapshot, "done.rar") == FileStatus::Done
+            && matches!(status_of(snapshot, "failed.rar"), FileStatus::Failed(_))
+            && status_of(snapshot, "queued.rar") == FileStatus::Queued
+            && status_of(snapshot, "paused.rar") == FileStatus::Queued
+            && status_of(snapshot, "sched.rar") == FileStatus::Queued
+    })
+    .await;
+    rig.queue
+        .pause(Target::File(id_of(&snapshot, "paused.rar")))
+        .await
+        .unwrap();
+
+    let interrupted = rig.queue.shutdown().await.unwrap();
+
+    let expected: std::collections::HashSet<FileId> = [
+        id_of(&snapshot, "down.rar"),
+        id_of(&snapshot, "queued.rar"),
+    ]
+    .into();
+    assert_eq!(interrupted.len(), 2);
+    assert_eq!(
+        interrupted.into_iter().collect::<std::collections::HashSet<_>>(),
+        expected
+    );
+}
+
+#[tokio::test]
 async fn redownloading_a_scheduled_file_outside_the_window_ends_waiting_from_byte_zero() {
     let dir = TempDir::new().unwrap();
     let folder = game_dir(dir.path(), "g");

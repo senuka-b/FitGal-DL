@@ -258,6 +258,7 @@ fn harness(files: &[(&str, FileStatus)], auto_extract: bool) -> Harness {
         dirty: false,
         shutting_down: false,
         shutdown_replies: Vec::new(),
+        interrupted: Vec::new(),
         save_counter: None,
         window: Schedule::default(),
         clock: Arc::new(SystemClock),

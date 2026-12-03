@@ -437,6 +437,32 @@ export const setSettings = (settings: Settings): Promise<Settings> =>
 export const openFolder = (gameId: GameId): Promise<void> => invoke("open_folder", { gameId });
 export const showBrowser = (): Promise<void> => invoke("show_browser");
 
+/** `UpdatePhase`, camelCase. */
+export type UpdateState = "none" | "available" | "downloading" | "ready" | "failed" | "installing";
+
+/** `UpdateView` (camelCase): where the update is. `notes` comes from the network; show it as plain text. */
+export interface UpdateView {
+  state: UpdateState;
+  version: string | null;
+  notes: string | null;
+  /** `inPlace`: the app installs it itself; `manual`: the user installs it by hand. */
+  kind: "inPlace" | "manual";
+  received: number;
+  total: number | null;
+  message: string | null;
+}
+
+/** Listens to `update-event`; resolves to a function that stops listening. */
+export function onUpdateEvent(handler: (view: UpdateView) => void): Promise<() => void> {
+  return listen<UpdateView>("update-event", (message) => handler(message.payload));
+}
+
+export const updateStatus = (): Promise<UpdateView> => invoke("update_status");
+export const downloadUpdate = (): Promise<void> => invoke("download_update");
+export const installUpdate = (): Promise<void> => invoke("install_update");
+/** Opens the fixed releases page in the browser; the backend owns the address. */
+export const openReleasePage = (): Promise<void> => invoke("open_release_page");
+
 /** `Install`: internally tagged by `state`, snake_case. */
 export type Install =
   | { state: "not_checked" }

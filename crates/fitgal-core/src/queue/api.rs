@@ -192,7 +192,9 @@ pub enum Command {
     Snapshot(oneshot::Sender<QueueSnapshot>),
     /// Pause everything, wait for the tasks to stop, save and stop the manager.
     /// Other commands sent after this are ignored; `Snapshot` is still answered.
-    Shutdown(oneshot::Sender<Result<(), QueueError>>),
+    /// The answer lists the files that were running or queued in unscheduled
+    /// games when the shutdown began.
+    Shutdown(oneshot::Sender<Result<Vec<FileId>, QueueError>>),
 }
 
 /// Why a game was not added.
@@ -636,7 +638,11 @@ impl QueueHandle {
 
     /// Pauses everything, saves, and stops the manager. Returns once the state
     /// is on disk, or [`QueueError::SaveFailed`] if the final save failed.
-    pub async fn shutdown(&self) -> Result<(), QueueError> {
+    ///
+    /// On success it lists the files that were running or queued in
+    /// unscheduled games just before they were paused. The updater saves them
+    /// in the resume note so they start again after the restart.
+    pub async fn shutdown(&self) -> Result<Vec<FileId>, QueueError> {
         let (reply, answer) = oneshot::channel();
         self.send(Command::Shutdown(reply)).await?;
         answer.await.map_err(|_| QueueError::Stopped)?

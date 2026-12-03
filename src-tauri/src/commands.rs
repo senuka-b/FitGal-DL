@@ -32,6 +32,7 @@ use url::Url;
 use crate::error::AppError;
 use crate::settings::download_root;
 use crate::state::AppState;
+use crate::updater::{RELEASE_PAGE, UpdateView};
 
 /// What `parse_links` returns: the parsed rows, the games they make and a
 /// folder to suggest.
@@ -564,6 +565,37 @@ pub async fn open_folder(
 pub async fn show_browser(state: State<'_, AppState>) -> Result<(), AppError> {
     state.window.show();
     Ok(())
+}
+
+/// The update state: what was found, the download progress, or why it failed.
+#[tauri::command]
+pub async fn update_status(state: State<'_, AppState>) -> Result<UpdateView, String> {
+    state.updater.status().await
+}
+
+/// Starts downloading the update that was found. Refused when there is none,
+/// when one is already downloading, or when this install cannot update itself.
+#[tauri::command]
+pub async fn download_update(state: State<'_, AppState>) -> Result<(), String> {
+    state.updater.download().await
+}
+
+/// Closes the app cleanly, installs the downloaded update and starts it again.
+#[tauri::command]
+pub async fn install_update(state: State<'_, AppState>) -> Result<(), String> {
+    state.updater.install().await
+}
+
+/// Opens the releases page in the browser, for an install that cannot update
+/// itself. The address is fixed here; the webview never names one.
+#[tauri::command]
+pub async fn open_release_page(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(RELEASE_PAGE, None::<&str>)
+        .map_err(|error| {
+            tracing::warn!(%error, "could not open the release page");
+            format!("The download page could not be opened: {error}.")
+        })
 }
 
 /// The game with `id` as the queue holds it, or `unknown_game`.

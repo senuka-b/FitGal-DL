@@ -52,6 +52,10 @@ const COMMANDS: &[&str] = &[
     "game_folder_for_exe",
     "path_kinds",
     "steam_lookup",
+    "update_status",
+    "download_update",
+    "install_update",
+    "open_release_page",
 ];
 
 /// Where the built frontend goes, relative to this crate (`frontendDist` in

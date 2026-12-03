@@ -1,12 +1,15 @@
 <!-- Top bar of the main area: the My games and Browse FitGirl tabs on the left;
-     on the right the global speed, active file count, pause and resume all, the
-     Settings toggle and the search field look-alike that opens the palette. -->
+     on the right the global speed, active file count, the UPDATE mark while an
+     update is known, pause and resume all, the Settings toggle and the search
+     field look-alike that opens the palette. -->
 <script lang="ts">
   import * as api from "../api";
   import { formatSpeed } from "../format";
   import { activeTab, type View } from "../nav";
   import { onMac } from "../platform";
   import { tooltip } from "../tooltip";
+  import type { UpdateView } from "../api";
+  import { updateMarkText } from "../update";
   import type { Run } from "../ui";
 
   interface Props {
@@ -20,9 +23,13 @@
     settingsOpen: boolean;
     onToggleSettings: () => void;
     onSearch: () => void;
+    /** The update, or null before the first answer. The mark shows for any state but `none`. */
+    update: UpdateView | null;
+    /** Reopens the update dialog. */
+    onUpdate: () => void;
   }
 
-  let { view, onGames, onBrowse, speed, activeFiles, run, settingsOpen, onToggleSettings, onSearch }: Props = $props();
+  let { view, onGames, onBrowse, speed, activeFiles, run, settingsOpen, onToggleSettings, onSearch, update, onUpdate }: Props = $props();
   const tab = $derived(activeTab(view));
 </script>
 
@@ -48,6 +55,11 @@
       <span class="active num">{activeFiles} active</span>
     </div>
     <div class="actions">
+    {#if update && update.state !== "none"}
+      <button type="button" class="update num" onclick={onUpdate}>
+        {updateMarkText(update)}
+      </button>
+    {/if}
     <button type="button" aria-label="Pause all" use:tooltip={"Pause all"} onclick={() => run(() => api.pause("all"))}>
       <svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">
         <rect x="3.5" y="3" width="3" height="10" fill="currentColor" />
@@ -144,6 +156,13 @@
   .actions button[aria-pressed="true"] {
     color: var(--text);
     border-color: var(--game);
+  }
+
+  .actions button.update {
+    border-color: var(--text-muted);
+    color: var(--text);
+    font-weight: 600;
+    letter-spacing: 0.06em;
   }
 
   .actions button svg {
