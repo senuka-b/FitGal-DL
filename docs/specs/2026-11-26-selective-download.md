@@ -17,9 +17,9 @@ Before anything is added to the queue, the user sees every file of the batch on 
 
 **Non-goals**
 - File sizes. They are not known without a network request, and the app makes none at add time (FR-2a). No size column.
-- Changing a game's files after it was added (existing per-file remove covers that).
+- Changing a game's files after it was added (existing per-file remove covers that). (reversed by FR-73, 2026-12-04)
 - A backend change. `add_game` already takes a list of links.
-- Remembering the selection between dialog sessions.
+- Remembering the selection between dialog sessions. (reversed by FR-73, 2026-12-04)
 
 **Anti-goals**
 - A screen the user must click through when there is nothing to choose: one accepted file in one game is added at once, as before.
