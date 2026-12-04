@@ -300,7 +300,10 @@ describe("Queue", () => {
     await tick();
     fake.pending[0].resolve(snap([game("g1", [])]));
     await connecting;
-    fake.emit({ MoveFinished: { game: "g1", from: "/a", to: "/b", warning: "old copy left" } });
+    fake.emit({ MoveFinished: { game: "g1", from: "/a", from_real: null, to: "/b" } });
+    expect(queue.lastMove.g1).toEqual({ ok: true, from: "/a", to: "/b", warning: null });
+    // The old copy is deleted after the move has ended; a failure comes as its own event.
+    fake.emit({ MoveOldCopyLeft: { game: "g1", from: "/a", to: "/b", warning: "old copy left" } });
     expect(queue.lastMove.g1).toEqual({ ok: true, from: "/a", to: "/b", warning: "old copy left" });
     fake.emit({ MoveFailed: { game: "g1", from: "/a", left_at_target: true, reason: "no space" } });
     expect(queue.lastMove.g1).toEqual({ ok: false, from: "/a", leftAtTarget: true, reason: "no space" });

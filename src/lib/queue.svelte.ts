@@ -156,7 +156,10 @@ export class Queue {
       const game = this.games.find((candidate) => candidate.id === id);
       if (game?.moving) game.moving = { to: game.moving.to, bytes_done, bytes_total };
     } else if ("MoveFinished" in event) {
-      const { game, from, to, warning } = event.MoveFinished;
+      const { game, from, to } = event.MoveFinished;
+      this.lastMove[game] = { ok: true, from, to, warning: null };
+    } else if ("MoveOldCopyLeft" in event) {
+      const { game, from, to, warning } = event.MoveOldCopyLeft;
       this.lastMove[game] = { ok: true, from, to, warning };
     } else if ("MoveFailed" in event) {
       const { game, from, left_at_target, reason } = event.MoveFailed;

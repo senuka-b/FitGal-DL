@@ -329,6 +329,10 @@ pub enum MoveError {
     /// could not be checked.
     #[error("the folders could not be read")]
     Unreadable,
+    /// The game's folder is not on disk although files were downloaded into
+    /// it (an unplugged drive, say), so there is nothing to move.
+    #[error("the game's folder cannot be found; is its drive connected?")]
+    FolderMissing,
 }
 
 /// Why a [`QueueHandle`] call failed.
@@ -390,17 +394,31 @@ pub enum QueueEvent {
         bytes_total: u64,
     },
     /// A game's folder moved and the new folder is saved. A `GameChanged`
-    /// with the new folder follows.
+    /// with the new folder follows. After a copy to another drive the old
+    /// folder is still deleted in the background; a delete that fails is
+    /// reported by [`QueueEvent::MoveOldCopyLeft`].
     MoveFinished {
+        /// The game that moved.
+        game: GameId,
+        /// The old folder, as stored.
+        from: PathBuf,
+        /// The old folder with symlinks resolved, when it existed. Paths the
+        /// user picked through the real path start with it.
+        from_real: Option<PathBuf>,
+        /// The new folder.
+        to: PathBuf,
+    },
+    /// The old copy of a moved folder could not be deleted. The game has
+    /// moved; the user may delete the leftover by hand.
+    MoveOldCopyLeft {
         /// The game that moved.
         game: GameId,
         /// The old folder.
         from: PathBuf,
         /// The new folder.
         to: PathBuf,
-        /// Something the user should know, such as an old copy that could
-        /// not be deleted.
-        warning: Option<String>,
+        /// What the user should know.
+        warning: String,
     },
     /// A move did not complete: it was cancelled, refused at the last check
     /// or failed. The game stays in its old folder, except when
@@ -559,11 +577,27 @@ pub struct QueueConfig<F> {
     pub extract_target: ExtractTarget,
 }
 
+/// A folder move that a crash or kill cut short after its new folder was
+/// saved. The start found it; the library's paths may still name the old
+/// folder, so the caller rebases them once (a rebase is safe to repeat).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecoveredMove {
+    /// The game that moved.
+    pub game: GameId,
+    /// The old folder, as stored.
+    pub from: PathBuf,
+    /// The old folder with symlinks resolved, if it was still there.
+    pub from_real: Option<PathBuf>,
+    /// The new folder.
+    pub to: PathBuf,
+}
+
 /// How to talk to the queue. Cheap to clone; every clone reaches the same manager.
 #[derive(Clone)]
 pub struct QueueHandle {
     commands: mpsc::Sender<Command>,
     events: broadcast::Sender<QueueEvent>,
+    recovered: Option<RecoveredMove>,
 }
 
 impl QueueHandle {
@@ -571,7 +605,23 @@ impl QueueHandle {
         commands: mpsc::Sender<Command>,
         events: broadcast::Sender<QueueEvent>,
     ) -> QueueHandle {
-        QueueHandle { commands, events }
+        QueueHandle {
+            commands,
+            events,
+            recovered: None,
+        }
+    }
+
+    /// The same handle, remembering the move the start recovered.
+    pub(super) fn with_recovered(mut self, recovered: Option<RecoveredMove>) -> QueueHandle {
+        self.recovered = recovered;
+        self
+    }
+
+    /// The saved move that a crash interrupted before the last start, if
+    /// there was one (see [`RecoveredMove`]).
+    pub fn recovered_move(&self) -> Option<&RecoveredMove> {
+        self.recovered.as_ref()
     }
 
     async fn send(&self, command: Command) -> Result<(), QueueError> {

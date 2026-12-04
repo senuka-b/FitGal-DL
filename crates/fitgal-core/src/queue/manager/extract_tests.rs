@@ -269,6 +269,7 @@ fn harness(files: &[(&str, FileStatus)], auto_extract: bool) -> Harness {
         auto_extract,
         extract_target: ExtractTarget::Subfolder,
         moving: None,
+        old_copy_deletes: 0,
         move_finished_sender: mpsc::unbounded_channel().0,
         mover: Arc::new(crate::relocate::move_tree),
     };

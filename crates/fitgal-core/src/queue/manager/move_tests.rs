@@ -11,13 +11,14 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::time::timeout;
 
-use super::moving::{MoveReport, Mover, Throttle, has_room, recover_interrupted_move};
+use super::moving::{MoveReport, Mover, Recovery, Throttle, has_room, recover_interrupted_move};
 use super::*;
 use crate::download::{FetchRequest, FetchResponse};
 use crate::error::ResolveError;
 use crate::extract::Tools;
 use crate::extract::fake::FakeExtractor;
 use crate::links::{ParsedLink, parse_link};
+use crate::queue::RecoveredMove;
 use crate::queue::api::{MoveError, MoveView};
 use crate::queue::worker::spawn_resolver_worker;
 use crate::relocate::{self, MOVE_NOTE, MoveFailure, MoveMethod, MoveNote, NotePhase};
@@ -301,6 +302,7 @@ fn harness_with(root: TempDir, games: Vec<Game>, mover: Mover) -> Harness {
         auto_extract: false,
         extract_target: ExtractTarget::Subfolder,
         moving: None,
+        old_copy_deletes: 0,
         move_finished_sender: move_sender,
         mover,
     };
@@ -391,7 +393,7 @@ impl Harness {
     /// reports until the move is over.
     async fn finish_move(&mut self) {
         self.manager.advance_move().await;
-        while self.manager.moving.is_some() {
+        while self.manager.moving.is_some() || self.manager.old_copy_deletes > 0 {
             let report = self.next_report().await;
             self.manager.handle_move_report(report).await;
         }
@@ -425,21 +427,33 @@ impl Harness {
     }
 }
 
-/// The `MoveFinished` of `game` among `events`, as (from, to, warning).
+/// The `MoveFinished` of `game` among `events`, as (from, to, from_real).
 /// Panics if the move failed or did not end.
-fn finished_move(events: &[QueueEvent], game: GameId) -> (PathBuf, PathBuf, Option<String>) {
+fn finished_move(events: &[QueueEvent], game: GameId) -> (PathBuf, PathBuf, Option<PathBuf>) {
     events
         .iter()
         .find_map(|event| match event {
             QueueEvent::MoveFinished {
                 game: moved,
                 from,
+                from_real,
                 to,
-                warning,
-            } if *moved == game => Some((from.clone(), to.clone(), warning.clone())),
+            } if *moved == game => Some((from.clone(), to.clone(), from_real.clone())),
             _ => None,
         })
         .unwrap_or_else(|| panic!("no MoveFinished in {events:?}"))
+}
+
+/// The warning of the `MoveOldCopyLeft` of `game` among `events`, if any.
+fn old_copy_warning(events: &[QueueEvent], game: GameId) -> Option<String> {
+    events.iter().find_map(|event| match event {
+        QueueEvent::MoveOldCopyLeft {
+            game: moved,
+            warning,
+            ..
+        } if *moved == game => Some(warning.clone()),
+        _ => None,
+    })
 }
 
 /// The reason of the `MoveFailed` of `game` among `events`. Panics if the
@@ -598,7 +612,10 @@ async fn allows_target_around_nothing_but_itself() {
     let root = TempDir::new().unwrap();
     // Nothing on disk yet; the target `p/g` holds only the game's own folder.
     let from = root.path().join("p/g/x/g");
-    let game = game_at(from, "g", &[("a.rar", FileStatus::Paused)]);
+    let mut game = game_at(from, "g", &[("a.rar", FileStatus::Paused)]);
+    for file in &mut game.files {
+        file.bytes_done = 0;
+    }
     let other = make_game(root.path(), "o", &[("b.rar", FileStatus::Paused)]);
     let id = game.id;
     let mut h = harness(root, vec![game, other]);
@@ -713,7 +730,9 @@ async fn moves_an_idle_game_and_saves_before_deleting() {
     assert_eq!(std::fs::read(to.join("notes.txt")).unwrap(), b"mine");
     assert_eq!(h.game(id).folder, to);
     let events = h.drain_events();
-    assert_eq!(finished_move(&events, id), (from, to.clone(), None));
+    let (old, new, from_real) = finished_move(&events, id);
+    assert_eq!((old, new), (from, to.clone()));
+    assert!(from_real.is_some());
     let last_view = events
         .iter()
         .rev()
@@ -725,6 +744,39 @@ async fn moves_an_idle_game_and_saves_before_deleting() {
     assert_eq!(last_view.folder, to);
     assert_eq!(last_view.moving, None);
     assert!(!h.state_dir().join(MOVE_NOTE).exists());
+}
+
+#[tokio::test]
+async fn the_move_ends_at_the_save_and_the_old_copy_goes_after() {
+    let root = TempDir::new().unwrap();
+    let game = make_game(root.path(), "g", &[("a.rar", FileStatus::Queued)]);
+    let (id, from, a) = (game.id, game.folder.clone(), file_id(&game, "a.rar"));
+    let mut h = harness_with(root, vec![game], copying_mover());
+    let parent = h.root.path().join("d");
+
+    h.manager.move_game(id, parent.clone()).await.unwrap();
+    h.manager.advance_move().await;
+    let done = h.worker_result().await;
+    h.manager.handle_move_report(done).await;
+
+    // The save worked: the move is over, the files run again, and the
+    // listeners know, while the old copy is still being deleted.
+    assert!(h.manager.moving.is_none());
+    assert_eq!(h.view(id).moving, None);
+    assert_eq!(h.status(a), FileStatus::Queued);
+    finished_move(&h.drain_events(), id);
+    assert!(h.manager.deleting.contains_key(&from));
+    assert_eq!(
+        h.manager.move_game(id, parent.join("again")).await,
+        Err(MoveError::AnotherMove),
+        "no other move shares move.json with the delete"
+    );
+
+    h.finish_move().await;
+    assert!(!from.exists());
+    assert!(h.manager.deleting.is_empty());
+    assert!(!h.state_dir().join(MOVE_NOTE).exists());
+    assert_eq!(old_copy_warning(&h.drain_events(), id), None);
 }
 
 #[tokio::test]
@@ -768,7 +820,7 @@ async fn a_move_within_one_drive_renames_saves_and_resumes() {
         "a paused file stays paused"
     );
     assert_eq!(h.view(id).moving, None);
-    assert_eq!(finished_move(&h.drain_events(), id).2, None);
+    assert!(finished_move(&h.drain_events(), id).2.is_some());
     assert!(!h.state_dir().join(MOVE_NOTE).exists());
 }
 
@@ -776,7 +828,11 @@ async fn a_move_within_one_drive_renames_saves_and_resumes() {
 async fn game_with_no_folder_on_disk_just_changes_folder() {
     let root = TempDir::new().unwrap();
     let from = root.path().join("games/g");
-    let game = game_at(from.clone(), "g", &[("a.rar", FileStatus::Paused)]);
+    let mut game = game_at(from.clone(), "g", &[("a.rar", FileStatus::Paused)]);
+    // Nothing was downloaded yet, so there is nothing to lose.
+    for file in &mut game.files {
+        file.bytes_done = 0;
+    }
     let id = game.id;
     let mut h = harness(root, vec![game]);
     let parent = h.root.path().join("elsewhere");
@@ -791,7 +847,42 @@ async fn game_with_no_folder_on_disk_just_changes_folder() {
         load_state(&h.state_dir()).unwrap()[0].folder,
         parent.join("g")
     );
-    finished_move(&h.drain_events(), id);
+    let (_, _, from_real) = finished_move(&h.drain_events(), id);
+    assert_eq!(from_real, None);
+}
+
+#[tokio::test]
+async fn a_missing_folder_with_downloaded_data_is_refused() {
+    let root = TempDir::new().unwrap();
+    // `game_at` gives every file 3 bytes: the folder was filled once, and
+    // may only be on an unplugged drive.
+    let from = root.path().join("games/g");
+    let game = game_at(from, "g", &[("a.rar", FileStatus::Paused)]);
+    let id = game.id;
+    let mut h = harness(root, vec![game]);
+    let parent = h.root.path().join("elsewhere");
+
+    let refused = h.manager.move_game(id, parent).await;
+
+    assert_eq!(refused, Err(MoveError::FolderMissing));
+    assert_eq!(h.view(id).moving, None);
+    assert!(h.manager.moving.is_none());
+
+    let mut done = game_at(
+        h.root.path().join("games/d"),
+        "d",
+        &[("a.rar", FileStatus::Done)],
+    );
+    for file in &mut done.files {
+        file.bytes_done = 0;
+    }
+    let done_id = done.id;
+    h.manager.games.push(done);
+    let refused = h
+        .manager
+        .move_game(done_id, h.root.path().join("elsewhere"))
+        .await;
+    assert_eq!(refused, Err(MoveError::FolderMissing), "a Done file counts");
 }
 
 #[tokio::test]
@@ -1195,9 +1286,10 @@ async fn an_old_copy_that_cannot_be_deleted_is_a_warning() {
     h.manager.move_game(id, parent).await.unwrap();
     h.finish_move().await;
 
-    let (_, moved_to, warning) = finished_move(&h.drain_events(), id);
+    let events = h.drain_events();
+    let (_, moved_to, _) = finished_move(&events, id);
     assert_eq!(moved_to, to, "the game has moved anyway");
-    let warning: String = warning.expect("the leftover is reported");
+    let warning: String = old_copy_warning(&events, id).expect("the leftover is reported");
     assert!(warning.contains("could not be deleted"), "{warning}");
     assert_eq!(h.game(id).folder, to);
     assert_eq!(load_state(&h.state_dir()).unwrap()[0].folder, to);
@@ -1577,12 +1669,21 @@ async fn note_with_saved_folder_removes_the_old_copy_in_the_background() {
 
     let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
 
-    assert_eq!(found, Some(old.folder.canonicalize().unwrap()));
+    assert_eq!(found.old_folder, Some(old.folder.canonicalize().unwrap()));
+    assert_eq!(
+        found.moved,
+        Some(RecoveredMove {
+            game: game.id,
+            from: old.folder.clone(),
+            from_real: Some(old.folder.canonicalize().unwrap()),
+            to: to.clone(),
+        })
+    );
     assert!(old.folder.exists(), "the decision deletes nothing itself");
     assert!(!root.path().join(MOVE_NOTE).exists());
     let mut h = harness(root, vec![game]);
     h.manager
-        .remove_old_folder_in_background(found.unwrap(), relocate::remove_old);
+        .remove_old_folder_in_background(found.old_folder.unwrap(), relocate::remove_old);
     let done = timeout(WAIT, h.deleted.recv()).await.unwrap().unwrap();
     h.manager.delete_finished(&done);
     assert!(!old.folder.exists());
@@ -1608,7 +1709,7 @@ fn note_copying_with_game_stored_at_the_target_removes_the_old_copy() {
 
     let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
 
-    assert_eq!(found, Some(old.folder.canonicalize().unwrap()));
+    assert_eq!(found.old_folder, Some(old.folder.canonicalize().unwrap()));
     assert!(to.join("a.rar.part").exists());
     assert!(!root.path().join(MOVE_NOTE).exists());
 }
@@ -1630,7 +1731,7 @@ fn note_saved_with_game_stored_at_the_old_folder_touches_nothing() {
 
     let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
 
-    assert_eq!(found, None);
+    assert_eq!(found, Recovery::default());
     assert!(game.folder.join("a.rar.part").exists());
     assert!(to.join("a.rar.part").exists());
     assert!(!root.path().join(MOVE_NOTE).exists());
@@ -1647,7 +1748,17 @@ fn note_saved_with_old_folder_already_gone_deletes_nothing() {
 
     let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
 
-    assert_eq!(found, None);
+    assert_eq!(found.old_folder, None);
+    assert_eq!(
+        found.moved,
+        Some(RecoveredMove {
+            game: game.id,
+            from: from.clone(),
+            from_real: None,
+            to: to.clone(),
+        }),
+        "the library is told even when the old folder is already gone"
+    );
     assert!(to.exists());
     assert!(!root.path().join(MOVE_NOTE).exists());
 }
@@ -1663,7 +1774,7 @@ fn note_saved_never_deletes_a_folder_around_the_stored_one() {
 
     let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
 
-    assert_eq!(found, None);
+    assert_eq!(found.old_folder, None);
     assert!(to.exists());
     assert!(!root.path().join(MOVE_NOTE).exists());
 }
@@ -1683,7 +1794,7 @@ fn note_saved_with_old_folder_symlinked_to_the_stored_folder_keeps_it() {
 
     let found = recover_interrupted_move(root.path(), std::slice::from_ref(&game));
 
-    assert_eq!(found, None);
+    assert_eq!(found.old_folder, None);
     assert!(to.join("a.rar.part").exists());
 }
 

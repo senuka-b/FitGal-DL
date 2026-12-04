@@ -18,15 +18,19 @@
 //!    back on the `move_finished` channel, like extraction results do. A
 //!    worker that panics deletes nothing and leaves the note, so the next
 //!    start can clean up. A game with no folder on disk needs no worker:
-//!    only its stored folder changes.
+//!    only its stored folder changes (refused unless nothing was
+//!    downloaded, so an unplugged drive never orphans a game's data).
 //! 3. The new folder is saved to `state.json` at once, awaited, before
-//!    anything else; nothing in the old folder is deleted before that. After
-//!    a copy, `DeletingOld` deletes the old copy in the background. If the
-//!    save fails the move is undone: a rename is renamed back at once, a copy
-//!    is removed in the background (`Undoing`).
+//!    anything else; nothing in the old folder is deleted before that. If
+//!    the save fails the move is undone: a rename is renamed back at once, a
+//!    copy is removed in the background (`Undoing`).
 //! 4. The move ends with `MoveFinished` or `MoveFailed`, then a
 //!    `GameChanged`, and the remembered files go back to the queue. If one
 //!    of the game's files completed meanwhile, auto-extract may start now.
+//! 5. After a saved copy, and after the move has ended, the old copy is
+//!    deleted in the background. It is tracked in `deleting` (shutdown waits
+//!    for it) and no other move starts meanwhile. A delete that fails is
+//!    reported by `MoveOldCopyLeft`.
 //!
 //! Logs never carry a full path, only the folder's last name.
 
@@ -40,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::{Manager, PROGRESS_TICK, StopIntent, game_view, overlaps_any, unix_seconds};
 use crate::download::HttpFetcher;
-use crate::queue::api::{MoveError, MoveView, QueueEvent};
+use crate::queue::api::{MoveError, MoveView, QueueEvent, RecoveredMove};
 use crate::queue::state::FileEvent;
 use crate::queue::{FileId, FileStatus, Game, GameId, Origin};
 use crate::relocate::{self, MOVE_NOTE, MoveFailure, MoveMethod, MoveNote, NotePhase, TargetCheck};
@@ -77,8 +81,18 @@ pub(super) enum MoveReport {
     Done(Result<MoveMethod, MoveFailure>),
     /// The worker ended without a result: it panicked.
     Crashed,
-    /// The old copy was deleted after the save, or could not be.
-    OldRemoved(io::Result<()>),
+    /// The old copy of a moved game was deleted after the move ended, or
+    /// could not be.
+    OldRemoved {
+        /// The game that moved.
+        game: GameId,
+        /// The old folder.
+        from: PathBuf,
+        /// The new folder.
+        to: PathBuf,
+        /// How the delete went.
+        result: io::Result<()>,
+    },
     /// The copy was removed after a failed save, or could not be.
     Undone(io::Result<()>),
 }
@@ -95,8 +109,6 @@ enum MovePhase {
         /// The target folder did not exist, so the move creates it.
         to_created: bool,
     },
-    /// The new folder is saved; the old copy is being deleted.
-    DeletingOld,
     /// The save failed; the copy is being removed.
     Undoing,
 }
@@ -263,7 +275,7 @@ where
         {
             return Err(MoveError::Busy);
         }
-        if self.moving.is_some() {
+        if self.moving.is_some() || self.old_copy_deletes > 0 {
             return Err(MoveError::AnotherMove);
         }
         // A folder with no last name is the root, which holds every target.
@@ -421,7 +433,12 @@ where
             MoveReport::Progress(progress) => self.move_progressed(progress),
             MoveReport::Done(result) => self.worker_done(result).await,
             MoveReport::Crashed => self.worker_crashed(),
-            MoveReport::OldRemoved(result) => self.old_copy_removed(result),
+            MoveReport::OldRemoved {
+                game,
+                from,
+                to,
+                result,
+            } => self.old_copy_removed(game, from, to, result),
             MoveReport::Undone(result) => self.copy_removed(result),
         }
     }
@@ -473,15 +490,16 @@ where
             }
             Ok(MoveMethod::Renamed) => {
                 if self.save_folder(game, to.clone()).await {
-                    self.finish_moved(None);
+                    self.finish_moved(Some(from_real));
                 } else {
                     self.rename_back(game, from, to, from_real, to_created)
                         .await;
                 }
             }
             Ok(MoveMethod::Copied) => {
-                if self.save_folder(game, to).await {
-                    self.delete_old_copy(to_created);
+                if self.save_folder(game, to.clone()).await {
+                    self.finish_moved(Some(from_real));
+                    self.delete_old_copy(game, from, to, to_created);
                 } else {
                     self.set_folder(game, from);
                     self.undo_copy(to_created);
@@ -536,59 +554,67 @@ where
         }
     }
 
-    /// The copy is saved, so the old folder may go. It is deleted in the
-    /// background and tracked in `deleting`, so shutdown waits for it; the
-    /// note says `Saved` meanwhile and is deleted after.
-    fn delete_old_copy(&mut self, to_created: bool) {
-        let Some(moving) = self.moving.as_mut() else {
-            return;
-        };
-        moving.phase = MovePhase::DeletingOld;
+    /// The copy is saved, so the old folder may go. The move has ended by
+    /// now; the delete runs in the background and is tracked in `deleting`
+    /// (so shutdown waits for it and no game may use the folder) and in
+    /// `old_copy_deletes` (so no other move starts and shares `move.json`).
+    /// The note says `Saved` meanwhile and is deleted after.
+    fn delete_old_copy(&mut self, game: GameId, from: PathBuf, to: PathBuf, to_created: bool) {
         let note = MoveNote {
-            game: moving.game,
-            from: moving.from.clone(),
-            to: moving.to.clone(),
+            game,
+            from: from.clone(),
+            to: to.clone(),
             to_created,
             phase: NotePhase::Saved,
             created_at: unix_seconds(),
         };
-        let from: PathBuf = moving.from.clone();
         *self.deleting.entry(from.clone()).or_insert(0) += 1;
+        self.old_copy_deletes += 1;
         let state_dir: PathBuf = self.state_dir.clone();
-        self.in_background(MoveReport::OldRemoved, move || {
-            if let Err(error) = relocate::write_note(&state_dir, &note) {
-                tracing::warn!(kind = %error.kind(), "could not update the move note");
-            }
-            let removed: io::Result<()> = relocate::remove_old(&from);
-            delete_note(&state_dir);
-            removed
-        });
+        let old: PathBuf = from.clone();
+        self.in_background(
+            move |result| MoveReport::OldRemoved {
+                game,
+                from,
+                to,
+                result,
+            },
+            move || {
+                if let Err(error) = relocate::write_note(&state_dir, &note) {
+                    tracing::warn!(kind = %error.kind(), "could not update the move note");
+                }
+                let removed: io::Result<()> = relocate::remove_old(&old);
+                delete_note(&state_dir);
+                removed
+            },
+        );
     }
 
-    /// The old copy is gone, or could not be deleted: the move is done.
-    fn old_copy_removed(&mut self, result: io::Result<()>) {
-        let Some(moving) = self
-            .moving
-            .as_ref()
-            .filter(|moving| moving.phase == MovePhase::DeletingOld)
-        else {
-            tracing::warn!("an old-copy report arrived with no move deleting one");
-            return;
-        };
-        let from: PathBuf = moving.from.clone();
+    /// The old copy is gone, or could not be deleted: only a failure is
+    /// reported, as the game has moved already.
+    fn old_copy_removed(
+        &mut self,
+        game: GameId,
+        from: PathBuf,
+        to: PathBuf,
+        result: io::Result<()>,
+    ) {
+        self.old_copy_deletes = self.old_copy_deletes.saturating_sub(1);
         self.delete_finished(&from);
-        let warning: Option<String> = match result {
-            Ok(()) => None,
-            Err(error) => {
-                tracing::warn!(kind = %error.kind(), "could not delete the old copy of a moved folder");
-                Some(format!(
-                    "the old folder could not be deleted ({}); you can delete {} yourself",
-                    error.kind(),
-                    from.display()
-                ))
-            }
-        };
-        self.finish_moved(warning);
+        if let Err(error) = result {
+            tracing::warn!(kind = %error.kind(), "could not delete the old copy of a moved folder");
+            let warning: String = format!(
+                "the old folder could not be deleted ({}); you can delete {} yourself",
+                error.kind(),
+                from.display()
+            );
+            self.emit(QueueEvent::MoveOldCopyLeft {
+                game,
+                from,
+                to,
+                warning,
+            });
+        }
     }
 
     /// The save failed after a copy: the game stays at its old folder, which
@@ -630,7 +656,8 @@ where
     // ----- ending -----
 
     /// The move is done: tell the listeners, then start the files again.
-    fn finish_moved(&mut self, warning: Option<String>) {
+    /// `from_real` is the old folder with symlinks resolved, when it existed.
+    fn finish_moved(&mut self, from_real: Option<PathBuf>) {
         let Some(moving) = self.moving.take() else {
             return;
         };
@@ -638,8 +665,8 @@ where
         self.emit(QueueEvent::MoveFinished {
             game: moving.game,
             from: moving.from,
+            from_real,
             to: moving.to,
-            warning,
         });
         self.after_move(moving.game, &moving.resume, moving.done_at_start);
     }
@@ -721,7 +748,21 @@ where
             .filter(|other| other.id != game)
             .map(|other| other.folder.clone())
             .collect();
-        match tokio::task::spawn_blocking(move || check_on_disk(&from, &to, &others)).await {
+        let nothing_downloaded: bool = self
+            .games
+            .iter()
+            .find(|found| found.id == game)
+            .is_some_and(|found| {
+                found
+                    .files
+                    .iter()
+                    .all(|file| file.status != FileStatus::Done && file.bytes_done == 0)
+            });
+        let checked = tokio::task::spawn_blocking(move || {
+            check_on_disk(&from, &to, &others, nothing_downloaded)
+        })
+        .await;
+        match checked {
             Ok(checked) => checked,
             Err(error) => {
                 tracing::error!(%error, "the move check task failed");
@@ -790,7 +831,7 @@ where
     /// Runs `job` on the blocking pool and reports its result as `report`.
     fn in_background(
         &self,
-        report: fn(io::Result<()>) -> MoveReport,
+        report: impl FnOnce(io::Result<()>) -> MoveReport + Send + 'static,
         job: impl FnOnce() -> io::Result<()> + Send + 'static,
     ) {
         let reports = self.move_finished_sender.clone();
@@ -818,10 +859,22 @@ where
 /// The checks on disk of spec 6.1, in order: the target against the game's
 /// own folder, then against the other games' folders, then the free space a
 /// copy to another drive needs. Blocking.
-fn check_on_disk(from: &Path, to: &Path, others: &[PathBuf]) -> Result<Checked, MoveError> {
+///
+/// A game folder that is not on disk is fine only for a game with nothing
+/// downloaded (`nothing_downloaded`); otherwise the drive may just be
+/// unplugged, and moving would orphan the data.
+fn check_on_disk(
+    from: &Path,
+    to: &Path,
+    others: &[PathBuf],
+    nothing_downloaded: bool,
+) -> Result<Checked, MoveError> {
     let from_real: Option<PathBuf> = match std::fs::canonicalize(from) {
         Ok(real) => Some(real),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound && nothing_downloaded => None,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            return Err(MoveError::FolderMissing);
+        }
         Err(error) => return Err(unreadable(error)),
     };
     let target: TargetCheck = match from_real {
@@ -959,30 +1012,52 @@ fn delete_note(dir: &Path) {
 ///   removed here (only its contents when `to` existed before the move). If
 ///   `from` is gone while `to` exists, `to` may be the only copy, so nothing
 ///   is deleted.
-/// - the game stored at `to`: the old folder `from` has to go, which can take
-///   long, so its real path is returned for the caller to delete in the
-///   background (see [`Manager::remove_old_folder_in_background`]).
+/// - the game stored at `to`: the move was saved, so the library's paths may
+///   still name the old folder (reported in [`Recovery::moved`]), and the
+///   old folder `from` has to go. That can take long, so its real path is
+///   returned for the caller to delete in the background (see
+///   [`Manager::remove_old_folder_in_background`]).
 /// - anything else (game removed, paths changed): nothing is touched.
 ///
 /// Deletions are checked on resolved paths (symlinks followed): nothing is
 /// deleted that contains or lies inside the stored game's folder or any
 /// other game's folder. A path that cannot be resolved is not deleted.
 /// Failures are logged (by folder name only) and never stop the start.
-pub(super) fn recover_interrupted_move(state_dir: &Path, games: &[Game]) -> Option<PathBuf> {
-    let note = relocate::take_note(state_dir)?;
+pub(super) fn recover_interrupted_move(state_dir: &Path, games: &[Game]) -> Recovery {
+    let Some(note) = relocate::take_note(state_dir) else {
+        return Recovery::default();
+    };
     let Some(game) = games.iter().find(|game| game.id == note.game) else {
         tracing::info!("the move note names a game that is gone; nothing was touched");
-        return None;
+        return Recovery::default();
     };
     if game.folder == note.from && note.phase == NotePhase::Copying {
         remove_unfinished_copy(&note, game, games);
-        None
+        Recovery::default()
     } else if game.folder == note.to {
-        real_old_folder(&note, game, games)
+        let old_folder: Option<PathBuf> = real_old_folder(&note, game, games);
+        Recovery {
+            moved: Some(RecoveredMove {
+                game: game.id,
+                from: note.from,
+                from_real: old_folder.clone(),
+                to: note.to,
+            }),
+            old_folder,
+        }
     } else {
         tracing::info!("the move note no longer matches the game; nothing was touched");
-        None
+        Recovery::default()
     }
+}
+
+/// What the start found out about an interrupted move.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Recovery {
+    /// The game was stored at the new folder: the library may need rebasing.
+    pub(super) moved: Option<RecoveredMove>,
+    /// The old folder's real path, to delete in the background.
+    pub(super) old_folder: Option<PathBuf>,
 }
 
 /// Removes the half-made copy at `note.to`; `game` is stored at `note.from`.

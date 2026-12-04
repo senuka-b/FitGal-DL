@@ -89,6 +89,11 @@
   });
   const bytes = $derived(gameBytes(files));
   const primary = $derived(primaryAction(files));
+  /** True while the folder moves: remove, resume and retry would write to it, so they wait (pause stays). */
+  const moving = $derived(game.moving !== null);
+  const primaryBlocked = $derived(moving && primary !== null && primary !== "pause");
+  /** Why the move button is off; while the folder moves, also what the held-back buttons say. */
+  const blockedReason = $derived(canMove.ok ? "" : canMove.reason);
   const waiting = $derived(gameStatus(files) === "WaitingForUser");
   const line = $derived(originLine(game.origin, game.release));
   const lineTip = $derived(originTooltip(game.origin, game.release));
@@ -261,7 +266,7 @@
 
       {#if game.moving}
         <div class="moving">
-          <p class="state" style="color: var(--st-extracting-text)">
+          <p class="state" style="color: {accent}">
             {movingPercent === null ? "Moving…" : `Moving ${movingPercent}%`}
           </p>
           <p class="hint" title={game.moving.to}>to {game.moving.to}</p>
@@ -288,8 +293,10 @@
             <button
               type="button"
               class="primary"
-              title="Shortcut: Space"
+              title={primaryBlocked ? blockedReason : "Shortcut: Space"}
               aria-keyshortcuts="Space"
+              aria-describedby={primaryBlocked ? "move-hint" : undefined}
+              disabled={primaryBlocked}
               onclick={() => runPrimary(primary)}
             >
               <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
@@ -350,8 +357,10 @@
           <button
             type="button"
             class="remove"
-            title="Shortcut: Delete"
+            title={moving ? blockedReason : "Shortcut: Delete"}
             aria-keyshortcuts="Delete"
+            aria-describedby={moving ? "move-hint" : undefined}
+            disabled={moving}
             onclick={() => onRemove({ target: { game: game.id }, name: game.name })}
           >
             <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { GameView, LibraryView } from "./api";
-import { canMoveFolder, moveDialogView, moveTarget, parentOf } from "./move";
+import { canMoveFolder, closesItself, moveDialogStep, moveDialogView, moveTarget, parentOf } from "./move";
 
 function game(extra: Partial<GameView> = {}): GameView {
   return {
@@ -92,5 +92,66 @@ describe("moveDialogView", () => {
       note: "old copy left",
       primary: "Close",
     });
+  });
+
+  it("cancel_is_hidden_once_everything_is_copied", () => {
+    expect(moveDialogView("Game X", { step: "moving", bytesDone: 1023, bytesTotal: 1024 }).secondary).toBe(
+      "Cancel move",
+    );
+    expect(moveDialogView("Game X", { step: "moving", bytesDone: 1024, bytesTotal: 1024 }).secondary).toBeUndefined();
+  });
+
+  it("ended_view_says_whether_the_folder_moved", () => {
+    expect(moveDialogView("Game X", { step: "ended", moved: true })).toMatchObject({
+      body: "The folder was moved.",
+      primary: "Close",
+    });
+    expect(moveDialogView("Game X", { step: "ended", moved: false }).body).toContain("still in its old folder");
+  });
+});
+
+describe("moveDialogStep", () => {
+  const moved = { ok: true, from: "/a/Game X", to: "/mnt/d/Game X", warning: null } as const;
+
+  it("confirms_until_the_move_starts_then_follows_it", () => {
+    const g = game({ folder: "/a/Game X" } as Partial<GameView>);
+    expect(moveDialogStep(g, "/mnt/d", undefined, false, true)).toEqual({
+      step: "confirm",
+      target: "/mnt/d/Game X",
+      downloading: true,
+    });
+    const running = game({
+      folder: "/a/Game X",
+      moving: { to: "/mnt/d/Game X", bytes_done: 5, bytes_total: 10 },
+    } as Partial<GameView>);
+    expect(moveDialogStep(running, "/mnt/d", undefined, true, false)).toEqual({
+      step: "moving",
+      bytesDone: 5,
+      bytesTotal: 10,
+    });
+  });
+
+  it("a_result_wins", () => {
+    const g = game({ folder: "/mnt/d/Game X" } as Partial<GameView>);
+    expect(moveDialogStep(g, "/mnt/d", moved, true, false)).toEqual({ step: "done", warning: null });
+    const failed = { ok: false, from: "/a", leftAtTarget: false, reason: "no space" } as const;
+    expect(moveDialogStep(g, "/mnt/d", failed, true, false)).toEqual({ step: "failed", reason: "no space" });
+  });
+
+  it("a_started_move_with_no_end_shows_where_the_folder_is", () => {
+    const there = game({ folder: "/mnt/d/Game X" } as Partial<GameView>);
+    expect(moveDialogStep(there, "/mnt/d", undefined, true, false)).toEqual({ step: "ended", moved: true });
+    const here = game({ folder: "/a/Game X" } as Partial<GameView>);
+    expect(moveDialogStep(here, "/mnt/d", undefined, true, false)).toEqual({ step: "ended", moved: false });
+  });
+});
+
+describe("closesItself", () => {
+  it("only_a_clean_success_closes_the_dialog", () => {
+    const ok = { ok: true, from: "/a", to: "/b", warning: null } as const;
+    expect(closesItself(ok)).toBe(true);
+    expect(closesItself({ ...ok, warning: "old copy left" })).toBe(false);
+    expect(closesItself({ ok: false, from: "/a", leftAtTarget: false, reason: "no" })).toBe(false);
+    expect(closesItself(undefined)).toBe(false);
   });
 });

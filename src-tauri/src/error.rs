@@ -237,7 +237,7 @@ mod tests {
             (QueueError::AddLinks(AddLinksError::Moving), "game_moving"),
             (QueueError::LinkEdit(LinkEditError::Moving), "game_moving"),
         ];
-        let refusals: [MoveError; 11] = [
+        let refusals: [MoveError; 12] = [
             MoveError::NotFound,
             MoveError::LocalGame,
             MoveError::Busy,
@@ -249,6 +249,7 @@ mod tests {
             MoveError::FolderInUse,
             MoveError::NotEnoughSpace,
             MoveError::Unreadable,
+            MoveError::FolderMissing,
         ];
         let cases = cases.into_iter().chain(
             refusals

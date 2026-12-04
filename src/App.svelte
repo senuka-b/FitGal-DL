@@ -235,6 +235,8 @@
   function togglePrimary(game: GameView): void {
     const target = { game: game.id };
     const action = primaryAction(game.files);
+    // While the folder moves only a pause goes through, as on the panel.
+    if (game.moving && action !== "pause") return;
     if (action === "pause") void run(() => api.pause(target));
     else if (action === "resume") void run(() => api.start(target));
     else if (action === "retry") void run(() => api.retry(target));
@@ -442,6 +444,9 @@
     } else if (shortcut === "up" || shortcut === "down") {
       move(shortcut === "up" ? -1 : 1);
     } else if (game === null) {
+      return;
+    } else if (game.moving && shortcut !== "toggle") {
+      // The folder is moving: retry and remove wait, as on the panel's buttons.
       return;
     } else if (shortcut === "toggle") {
       togglePrimary(game);

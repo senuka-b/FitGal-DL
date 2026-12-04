@@ -44,7 +44,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::extract::{DeleteMode, ExtractTarget, Extraction, Extractor};
 use extraction::{ExtractFinished, RunningExtraction};
-use moving::{MoveReport, Mover, Moving};
+use moving::{MoveReport, Mover, Moving, Recovery};
 
 use super::api::{
     AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
@@ -120,7 +120,7 @@ where
         extract_target,
     } = config;
     let games: Vec<Game> = load_games(state_dir.clone()).await?;
-    let old_folder: Option<PathBuf> = recover_move(state_dir.clone(), games.clone()).await;
+    let recovery: Recovery = recover_move(state_dir.clone(), games.clone()).await;
 
     let (command_sender, commands) = mpsc::channel(COMMAND_BUFFER);
     let (events, _first_listener) = broadcast::channel(EVENT_CAPACITY);
@@ -157,10 +157,11 @@ where
         auto_extract,
         extract_target,
         moving: None,
+        old_copy_deletes: 0,
         move_finished_sender,
         mover: Arc::new(crate::relocate::move_tree),
     };
-    if let Some(old_folder) = old_folder {
+    if let Some(old_folder) = recovery.old_folder {
         manager.remove_old_folder_in_background(old_folder, crate::relocate::remove_old);
     }
     manager.discard_stale_staging();
@@ -172,7 +173,7 @@ where
         move_finished,
         worker_events,
     ));
-    Ok(QueueHandle::new(command_sender, events))
+    Ok(QueueHandle::new(command_sender, events).with_recovered(recovery.moved))
 }
 
 /// Reads `state.json` on a blocking thread (it is a plain `std::fs` call).
@@ -185,16 +186,15 @@ async fn load_games(state_dir: PathBuf) -> Result<Vec<Game>, StoreError> {
 
 /// Cleans up after an interrupted folder move (see [`moving::recover_interrupted_move`])
 /// on a blocking thread. It only logs failures: a start never fails because of it.
-/// Returns the old folder to delete in the background, if there is one.
-async fn recover_move(state_dir: PathBuf, games: Vec<Game>) -> Option<PathBuf> {
+async fn recover_move(state_dir: PathBuf, games: Vec<Game>) -> Recovery {
     let result =
         tokio::task::spawn_blocking(move || moving::recover_interrupted_move(&state_dir, &games))
             .await;
     match result {
-        Ok(old_folder) => old_folder,
+        Ok(recovery) => recovery,
         Err(join_error) => {
             tracing::error!(error = %join_error, "recovering an interrupted move panicked");
-            None
+            Recovery::default()
         }
     }
 }
@@ -311,6 +311,9 @@ struct Manager<F> {
     extract_target: ExtractTarget,
     /// The move of a game's folder, while one runs (one at a time).
     moving: Option<Moving>,
+    /// Old copies being deleted after a finished move. No new move starts
+    /// meanwhile: the delete and a move share the one `move.json`.
+    old_copy_deletes: usize,
     move_finished_sender: mpsc::UnboundedSender<MoveReport>,
     /// Moves a folder on disk: [`crate::relocate::move_tree`]; tests use fakes.
     mover: Mover,
@@ -1983,6 +1986,7 @@ mod tests {
             auto_extract: false,
             extract_target: ExtractTarget::Subfolder,
             moving: None,
+            old_copy_deletes: 0,
             move_finished_sender: mpsc::unbounded_channel().0,
             mover: Arc::new(crate::relocate::move_tree),
         };

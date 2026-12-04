@@ -3,6 +3,7 @@
 
 import type { GameId, GameView, LibraryView } from "./api";
 import { formatBytes } from "./format";
+import type { MoveResult } from "./queue.svelte";
 
 /** Whether the folder can be moved now; when not, `reason` says why in plain words. */
 export type CanMove = { ok: true } | { ok: false; reason: string };
@@ -52,6 +53,7 @@ export interface MoveRequest {
 export type MoveDialogState =
   | { step: "confirm"; target: string; downloading: boolean }
   | { step: "moving"; bytesDone: number; bytesTotal: number }
+  | { step: "ended"; moved: boolean }
   | { step: "failed"; reason: string }
   | { step: "done"; warning: string | null };
 
@@ -94,11 +96,50 @@ export function moveDialogView(name: string, s: MoveDialogState): MoveDialogView
                 text: `${formatBytes(s.bytesDone)} / ${formatBytes(s.bytesTotal)}`,
               }
             : { percent: null, text: "Moving…" },
-        secondary: "Cancel move",
+        // Once everything is copied (or after a rename) cancelling no longer does anything.
+        ...(s.bytesTotal > 0 && s.bytesDone >= s.bytesTotal ? {} : { secondary: "Cancel move" }),
+      };
+    case "ended":
+      return {
+        title: TITLE,
+        body: s.moved
+          ? "The folder was moved."
+          : "The move ended without a result. The game is still in its old folder.",
+        primary: "Close",
       };
     case "failed":
       return { title: TITLE, body: s.reason, primary: "Close" };
     case "done":
       return { title: TITLE, ...(s.warning === null ? {} : { note: s.warning }), primary: "Close" };
   }
+}
+
+/**
+ * Where the dialog is: how the game's last move ended wins, then a move in
+ * progress. `downloading` says whether a download runs (the confirm text).
+ */
+export function moveDialogStep(
+  game: GameView,
+  parent: string,
+  result: MoveResult | undefined,
+  started: boolean,
+  downloading: boolean,
+): MoveDialogState {
+  const target = moveTarget(game.folder, parent);
+  if (result) {
+    return result.ok ? { step: "done", warning: result.warning } : { step: "failed", reason: result.reason };
+  }
+  if (game.moving) {
+    return { step: "moving", bytesDone: game.moving.bytes_done, bytesTotal: game.moving.bytes_total };
+  }
+  if (started) {
+    // The backend accepted the move but its end never reached the page (a resync dropped it): the stored folder tells.
+    return { step: "ended", moved: game.folder === target };
+  }
+  return { step: "confirm", target, downloading };
+}
+
+/** A move that ended well and has nothing to tell closes its dialog by itself. */
+export function closesItself(result: MoveResult | undefined): boolean {
+  return result?.ok === true && result.warning === null;
 }

@@ -175,7 +175,8 @@ export type QueueEvent =
   | { ResolverWaiting: FileId | null }
   | { ExtractProgress: { game: GameId; percent: number } }
   | { MoveProgress: { game: GameId; bytes_done: number; bytes_total: number } }
-  | { MoveFinished: { game: GameId; from: string; to: string; warning: string | null } }
+  | { MoveFinished: { game: GameId; from: string; from_real: string | null; to: string } }
+  | { MoveOldCopyLeft: { game: GameId; from: string; to: string; warning: string } }
   | { MoveFailed: { game: GameId; from: string; left_at_target: boolean; reason: string } };
 
 export type RejectReason =

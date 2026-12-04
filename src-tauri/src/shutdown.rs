@@ -18,6 +18,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::bridge::BridgeFlush;
 use fitgal_core::library::LibraryHandle;
 use fitgal_core::queue::{FileId, QueueError, QueueHandle};
 use fitgal_core::resolve::{BrowserLauncher, LazyResolver};
@@ -129,8 +130,9 @@ pub async fn stop_all(
     queue: &QueueHandle,
     library: &LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver>,
+    flush: &BridgeFlush,
 ) -> Result<Vec<FileId>, QueueError> {
-    stop_with(queue, library, worker).await
+    stop_with(queue, library, worker, flush).await
 }
 
 /// [`stop_all`] for any launcher, so tests can use a fake browser.
@@ -138,8 +140,12 @@ async fn stop_with<L: BrowserLauncher>(
     queue: &QueueHandle,
     library: &LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver<L>>,
+    flush: &BridgeFlush,
 ) -> Result<Vec<FileId>, QueueError> {
     let result: Result<Vec<FileId>, QueueError> = queue.shutdown().await;
+    // The bridge may still hold queue events, such as the end of a move whose
+    // library paths it has yet to rebase; the library must not stop before.
+    flush.flush().await;
     // The library goes after the queue: it only saves what it holds.
     if let Err(error) = library.shutdown().await {
         tracing::error!(%error, "the library did not shut down cleanly");
@@ -172,6 +178,7 @@ pub fn spawn_shutdown(
     library: LibraryHandle,
     worker: tokio::task::JoinHandle<LazyResolver>,
     bridge: JoinHandle<()>,
+    flush: BridgeFlush,
     data_dir: PathBuf,
 ) -> ShutdownTrigger {
     let (trigger, mut requests) = shutdown_channel();
@@ -185,7 +192,7 @@ pub fn spawn_shutdown(
         };
         tracing::info!(install = installer.is_some(), "shutting down");
         let stop: StopOutcome =
-            match timeout(SHUTDOWN_CAP, stop_all(&queue, &library, worker)).await {
+            match timeout(SHUTDOWN_CAP, stop_all(&queue, &library, worker, &flush)).await {
                 Err(_) => {
                     tracing::error!("shutdown took longer than the cap; exiting anyway");
                     StopOutcome::TimedOut
@@ -392,7 +399,11 @@ mod tests {
         .await
         .unwrap();
 
-        let result = tokio::time::timeout(SHUTDOWN_CAP, stop_with(&queue, &library, worker)).await;
+        let result = tokio::time::timeout(
+            SHUTDOWN_CAP,
+            stop_with(&queue, &library, worker, &BridgeFlush::detached()),
+        )
+        .await;
 
         let interrupted = result.unwrap().unwrap();
         assert_eq!(interrupted.len(), 1);

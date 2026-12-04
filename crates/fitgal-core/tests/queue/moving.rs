@@ -55,9 +55,9 @@ async fn running_files_pause_then_move_then_resume() {
                 game: moved,
                 from: old,
                 to: new,
-                warning,
+                ..
             } => {
-                assert_eq!((moved, &old, &new, warning), (game, &from, &to, None));
+                assert_eq!((moved, &old, &new), (game, &from, &to));
                 break;
             }
             QueueEvent::MoveFailed { reason, .. } => panic!("the move failed: {reason}"),

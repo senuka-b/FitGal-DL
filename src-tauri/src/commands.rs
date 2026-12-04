@@ -13,7 +13,9 @@ use fitgal_core::extract::{DeleteMode, Extraction};
 use fitgal_core::import::fetcher::{PageFetcher, PageImport, PageKind, page_kind};
 use fitgal_core::library::discover;
 use fitgal_core::library::exe::rank_executables;
-use fitgal_core::library::{LaunchSettings, LibraryHandle, LibraryView, RunnerReport};
+use fitgal_core::library::{
+    LaunchSettings, LibraryError, LibraryHandle, LibraryView, RunnerReport,
+};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
@@ -1015,6 +1017,10 @@ pub async fn move_game_folder(
             "This game's folder has no name to keep, so it cannot be moved.",
         ));
     };
+    if game.moving.is_some() {
+        // Its own move holds the library; lifting that hold below would be wrong.
+        return Err(LibraryError::Moving.into());
+    }
     let library: Vec<LibraryView> = state.library.snapshot().await?;
     if overlaps_library(&to, game_id, &library) {
         return Err(QueueError::Move(MoveError::FolderInUse).into());

@@ -80,7 +80,7 @@ Anti-goals
   - `TargetNotEmpty`: `T` exists and is not an empty directory (an empty one is used as is).
   - `FolderInUse`: `T` equals, contains, or is inside another game's folder or any library `install_folder` other than this game's own (FR-70), compared canonically. The queue part is checked in the manager (`check_folder_free` gains an "except this game" parameter); the library part is checked by the Tauri command before sending, using the existing `overlaps_any`/`used_folders` minus this game.
   - `NotEnoughSpace`: only for a cross-drive move, free space on `T`'s drive is less than the folder's total size plus a 64 MiB margin.
-- The current folder may not exist (nothing downloaded yet). Then the move only creates nothing and changes `Game.folder` to `T`; no worker runs.
+- The current folder may not exist. If nothing was downloaded (no file `Done`, every `bytes_done` 0) the move only creates nothing and changes `Game.folder` to `T`; no worker runs. Otherwise the drive may just be unplugged, and the move is refused with `FolderMissing` ("the game's folder cannot be found; is its drive connected?").
 
 ### 6.2 Manager states and flow
 
@@ -89,7 +89,7 @@ Anti-goals
 3. Pause the game's running files with a new `StopIntent::Move` (same effect as Pause on the file; status becomes `Paused`). Set Queued files of the game to `Paused`. While `Moving`, `schedule()` skips the game, and `Start`, `Retry`, `Redownload`, `ReplaceLink`, `AddLinks`, `Remove`, `Extract`, `SetGameScheduled`, bulk actions touching the game are refused with `GameMoving` (or skipped, for bulk), so nothing writes to either folder.
 4. When no file of the game is in `running` (phase `Stopping` → `Moving`), write the move note (§6.4) and spawn the worker (§6.3) on a blocking task with a `CancellationToken`. The worker reports `MoveProgress{bytes_done, bytes_total}` (coalesced to 4/s) and a final `MoveFinished(Result<MoveOutcome, MoveFailure>)` on a channel the loop selects on.
 5. On success the loop sets `Game.folder = T`, marks dirty and **saves immediately** (awaiting `write_atomic`, not the 1 s tick). If the save fails: the move is undone (for a rename: rename back; for a copy: delete the copy) and reported as `SaveFailed`; the old folder is untouched.
-6. After the save, for a copy: delete the old folder in the background (existing `deleting` bookkeeping, keyed by the old folder) and update the note to phase `Saved`; delete the note when the old folder is gone. A failure to delete the old copy is reported as a warning (the game has moved; the user may delete the leftover by hand) and the note is removed.
+6. After the save the move is over: send `MoveFinished`, then step 7 follows at once. For a copy, the old folder is then deleted in the background (existing `deleting` bookkeeping, keyed by the old folder, so shutdown waits for it; no other move starts meanwhile because both share the note) with the note at phase `Saved`; the note is deleted when the old folder is gone. A failure to delete the old copy is reported by `MoveOldCopyLeft` (the game has moved; the user may delete the leftover by hand) and the note is removed.
 7. Clear `Moving`, send `GameChanged`, then put the `resume` files back to `Queued` and let `schedule()` run them.
 8. On cancel or failure before the save: the worker removes what it created under `T` (only `T` itself if it created it, otherwise only entries it copied), the folder stays the old one, the note is deleted, the `resume` files go back to `Queued`, and `MoveFailed{game, reason}` is sent.
 
@@ -114,7 +114,7 @@ Shutdown during a move: `queue.shutdown()` cancels the worker and waits for its 
 
 ### 6.5 Library paths
 
-- After the save, the Tauri side calls a new library command `rebase_paths{game, from, to}`. For `install_folder`, `executable` and `RunnerPick::Proton{folder}`: a path that is `from` or starts with `from` is rewritten to the same relative path under `to`. Other paths stay. The library saves `library.json` as usual.
+- After the save, the Tauri side calls a new library command `rebase_paths{game, from, to}` (for `from` and, when the old folder was a symlink, for its real path too). For `install_folder`, `executable` and `RunnerPick::Proton{folder}`: a path that is `from` or starts with `from` is rewritten to the same relative path under `to`. Other paths stay. The library saves `library.json` as usual. A start that recovers a saved move (§6.4) rebases once as well, as a rebase is safe to repeat; shutdown waits for the bridge to handle the queue's last events before it stops the library; and a broadcast lag lifts the library's move hold for every game the queue says is not moving.
 - The `GameChanged` event re-probes extracted games through the bridge, which refreshes `Slot.folder`.
 - The library busy check (verify, setup, play) is asked by the Tauri command before sending `MoveGame`; a game that starts setup or play during a move is refused by the library (new: `library` refuses those while the shell has flagged the game as moving, via `set_moving{game, bool}`).
 
@@ -122,14 +122,14 @@ Shutdown during a move: `queue.shutdown()` cancels the worker and waits for its 
 
 - Tauri command `move_game_folder(game_id, parent) -> ()` (errors as `AppError` kinds `game_moving`, `move_refused`… with the `MoveError` message).
 - Tauri command `cancel_move(game_id)`.
-- New `QueueEvent`s: `MoveProgress{game, bytes_done, bytes_total}`, `MoveFinished{game, warning: Option<String>}`, `MoveFailed{game, reason}`. `GameView` gains `moving: Option<MoveView{to, bytes_done, bytes_total}>` (view only, never stored).
+- New `QueueEvent`s: `MoveProgress{game, bytes_done, bytes_total}`, `MoveFinished{game, from, from_real, to}`, `MoveOldCopyLeft{game, from, to, warning}` (a failed delete of the old copy, sent after `MoveFinished`), `MoveFailed{game, from, to, left_at_target, reason}`. `GameView` gains `moving: Option<MoveView{to, bytes_done, bytes_total}>` (view only, never stored).
 - The game's derived status is unchanged by moving; the UI shows the move layer from `moving`.
 
 ### 6.7 UI
 
 - **MOVE FOLDER** button in the game panel's everyday zone after OPEN FOLDER, with an icon in the same style. **Move folder…** in the game menu after Open folder. **Move folder of X** in the palette's per-game rows. None for local games. Disabled with a hint while extracting, checking, setting up or playing.
 - Flow: click → folder picker (`api.pickFolder` gains an optional `defaultPath`, set to the current folder's parent) → confirm dialog: "Move <name> to <T>?", a line saying downloads pause and resume by themselves, buttons Cancel / Move. A refusal shows its message in the dialog.
-- While moving: the dialog shows a thick progress bar with bytes and a Cancel button (a same-drive rename shows "Moving…" with no bar). Esc/outside click hide the dialog but do not cancel; the game panel and sidebar status line show `Moving n%` with the game colour, and reopening the dialog shows progress again. On success the dialog closes and the folder line updates; a warning (old copy not deleted) shows in the dialog's place as a note. On failure the dialog shows the reason with Close.
+- While moving: the dialog shows a thick progress bar with bytes and a Cancel button (a same-drive rename shows "Moving…" with no bar; Cancel goes once everything is copied, as it can no longer cancel). Esc/outside click hide the dialog but do not cancel; the game panel and sidebar status line show `Moving n%` in the game colour, and reopening the dialog shows progress again. On success the dialog closes and the folder line updates. A leftover old copy is reported after that, as a note in the error strip (or in the dialog if it is still open). On failure the dialog shows the reason with Close. A dialog whose move was accepted but whose end never arrived (a resync) shows an ended state. Remove, Resume and Retry are disabled on the panel while the folder moves; Pause still works.
 - Pure view model `moveDialogView` in a new `src/lib/move.ts`, tested like `update.ts`. Menu, palette and gating helpers get tests.
 
 ### 6.8 Requirements

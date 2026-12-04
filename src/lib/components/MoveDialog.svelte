@@ -6,7 +6,7 @@
   import type { GameView } from "../api";
   import { gameAccent } from "../color";
   import { isActive } from "../status";
-  import { moveDialogView, moveTarget } from "../move";
+  import { closesItself, moveDialogStep, moveDialogView } from "../move";
   import type { MoveDialogState, MoveRequest } from "../move";
   import type { MoveResult } from "../queue.svelte";
   import Modal from "./Modal.svelte";
@@ -46,19 +46,15 @@
     if (request !== null && game === undefined) onClose();
   });
 
+  // A move that ended well with nothing to tell has nothing to show either.
+  $effect(() => {
+    if (request !== null && closesItself(result)) onClose();
+  });
+
   const step = $derived.by((): MoveDialogState | null => {
     if (request === null || game === undefined) return null;
-    if (result) {
-      return result.ok ? { step: "done", warning: result.warning } : { step: "failed", reason: result.reason };
-    }
-    if (game.moving || started) {
-      return { step: "moving", bytesDone: game.moving?.bytes_done ?? 0, bytesTotal: game.moving?.bytes_total ?? 0 };
-    }
-    return {
-      step: "confirm",
-      target: moveTarget(game.folder, request.parent),
-      downloading: game.files.some((file) => isActive(file.status)),
-    };
+    const downloading = game.files.some((file) => isActive(file.status));
+    return moveDialogStep(game, request.parent, result, started, downloading);
   });
   const view = $derived(step === null || game === undefined ? null : moveDialogView(game.name, step));
 
@@ -99,15 +95,15 @@
         <p class="body" class:error={step.step === "failed"}>{view.body}</p>
       {/if}
       {#if view.progress}
-        <ProgressBar
-          segments={view.progress.percent === null
-            ? []
-            : [{ key: "extracting", fraction: view.progress.percent / 100, minMark: false }]}
-          accent="var(--game)"
-          size="thick"
-          percent={view.progress.percent ?? 0}
-          label="Move progress"
-        />
+        {#if view.progress.percent !== null}
+          <ProgressBar
+            segments={[{ key: "extracting", fraction: view.progress.percent / 100, minMark: false }]}
+            accent="var(--game)"
+            size="thick"
+            percent={view.progress.percent}
+            label="Move progress"
+          />
+        {/if}
         <p class="note num" aria-live="polite">{view.progress.text}</p>
       {/if}
       {#if view.note}
