@@ -51,6 +51,8 @@ const COMMANDS: &[&str] = &[
     "scan_folder",
     "game_folder_for_exe",
     "path_kinds",
+    "move_game_folder",
+    "cancel_move",
     "steam_lookup",
     "update_status",
     "download_update",

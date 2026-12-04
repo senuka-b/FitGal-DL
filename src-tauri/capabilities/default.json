@@ -53,6 +53,8 @@
     "allow-scan-folder",
     "allow-game-folder-for-exe",
     "allow-path-kinds",
+    "allow-move-game-folder",
+    "allow-cancel-move",
     "allow-steam-lookup",
     "allow-update-status",
     "allow-download-update",

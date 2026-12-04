@@ -130,7 +130,7 @@
                 {#if lib}
                   <span style="color: {lib.tone === 'amber' ? 'var(--st-waiting-text)' : 'var(--text-muted)'}">{lib.text}</span>
                 {:else}
-                  <span style="color: var(--st-{line.key}-text)">{line.text}</span>
+                  <span style="color: {game.moving ? accent : `var(--st-${line.key}-text)`}">{line.text}</span>
                 {/if}
                 {#if line.failedNote}
                   <span style="color: var(--st-failed-text)"> · {line.failedNote}</span>

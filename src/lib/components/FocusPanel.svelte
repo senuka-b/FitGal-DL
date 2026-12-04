@@ -27,6 +27,7 @@
   import { windowLabel } from "../window";
   import { filesOf } from "../ui";
   import type { RemoveRequest, Run } from "../ui";
+  import { canMoveFolder, movePercent } from "../move";
   import InstallPanel from "./InstallPanel.svelte";
   import Cover from "./Cover.svelte";
   import FileList from "./FileList.svelte";
@@ -39,6 +40,8 @@
     speeds: Speeds;
     run: Run;
     onRemove: (request: RemoveRequest) => void;
+    /** Asks to move the game's folder: App picks the folder and opens the dialog. */
+    onMove: () => void;
     /** Opens the add dialog for this game. */
     onAddLinks: (game: { id: GameId; name: string }) => void;
     /** The download window setting. */
@@ -47,7 +50,8 @@
     opensAt: string | null;
   }
 
-  let { game, speeds, run, onRemove, onAddLinks, schedule, opensAt }: Props = $props();
+  let { game, speeds, run, onRemove, onMove, onAddLinks, schedule, opensAt }: Props = $props();
+  const canMove = $derived(canMoveFolder(game, libraryStore.views[game.id]));
   const COPIED_MS = 1500;
   /** The switch cannot be turned on while the window is off; a scheduled game can always be turned off. */
   const scheduleLocked = $derived(!schedule.enabled && !game.scheduled);
@@ -56,13 +60,19 @@
   const shownFolder = $derived(gameFolder(game, libraryStore.views[game.id]));
   const files = $derived(game.files);
   const extraction = $derived(gameExtraction(game));
+  /** While a folder moves, the bar shows the move in its own colour too. */
+  const movingPercent = $derived(game.moving ? movePercent(game.moving.bytes_done, game.moving.bytes_total) : null);
   /** While extracting, the bar shows the extraction percent in its own colour instead of the download. */
   const segments = $derived<BarSegment[]>(
-    extraction?.percent != null
-      ? [{ key: "extracting", fraction: extraction.percent / 100, minMark: false }]
-      : barSegments(files),
+    movingPercent !== null
+      ? [{ key: "extracting", fraction: movingPercent / 100, minMark: false }]
+      : extraction?.percent != null
+        ? [{ key: "extracting", fraction: extraction.percent / 100, minMark: false }]
+        : barSegments(files),
   );
-  const fraction = $derived(extraction?.percent != null ? extraction.percent / 100 : gamePercent(files));
+  const fraction = $derived(
+    movingPercent !== null ? movingPercent / 100 : extraction?.percent != null ? extraction.percent / 100 : gamePercent(files),
+  );
   const failureMessage = $derived(game.extraction.state === "failed" ? game.extraction.message : null);
   /** The delete switch only matters while there is something to delete. */
   const deleteSwitch = $derived(showDeleteSwitch(game));
@@ -79,6 +89,11 @@
   });
   const bytes = $derived(gameBytes(files));
   const primary = $derived(primaryAction(files));
+  /** True while the folder moves: remove, resume and retry would write to it, so they wait (pause stays). */
+  const moving = $derived(game.moving !== null);
+  const primaryBlocked = $derived(moving && primary !== null && primary !== "pause");
+  /** Why the move button is off; while the folder moves, also what the held-back buttons say. */
+  const blockedReason = $derived(canMove.ok ? "" : canMove.reason);
   const waiting = $derived(gameStatus(files) === "WaitingForUser");
   const line = $derived(originLine(game.origin, game.release));
   const lineTip = $derived(originTooltip(game.origin, game.release));
@@ -249,6 +264,16 @@
         </div>
       {/if}
 
+      {#if game.moving}
+        <div class="moving">
+          <p class="state" style="color: {accent}">
+            {movingPercent === null ? "Moving…" : `Moving ${movingPercent}%`}
+          </p>
+          <p class="hint" title={game.moving.to}>to {game.moving.to}</p>
+          <button type="button" class="reopen" onclick={onMove}>Show progress</button>
+        </div>
+      {/if}
+
       <InstallPanel {game} {run} />
 
       {#if waiting}
@@ -268,8 +293,10 @@
             <button
               type="button"
               class="primary"
-              title="Shortcut: Space"
+              title={primaryBlocked ? blockedReason : "Shortcut: Space"}
               aria-keyshortcuts="Space"
+              aria-describedby={primaryBlocked ? "move-hint" : undefined}
+              disabled={primaryBlocked}
               onclick={() => runPrimary(primary)}
             >
               <svg class="icon" viewBox="0 0 16 16" fill="currentColor" aria-hidden="true" focusable="false">
@@ -301,6 +328,18 @@
             </svg>
             OPEN FOLDER
           </button>
+          <button
+            type="button"
+            disabled={!canMove.ok}
+            title={canMove.ok ? undefined : canMove.reason}
+            aria-describedby={canMove.ok ? undefined : "move-hint"}
+            onclick={onMove}
+          >
+            <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+              <path d="M1.75 3.75h4l1.5 1.5h7v7.5h-12.5zM7 9.25h4M9.5 7.5l1.75 1.75L9.5 11" />
+            </svg>
+            MOVE FOLDER
+          </button>
           <button type="button" onclick={() => onAddLinks({ id: game.id, name: game.name })}>
             <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
               <path d="M8 2.5v11M2.5 8h11" />
@@ -318,8 +357,10 @@
           <button
             type="button"
             class="remove"
-            title="Shortcut: Delete"
+            title={moving ? blockedReason : "Shortcut: Delete"}
             aria-keyshortcuts="Delete"
+            aria-describedby={moving ? "move-hint" : undefined}
+            disabled={moving}
             onclick={() => onRemove({ target: { game: game.id }, name: game.name })}
           >
             <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
@@ -329,6 +370,10 @@
           </button>
         </div>
       </div>
+      {#if !canMove.ok}
+        <!-- The reason stays visible (a disabled button takes no focus or hover); while moving the layer above says it already. -->
+        <p class="hint" class:sr-only={game.moving !== null} id="move-hint">{canMove.reason}</p>
+      {/if}
       <div class="settings">
         <button
           type="button"
@@ -728,6 +773,21 @@
     }
   }
 
+  .reopen {
+    align-self: flex-start;
+    padding: 0;
+    color: var(--text);
+    font-size: var(--fs-small);
+    text-decoration: underline;
+    text-underline-offset: 2px;
+  }
+
+  .moving {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
   .extraction {
     display: flex;
     flex-direction: column;
@@ -748,5 +808,11 @@
     line-clamp: 3;
     -webkit-box-orient: vertical;
     overflow-wrap: anywhere;
+  }
+
+  .actions button:disabled,
+  .actions button:disabled:hover {
+    border-color: var(--rule-strong);
+    color: var(--text-faint);
   }
 </style>

@@ -29,7 +29,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::bridge::spawn_bridge;
+use crate::bridge::{rebase_recovered_move, spawn_bridge};
 use crate::logging::init_logging;
 use crate::settings::{SettingsHandle, library_options, spawn_settings_owner};
 use crate::shutdown::{ShutdownTrigger, spawn_shutdown, unix_now};
@@ -80,6 +80,14 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         let queue: QueueHandle = core.queue.clone();
         tauri::async_runtime::spawn(async move { resume_after_update(&queue, interrupted).await });
     }
+    // A crash after a move's save may have left the library's paths on the
+    // old folder; point them at the new one (a rebase is safe to repeat).
+    if let Some(recovered) = core.queue.recovered_move().cloned() {
+        let library: LibraryHandle = core.library.clone();
+        tauri::async_runtime::spawn(async move {
+            rebase_recovered_move(&library, &recovered).await;
+        });
+    }
     let data_dir_for_shutdown: PathBuf = data_dir.clone();
     let settings_handle: SettingsHandle = spawn_settings_owner(
         data_dir,
@@ -89,7 +97,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     );
     // The bridge subscribes before the state is managed, so no event is
     // missed once the page can call a command.
-    let bridge: tauri::async_runtime::JoinHandle<()> = spawn_bridge(
+    let (bridge, bridge_flush) = spawn_bridge(
         app.handle().clone(),
         core.queue.clone(),
         core.library.clone(),
@@ -101,6 +109,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         core.library.clone(),
         core.worker,
         bridge,
+        bridge_flush,
         data_dir_for_shutdown,
     );
     let updater: UpdaterHandle = spawn_updater(app.handle().clone(), shutdown.clone());
@@ -290,6 +299,7 @@ mod tests {
                 extraction: Extraction::NotStarted,
                 delete_archives: false,
                 delete_mode: DeleteMode::default(),
+                moving: None,
             }],
             max_concurrent: 3,
             resolver_waiting: None,

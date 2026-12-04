@@ -10,8 +10,9 @@
 //! - [`worker`]: the task that owns the one resolver (the browser) and shares
 //!   it between downloads through channels.
 //! - `manager` (private): the task that owns every game and file, runs the
-//!   downloads and the extractions (see [`crate::extract`]) and saves the
-//!   state. Start it with [`spawn_queue`].
+//!   downloads and the extractions (see [`crate::extract`]), moves a game's
+//!   folder (see [`crate::relocate`]) and saves the state. Start it with
+//!   [`spawn_queue`].
 //! - `api` (private, re-exported here): the commands you send it, the events
 //!   it publishes, and the [`QueueHandle`] you talk to it through.
 
@@ -24,8 +25,8 @@ mod manager;
 
 pub use api::{
     AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
-    FileView, GameView, LinkEditError, QueueConfig, QueueError, QueueEvent, QueueHandle,
-    QueueSnapshot, Selection, Target,
+    FileView, GameView, LinkEditError, MoveError, MoveView, QueueConfig, QueueError, QueueEvent,
+    QueueHandle, QueueSnapshot, RecoveredMove, Selection, Target,
 };
 pub use manager::spawn_queue;
 

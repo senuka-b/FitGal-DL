@@ -88,6 +88,12 @@ impl From<QueueError> for AppError {
                 "duplicate_filename",
                 "Two of these links would be saved under the same file name.",
             ),
+            QueueError::AddLinks(AddLinksError::Moving)
+            | QueueError::LinkEdit(LinkEditError::Moving) => AppError::new(
+                "game_moving",
+                "The game's folder is being moved. Try again when the move is over.",
+            ),
+            QueueError::Move(error) => AppError::new("move_refused", error.to_string()),
             QueueError::Stopped => {
                 AppError::new("queue_stopped", "The download queue has stopped.")
             }
@@ -135,6 +141,14 @@ impl From<LibraryError> for AppError {
                 AppError::new("unknown_game", "The library does not know this game.")
             }
             LibraryError::Stopped => AppError::new("library_stopped", "The app is closing."),
+            LibraryError::Moving => AppError::new(
+                "game_moving",
+                "The game's folder is being moved. Try again when the move is over.",
+            ),
+            LibraryError::Busy => AppError::new(
+                "library_busy",
+                "The game is being checked, installed or played. Try again when it is done.",
+            ),
         }
     }
 }
@@ -174,7 +188,7 @@ impl From<ImportError> for AppError {
 mod tests {
     use super::*;
     use fitgal_core::error::{LinkError, StoreError};
-    use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
+    use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, MoveError, QueueError};
 
     #[test]
     fn queue_errors_map_to_their_kinds() {
@@ -220,7 +234,28 @@ mod tests {
             ),
             (QueueError::Stopped, "queue_stopped"),
             (QueueError::SaveFailed, "save_failed"),
+            (QueueError::AddLinks(AddLinksError::Moving), "game_moving"),
+            (QueueError::LinkEdit(LinkEditError::Moving), "game_moving"),
         ];
+        let refusals: [MoveError; 12] = [
+            MoveError::NotFound,
+            MoveError::LocalGame,
+            MoveError::Busy,
+            MoveError::AnotherMove,
+            MoveError::NotAbsolute,
+            MoveError::SameFolder,
+            MoveError::InsideItself,
+            MoveError::TargetNotEmpty,
+            MoveError::FolderInUse,
+            MoveError::NotEnoughSpace,
+            MoveError::Unreadable,
+            MoveError::FolderMissing,
+        ];
+        let cases = cases.into_iter().chain(
+            refusals
+                .into_iter()
+                .map(|refusal| (QueueError::Move(refusal), "move_refused")),
+        );
         for (error, kind) in cases {
             assert_eq!(AppError::from(error).kind, kind);
         }
@@ -291,6 +326,8 @@ mod tests {
     #[test]
     fn library_errors_map_to_their_kinds() {
         let cases: Vec<(LibraryError, &str)> = vec![
+            (LibraryError::Moving, "game_moving"),
+            (LibraryError::Busy, "library_busy"),
             (LibraryError::NotInstalled, "not_installed"),
             (LibraryError::NoExecutable, "no_executable"),
             (LibraryError::InvalidPath("x".into()), "invalid_path"),

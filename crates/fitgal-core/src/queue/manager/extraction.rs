@@ -191,6 +191,10 @@ where
         if self.extracting.contains_key(&game_id) {
             return Some("an extraction is already running or still stopping");
         }
+        // Nothing may write to the folder while it moves.
+        if self.is_moving(game_id) {
+            return Some("the game's folder is being moved");
+        }
         if game.files.is_empty()
             || game
                 .files
@@ -249,7 +253,7 @@ where
             password,
         };
         game.extraction = Extraction::Extracting { percent: 0 };
-        let view = game_view(game);
+        let view = game_view(game, self.moving.as_ref());
         self.dirty = true;
         self.emit(QueueEvent::GameChanged(view));
 
@@ -469,7 +473,7 @@ where
             return;
         }
         game.extraction = next;
-        let view = game_view(game);
+        let view = game_view(game, self.moving.as_ref());
         self.dirty = true;
         self.emit(QueueEvent::GameChanged(view));
     }
@@ -516,7 +520,7 @@ where
             return;
         }
         game.delete_archives = delete_archives;
-        let view = game_view(game);
+        let view = game_view(game, self.moving.as_ref());
         self.dirty = true;
         self.emit(QueueEvent::GameChanged(view));
     }
@@ -530,7 +534,7 @@ where
             return;
         }
         game.delete_mode = mode;
-        let view = game_view(game);
+        let view = game_view(game, self.moving.as_ref());
         self.dirty = true;
         self.emit(QueueEvent::GameChanged(view));
     }

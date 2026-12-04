@@ -10,8 +10,8 @@
 //! data it does not understand.
 
 pub mod atomic;
-pub mod settings;
 pub mod resume_note;
+pub mod settings;
 pub mod state_file;
 
 use std::path::PathBuf;
