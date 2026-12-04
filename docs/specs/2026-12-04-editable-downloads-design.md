@@ -80,7 +80,7 @@ Reuses `ChooseFiles.svelte` and `Modal.svelte` as they are. The confirm dialog f
 - A file running when Apply runs: stopped, then deleted (existing `StopIntent::Remove`).
 - Extraction running or done: reset as removal already does; unpacked output stays.
 - The user unticks every held file and ticks nothing: Apply disabled (check 5 also refuses it in Rust).
-- The re-read lists a link that belongs to another game: shown unticked; ticking it is refused with the duplicate message.
+- The re-read lists a link that belongs to another game: shown unticked; ticking it is refused with the duplicate message. **(builder deviation, kept: the page parse already rejects such a link as a duplicate, so it never becomes a row and is not shown at all.)**
 - The post changed and no longer lists a held file: the held file still shows, ticked.
 - Two windows of state cannot race: the queue manager applies commands one at a time.
 

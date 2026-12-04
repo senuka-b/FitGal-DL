@@ -4,6 +4,7 @@ import type { ReviewFile } from "./choose";
 import {
   applyLabel,
   buildEditList,
+  editApplyLabel,
   canApply,
   changedFiles,
   confirmText,
@@ -181,6 +182,14 @@ describe("labels and confirmation", () => {
     expect(applyLabel(1, 0)).toBe("Add 1 file");
     expect(applyLabel(0, 3)).toBe("Remove 3 files");
     expect(applyLabel(2, 3)).toBe("Add 2 · Remove 3 files");
+  });
+
+  it("apply_label_counts_real_files_not_link_pieces", () => {
+    const list = buildEditList(game([{ name: "Main", ids: ["a", "b", "c", "d", "e"] }, { name: "E", ids: ["f"] }]));
+    const unchecked = startingUnchecked(list);
+    for (const id of ["a", "b", "c", "d", "e"]) unchecked.add(id);
+    expect(editApplyLabel(list, unchecked)).toBe("Remove 1 file");
+    expect(editApplyLabel(list, startingUnchecked(list))).toBe("Apply");
   });
 
   const rows = (n: number): ReviewFile[] =>

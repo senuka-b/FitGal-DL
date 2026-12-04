@@ -9,6 +9,7 @@
   import type { ReviewGame } from "../choose";
   import {
     applyLabel,
+    editApplyLabel,
     buildEditList,
     canApply,
     changedFiles,
@@ -175,7 +176,7 @@
   {busy}
   singleName={game?.name ?? ""}
   singleFolder=""
-  applyLabel={busy ? "Applying…" : plan === null ? "Apply" : applyLabel(plan.add.length, plan.remove.length)}
+  applyLabel={busy ? "Applying…" : list === null || plan === null ? "Apply" : editApplyLabel(list, unchecked)}
   applyDisabled={verdict === null || !verdict.ok || busy}
   notes={shownNotes}
   {error}

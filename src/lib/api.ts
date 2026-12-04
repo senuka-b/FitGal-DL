@@ -448,7 +448,7 @@ export const addGame = (
   scheduled: boolean,
   leftOut: string[],
 ): Promise<GameId> =>
-  invoke("add_game", { name, folder, links, origin, scheduled, left_out: leftOut });
+  invoke("add_game", { name, folder, links, origin, scheduled, leftOut });
 export const setGameScheduled = (gameId: GameId, scheduled: boolean): Promise<void> =>
   invoke("set_game_scheduled", { gameId, scheduled });
 export const extract = (gameId: GameId, password: string | null): Promise<void> =>

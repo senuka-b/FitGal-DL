@@ -186,6 +186,12 @@ export function applyLabel(add: number, remove: number): string {
   return "Apply";
 }
 
+/** The Apply label for the current ticks; counts are real files touched, as in the confirm dialog. */
+export function editApplyLabel(list: EditList, unchecked: ReadonlySet<string>): string {
+  const { added, removed } = changedFiles(list, unchecked);
+  return applyLabel(added.length, removed.length);
+}
+
 /** Real-file rows with at least one added link, and with at least one removed link. */
 export function changedFiles(
   list: EditList,

@@ -105,7 +105,7 @@ git commit -m "feat(store): remember the links a game left out"
 - Produces: `Command::AddGame { …, left_out: Vec<ParsedLink>, reply }`.
 - Produces: `GameView.left_out: Vec<LeftOutView>` and `GameView.left_out_groups: Vec<LeftOutGroupView>`, where `LeftOutView { link: String, link_id: String, filename: String }` (`link` is `url().to_string()`, `link_id` is `file_id()`) and `LeftOutGroupView { name: String, kind: FileKind, links: Vec<String> }` (groups the left-out links with `crate::repack::group_files`, member `links` are `LeftOutView.link` values in piece order; every entry is in exactly one group).
 - Produces (TS): `GameView.left_out: LeftOutView[]`, `GameView.left_out_groups: LeftOutGroupView[]`; `addGame(name, folder, links, origin, scheduled, leftOut: string[])`; `AddPlan.leftOut: string[]`.
-- Produces: `add_game` Tauri arg `left_out` (snake_case in invoke payload: `left_out`).
+- Produces: `add_game` Tauri arg `left_out` (camelCase in the invoke payload: `leftOut`, like every other argument).
 
 - [ ] **Step 1: Write the failing Rust tests.**
   - integration `add_game_stores_the_left_out_links_in_the_view`: add a game with 2 links and 1 `left_out`; snapshot shows `left_out[0].link_id`, `.filename`, and one `left_out_groups` entry.
