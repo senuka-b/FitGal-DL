@@ -4,7 +4,7 @@
 export type AppAction = "games" | "browse" | "add" | "add-local" | "settings" | "pause-all" | "resume-all";
 
 /** An action on one game. */
-export type GameAction = "open" | "play" | "folder" | "move-folder" | "pause" | "resume";
+export type GameAction = "open" | "play" | "folder" | "move-folder" | "choose-files" | "pause" | "resume";
 
 /** One row of the palette. */
 export type PaletteItem =
@@ -19,6 +19,7 @@ export interface PaletteGame {
   canPlay: boolean;
   canPause: boolean;
   canMove: boolean;
+  canEdit: boolean;
   canResume: boolean;
 }
 
@@ -80,6 +81,7 @@ function gameActionRows(game: PaletteGame): PaletteItem[] {
   if (game.canPlay) rows.push(row("play", `Play ${game.name}`));
   rows.push(row("folder", `Open folder of ${game.name}`));
   if (game.canMove) rows.push(row("move-folder", `Move folder of ${game.name}`));
+  if (game.canEdit) rows.push(row("choose-files", `Choose files of ${game.name}`));
   if (game.canPause) rows.push(row("pause", `Pause ${game.name}`));
   if (game.canResume) rows.push(row("resume", `Resume ${game.name}`));
   return rows;

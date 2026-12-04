@@ -44,13 +44,15 @@
     onMove: () => void;
     /** Opens the add dialog for this game. */
     onAddLinks: (game: { id: GameId; name: string }) => void;
+    /** Opens the file checklist of this game. */
+    onEditFiles: (id: GameId) => void;
     /** The download window setting. */
     schedule: Schedule;
     /** Next opening of the window (`HH:MM` or `Fri 22:00`), or null when it is off. */
     opensAt: string | null;
   }
 
-  let { game, speeds, run, onRemove, onMove, onAddLinks, schedule, opensAt }: Props = $props();
+  let { game, speeds, run, onRemove, onMove, onAddLinks, onEditFiles, schedule, opensAt }: Props = $props();
   const canMove = $derived(canMoveFolder(game, libraryStore.views[game.id]));
   const COPIED_MS = 1500;
   /** The switch cannot be turned on while the window is off; a scheduled game can always be turned off. */
@@ -346,6 +348,20 @@
             </svg>
             ADD LINKS
           </button>
+          {#if game.origin?.kind !== "local"}
+            <button
+              type="button"
+              disabled={moving}
+              title={moving ? blockedReason : undefined}
+              aria-describedby={moving ? "move-hint" : undefined}
+              onclick={() => onEditFiles(game.id)}
+            >
+              <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
+                <path d="M2.5 3.5h2M6.5 3.5h7M2.5 8h2M6.5 8h7M2.5 12.5h2M6.5 12.5h7" />
+              </svg>
+              CHOOSE FILES
+            </button>
+          {/if}
           <button type="button" onclick={() => void copyAll()}>
             <svg class="icon" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true" focusable="false">
               <path d="M5.5 5.5h8v8h-8zM10.5 5.5v-3h-8v8h3" />
