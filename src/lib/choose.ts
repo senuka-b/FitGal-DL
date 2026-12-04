@@ -33,6 +33,8 @@ export interface AddPlan {
   folder: string;
   links: string[];
   origin: Origin;
+  /** The game's unchecked links, in file order; stored as left out, not downloaded. */
+  leftOut: string[];
 }
 
 const OPTIONAL_PREFIX = "fg-optional-";
@@ -142,14 +144,22 @@ export function plan(
   for (const game of games) {
     const links = chosen(game.files, unchecked);
     if (links.length === 0) continue;
+    const leftOut = game.files.flatMap((file) => file.links.filter((link) => unchecked.has(link)));
     calls.push(
       several
-        ? { name: game.name, folder: game.folder, links, origin: originForGroup(game.group, source) }
+        ? {
+            name: game.name,
+            folder: game.folder,
+            links,
+            origin: originForGroup(game.group, source),
+            leftOut,
+          }
         : {
             name: singleName,
             folder: singleFolder,
             links,
             origin: originForAdd([game.group], source),
+            leftOut,
           },
     );
   }

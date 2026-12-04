@@ -602,6 +602,8 @@ mod tests {
             delete_archives: false,
             delete_mode: DeleteMode::default(),
             moving: None,
+            left_out: Vec::new(),
+            left_out_groups: Vec::new(),
         }
     }
 

@@ -36,6 +36,14 @@
     /** The name and folder typed in the add dialog, shown when there is one game. */
     singleName: string;
     singleFolder: string;
+    /** Replaces the footer button's text (the add dialog says how many files it adds). */
+    applyLabel?: string;
+    /** Replaces the footer button's rule (the add dialog needs one file chosen and nothing busy). */
+    applyDisabled?: boolean;
+    /** Muted lines under the toolbar. */
+    notes?: string[];
+    /** A failure to show above the footer. */
+    error?: string;
     onChange: (next: Set<string>) => void;
     onBack: () => void;
     onAdd: () => void;
@@ -50,6 +58,10 @@
     busy,
     singleName,
     singleFolder,
+    applyLabel,
+    applyDisabled,
+    notes = [],
+    error,
     onChange,
     onBack,
     onAdd,
@@ -109,6 +121,12 @@
       {/if}
     </div>
 
+    <div class="notes" aria-live="polite">
+      {#each notes as note (note)}
+        <p class="note">{note}</p>
+      {/each}
+    </div>
+
     {#if !several && singleLine}
       <p class="single">{singleLine}</p>
     {/if}
@@ -152,6 +170,8 @@
 
     {#if total}<p class="total">{total}</p>{/if}
 
+    {#if error}<p class="error" role="alert">{error}</p>{/if}
+
     <footer>
       <button type="button" class="secondary back" onclick={onBack}>
         <BackIcon />
@@ -160,10 +180,10 @@
       <button
         type="button"
         class="primary"
-        disabled={chosenCount === 0 || busy}
+        disabled={applyDisabled ?? (chosenCount === 0 || busy)}
         onclick={onAdd}
       >
-        {addLabel(gameCount, chosenCount)}
+        {applyLabel ?? addLabel(gameCount, chosenCount)}
       </button>
     </footer>
   </div>
@@ -205,6 +225,29 @@
   .toolbar {
     display: flex;
     gap: var(--sp-2);
+  }
+
+  .notes {
+    display: flex;
+    flex-direction: column;
+    gap: var(--sp-1);
+  }
+
+  .notes:empty {
+    display: none;
+  }
+
+  .note {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--fs-small);
+  }
+
+  .error {
+    margin: 0;
+    color: var(--st-failed-text);
+    font-size: var(--fs-body);
+    overflow-wrap: anywhere;
   }
 
   .single {

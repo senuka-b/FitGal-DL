@@ -125,7 +125,7 @@ async fn main() {
 
     if let Some(game) = new_game {
         match queue
-            .add_game(game.name, game.folder, game.links, game.origin)
+            .add_game(game.name, game.folder, game.links, game.origin, Vec::new())
             .await
         {
             Ok(id) => println!("added game {id:?}"),

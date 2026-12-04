@@ -24,9 +24,10 @@ mod api;
 mod manager;
 
 pub use api::{
-    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
-    FileView, GameView, LinkEditError, MoveError, MoveView, QueueConfig, QueueError, QueueEvent,
-    QueueHandle, QueueSnapshot, RecoveredMove, Selection, Target,
+    AddError, AddLinksError, AddedLinks, BulkAction, Command, EditFilesError, EditedFiles,
+    FileGroupView, FileProgress, FileView, GameView, LeftOutGroupView, LeftOutView, LinkEditError,
+    MoveError, MoveView, QueueConfig, QueueError, QueueEvent, QueueHandle, QueueSnapshot,
+    RecoveredMove, Selection, Target,
 };
 pub use manager::spawn_queue;
 
@@ -127,6 +128,9 @@ pub struct Game {
     pub delete_mode: DeleteMode,
     /// The files, in the order they were pasted.
     pub files: Vec<File>,
+    /// Links the user took out of the checklist, in checklist order. They are
+    /// not files: they can be put back later. Never a file's link.
+    pub left_out: Vec<ParsedLink>,
 }
 
 /// One file of a game and everything the queue knows about it.
@@ -291,6 +295,7 @@ pub(crate) mod test_support {
             delete_archives: false,
             delete_mode: DeleteMode::default(),
             files,
+            left_out: Vec::new(),
         }
     }
 }

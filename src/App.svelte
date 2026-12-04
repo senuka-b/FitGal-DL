@@ -39,6 +39,7 @@
   import PasteDialog from "./lib/components/PasteDialog.svelte";
   import ContextMenu from "./lib/components/ContextMenu.svelte";
   import RemoveDialog from "./lib/components/RemoveDialog.svelte";
+  import EditFiles from "./lib/components/EditFiles.svelte";
   import MoveDialog from "./lib/components/MoveDialog.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
@@ -55,6 +56,8 @@
   let dragging = $state(false);
   /** The game the add dialog adds to; `null` starts a new game. */
   let addTo: { id: GameId; name: string } | null = $state(null);
+  /** The game whose file checklist is open; `null` keeps it closed. */
+  let editGameId: GameId | null = $state(null);
   let view = $state<View>("dashboard");
   /** The view Settings returns to. */
   let settingsReturn: View = "dashboard";
@@ -210,6 +213,11 @@
 
   const selectedGame = $derived(queue.games.find((game) => game.id === selectedId) ?? null);
   const glow = $derived(selectedGame ? gameAccent(selectedGame) : null);
+  const editGame = $derived(editGameId === null ? null : (queue.games.find((game) => game.id === editGameId) ?? null));
+  // A game removed while its checklist is open closes the checklist.
+  $effect(() => {
+    if (editGameId !== null && editGame === null) editGameId = null;
+  });
   /** The context game colour for edges: the selected game's, or neutral grey with none. */
   const contextGame = $derived(glow ?? "#8a9299");
 
@@ -297,6 +305,7 @@
         canPlay: library?.install.state === "installed" && !library.playing,
         canPause: bulk.pause,
         canMove: canMoveFolder(game, library).ok,
+        canEdit: game.origin?.kind !== "local" && game.moving === null,
         canResume: bulk.start,
       };
     }),
@@ -386,6 +395,9 @@
           if (game) startMove(game);
           break;
         }
+        case "choose-files":
+          editGameId = item.gameId;
+          break;
         case "pause":
           void run(() => api.bulkAction("pause", { games }));
           break;
@@ -586,6 +598,9 @@
       case "move-folder":
         startMove(game);
         break;
+      case "choose-files":
+        editGameId = game.id;
+        break;
       case "remove":
         removeRequest = { target, name: game.name };
         break;
@@ -739,6 +754,7 @@
             onRemove={(request) => (removeRequest = request)}
             onMove={() => startMove(selectedGame)}
             onAddLinks={(target) => openPaste(target)}
+            onEditFiles={(id) => (editGameId = id)}
           />
         {/key}
       {/if}
@@ -780,6 +796,8 @@
     {run}
     onClose={() => (removeRequest = null)}
   />
+
+  <EditFiles game={editGame} onClose={() => (editGameId = null)} {run} />
 
   <MoveDialog
     request={moveRequest}

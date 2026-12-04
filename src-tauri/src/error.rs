@@ -8,7 +8,7 @@
 use fitgal_core::error::{LinkError, StoreError};
 use fitgal_core::import::ImportError;
 use fitgal_core::library::LibraryError;
-use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, QueueError};
+use fitgal_core::queue::{AddError, AddLinksError, EditFilesError, LinkEditError, QueueError};
 use fitgal_core::steam::SteamError;
 use serde::Serialize;
 
@@ -93,6 +93,34 @@ impl From<QueueError> for AppError {
                 "game_moving",
                 "The game's folder is being moved. Try again when the move is over.",
             ),
+            QueueError::EditFiles(error) => match error {
+                EditFilesError::GameNotFound => {
+                    AppError::new("game_not_found", "That game is no longer in the queue.")
+                }
+                EditFilesError::LocalGame => AppError::new(
+                    "local_game",
+                    "This game was added from disk; it has no downloads.",
+                ),
+                EditFilesError::Moving => AppError::new(
+                    "game_moving",
+                    "The game's folder is being moved. Try again when the move is over.",
+                ),
+                EditFilesError::FileNotFound => {
+                    AppError::new("file_not_found", "That file is no longer in the queue.")
+                }
+                EditFilesError::NoFilesLeft => AppError::new(
+                    "no_files_left",
+                    "At least one file must stay. To remove the game, use Remove.",
+                ),
+                EditFilesError::DuplicateLink => AppError::new(
+                    "duplicate_link",
+                    "One of these links is already in the queue.",
+                ),
+                EditFilesError::DuplicateFilename => AppError::new(
+                    "duplicate_filename",
+                    "Two of these links would be saved under the same file name.",
+                ),
+            },
             QueueError::Move(error) => AppError::new("move_refused", error.to_string()),
             QueueError::Stopped => {
                 AppError::new("queue_stopped", "The download queue has stopped.")
@@ -188,7 +216,9 @@ impl From<ImportError> for AppError {
 mod tests {
     use super::*;
     use fitgal_core::error::{LinkError, StoreError};
-    use fitgal_core::queue::{AddError, AddLinksError, LinkEditError, MoveError, QueueError};
+    use fitgal_core::queue::{
+        AddError, AddLinksError, EditFilesError, LinkEditError, MoveError, QueueError,
+    };
 
     #[test]
     fn queue_errors_map_to_their_kinds() {
@@ -311,6 +341,52 @@ mod tests {
         assert_eq!(
             mapped(AddLinksError::DuplicateFilename),
             AppError::from(QueueError::Add(AddError::DuplicateFilename))
+        );
+    }
+
+    #[test]
+    fn edit_files_errors_map_to_their_kinds() {
+        let mapped = |error: EditFilesError| AppError::from(QueueError::EditFiles(error));
+        let cases: Vec<(EditFilesError, &str)> = vec![
+            (EditFilesError::GameNotFound, "game_not_found"),
+            (EditFilesError::LocalGame, "local_game"),
+            (EditFilesError::Moving, "game_moving"),
+            (EditFilesError::FileNotFound, "file_not_found"),
+            (EditFilesError::NoFilesLeft, "no_files_left"),
+            (EditFilesError::DuplicateLink, "duplicate_link"),
+            (EditFilesError::DuplicateFilename, "duplicate_filename"),
+        ];
+        for (error, kind) in cases {
+            assert_eq!(mapped(error).kind, kind, "{error:?}");
+        }
+        assert_eq!(
+            mapped(EditFilesError::NoFilesLeft).message,
+            "At least one file must stay. To remove the game, use Remove."
+        );
+        // The shared kinds carry the same texts as their AddLinks and LinkEdit arms.
+        assert_eq!(
+            mapped(EditFilesError::GameNotFound),
+            AppError::from(QueueError::AddLinks(AddLinksError::GameNotFound))
+        );
+        assert_eq!(
+            mapped(EditFilesError::LocalGame),
+            AppError::from(QueueError::AddLinks(AddLinksError::LocalGame))
+        );
+        assert_eq!(
+            mapped(EditFilesError::Moving),
+            AppError::from(QueueError::AddLinks(AddLinksError::Moving))
+        );
+        assert_eq!(
+            mapped(EditFilesError::DuplicateLink),
+            AppError::from(QueueError::AddLinks(AddLinksError::DuplicateLink))
+        );
+        assert_eq!(
+            mapped(EditFilesError::DuplicateFilename),
+            AppError::from(QueueError::AddLinks(AddLinksError::DuplicateFilename))
+        );
+        assert_eq!(
+            mapped(EditFilesError::FileNotFound),
+            AppError::from(QueueError::LinkEdit(LinkEditError::NotFound))
         );
     }
 
