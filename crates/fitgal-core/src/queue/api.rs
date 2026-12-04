@@ -78,6 +78,8 @@ pub enum Command {
         links: Vec<ParsedLink>,
         /// Where the links came from.
         origin: Origin,
+        /// Links the user unticked; kept for later, never downloaded.
+        left_out: Vec<ParsedLink>,
         /// Receives the new game's id, or why it was refused.
         reply: oneshot::Sender<Result<GameId, AddError>>,
     },
@@ -473,6 +475,29 @@ pub struct FileGroupView {
     pub file_ids: Vec<FileId>,
 }
 
+/// One link the user left out of a game.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LeftOutView {
+    /// The link's URL.
+    pub link: String,
+    /// The link's file id.
+    pub link_id: String,
+    /// The file name the link carries.
+    pub filename: String,
+}
+
+/// One real file among a game's left-out links, folded like [`FileGroupView`].
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct LeftOutGroupView {
+    /// Friendly name shown to the user.
+    pub name: String,
+    /// Role of the file in the repack.
+    pub kind: FileKind,
+    /// The pieces' [`LeftOutView::link`] values, in piece order. Every
+    /// left-out link is in exactly one group.
+    pub links: Vec<String>,
+}
+
 /// A copy of one game, with the values derived from its files.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct GameView {
@@ -509,6 +534,11 @@ pub struct GameView {
     pub delete_mode: DeleteMode,
     /// The move of the game's folder, while one runs. Derived, never stored.
     pub moving: Option<MoveView>,
+    /// Links the user unticked at paste time; they are not downloaded and can
+    /// be added later.
+    pub left_out: Vec<LeftOutView>,
+    /// The left-out links, folded into the real files they are pieces of.
+    pub left_out_groups: Vec<LeftOutGroupView>,
 }
 
 /// A move of a game's folder, as the UI shows it. Never stored.
@@ -638,6 +668,7 @@ impl QueueHandle {
         folder: PathBuf,
         links: Vec<ParsedLink>,
         origin: Origin,
+        left_out: Vec<ParsedLink>,
     ) -> Result<GameId, QueueError> {
         let (reply, answer) = oneshot::channel();
         self.send(Command::AddGame {
@@ -645,6 +676,7 @@ impl QueueHandle {
             folder,
             links,
             origin,
+            left_out,
             reply,
         })
         .await?;

@@ -300,6 +300,8 @@ mod tests {
                 delete_archives: false,
                 delete_mode: DeleteMode::default(),
                 moving: None,
+                left_out: Vec::new(),
+                left_out_groups: Vec::new(),
             }],
             max_concurrent: 3,
             resolver_waiting: None,

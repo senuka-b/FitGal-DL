@@ -382,6 +382,7 @@ mod tests {
                 dir.path().join("game"),
                 vec![link],
                 Origin::Pasted,
+                Vec::new(),
             )
             .await
             .unwrap();

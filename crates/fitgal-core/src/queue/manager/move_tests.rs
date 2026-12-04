@@ -1161,6 +1161,7 @@ async fn a_new_game_cannot_use_the_folder_a_move_goes_to() {
         parent.join("g").join("sub"),
         vec![link("n", "n.rar")],
         Origin::Pasted,
+        Vec::new(),
     );
 
     assert_eq!(same, Err(AddError::FolderInUse));

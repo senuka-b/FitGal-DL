@@ -119,6 +119,20 @@ export interface FileGroupView {
   file_ids: FileId[];
 }
 
+/** `LeftOutView`: one link the user left out of a game. */
+export interface LeftOutView {
+  link: string;
+  link_id: string;
+  filename: string;
+}
+
+/** `LeftOutGroupView`: left-out links folded into one real file; `links` are `LeftOutView.link` values. */
+export interface LeftOutGroupView {
+  name: string;
+  kind: FileKind;
+  links: string[];
+}
+
 /** `MoveView`: a folder move in progress; `bytes_total` is 0 for a same-drive rename. */
 export interface MoveView {
   to: string;
@@ -148,6 +162,10 @@ export interface GameView {
   delete_mode: DeleteMode;
   /** The folder move in progress, or null. View only: never stored. */
   moving: MoveView | null;
+  /** Links the user unticked at paste time; not downloaded, can be added later. */
+  left_out: LeftOutView[];
+  /** The left-out links folded into the real files they are pieces of. */
+  left_out_groups: LeftOutGroupView[];
 }
 
 export interface FileProgress {
@@ -422,7 +440,9 @@ export const addGame = (
   links: string[],
   origin: Origin,
   scheduled: boolean,
-): Promise<GameId> => invoke("add_game", { name, folder, links, origin, scheduled });
+  leftOut: string[],
+): Promise<GameId> =>
+  invoke("add_game", { name, folder, links, origin, scheduled, left_out: leftOut });
 export const setGameScheduled = (gameId: GameId, scheduled: boolean): Promise<void> =>
   invoke("set_game_scheduled", { gameId, scheduled });
 export const extract = (gameId: GameId, password: string | null): Promise<void> =>

@@ -48,8 +48,8 @@ use moving::{MoveReport, Mover, Moving, Recovery};
 
 use super::api::{
     AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
-    FileView, GameView, LinkEditError, MoveError, QueueConfig, QueueError, QueueEvent, QueueHandle,
-    QueueSnapshot, Selection, Target,
+    FileView, GameView, LeftOutGroupView, LeftOutView, LinkEditError, MoveError, QueueConfig,
+    QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection, Target,
 };
 use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
 use super::state::{FileEvent, apply, game_status};
@@ -397,9 +397,11 @@ where
                 folder,
                 links,
                 origin,
+                left_out,
                 reply,
             } => {
-                let result: Result<GameId, AddError> = self.add_game(name, folder, links, origin);
+                let result: Result<GameId, AddError> =
+                    self.add_game(name, folder, links, origin, left_out);
                 // The caller may have stopped waiting; nothing to do then.
                 let _ = reply.send(result);
             }
@@ -469,6 +471,7 @@ where
         folder: PathBuf,
         links: Vec<crate::links::ParsedLink>,
         origin: Origin,
+        left_out: Vec<crate::links::ParsedLink>,
     ) -> Result<GameId, AddError> {
         // "Local" means zero files and comes in through `add_local_game`.
         if matches!(origin, Origin::Local) {
@@ -500,6 +503,10 @@ where
             }
         }
 
+        let left_out: Vec<crate::links::ParsedLink> = left_out
+            .into_iter()
+            .filter(|link| !links.iter().any(|kept| kept.file_id() == link.file_id()))
+            .collect();
         let files: Vec<File> = links
             .into_iter()
             .map(|link| File {
@@ -524,7 +531,7 @@ where
             delete_archives: false,
             delete_mode: DeleteMode::default(),
             files,
-            left_out: Vec::new(),
+            left_out,
         };
         let id: GameId = game.id;
         self.emit(QueueEvent::GameAdded(game_view(&game, None)));
@@ -930,6 +937,10 @@ where
         };
         // Resetting an extraction that is already `NotStarted` emits nothing.
         let reset_emits: bool = game.extraction != Extraction::NotStarted;
+        let fresh_ids: HashSet<String> = fresh
+            .iter()
+            .map(|link| link.file_id().to_string())
+            .collect();
         let added: Vec<FileId> = fresh
             .into_iter()
             .map(|link| {
@@ -947,6 +958,9 @@ where
                 id
             })
             .collect();
+        // A link that is now a file is no longer left out.
+        game.left_out
+            .retain(|link| !fresh_ids.contains(link.file_id()));
         self.dirty = true;
         // After the append, so the event the reset sends already carries the new files.
         self.extraction_after_links_added(game_id);
@@ -1776,6 +1790,16 @@ fn game_view(game: &Game, moving: Option<&Moving>) -> GameView {
             .map(|file| file_view(game.id, file))
             .collect(),
         moving: moving.and_then(|moving| moving.view_of(game.id)),
+        left_out: game
+            .left_out
+            .iter()
+            .map(|link| LeftOutView {
+                link: link.url().to_string(),
+                link_id: link.file_id().to_string(),
+                filename: link.filename().to_string(),
+            })
+            .collect(),
+        left_out_groups: left_out_groups(game),
     }
 }
 
@@ -1792,6 +1816,24 @@ fn file_groups(game: &Game) -> Vec<FileGroupView> {
                 .members
                 .iter()
                 .map(|&index| game.files[index].id)
+                .collect(),
+        })
+        .collect()
+}
+
+/// Folds the game's left-out links into the real files they are pieces of.
+/// Every left-out link lands in exactly one group.
+fn left_out_groups(game: &Game) -> Vec<LeftOutGroupView> {
+    let names: Vec<&str> = game.left_out.iter().map(|link| link.filename()).collect();
+    group_files(&names)
+        .into_iter()
+        .map(|group| LeftOutGroupView {
+            name: group.name,
+            kind: group.kind,
+            links: group
+                .members
+                .iter()
+                .map(|&index| game.left_out[index].url().to_string())
                 .collect(),
         })
         .collect()
@@ -2243,6 +2285,7 @@ mod tests {
             folder: PathBuf::from("/nonexistent/other"),
             links: vec![link],
             origin: Origin::Pasted,
+            left_out: Vec::new(),
             reply,
         };
         f.manager.handle_command(add).await;

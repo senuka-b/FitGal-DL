@@ -38,6 +38,8 @@ function game(id: string, status: GameStatus = "Done", files: FileView[] = [file
     delete_archives: false,
     delete_mode: "after_all",
     moving: null,
+    left_out: [],
+    left_out_groups: [],
   };
 }
 

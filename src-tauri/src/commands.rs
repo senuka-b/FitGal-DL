@@ -309,10 +309,18 @@ pub async fn add_game(
     links: Vec<String>,
     origin: Origin,
     scheduled: bool,
+    left_out: Vec<String>,
 ) -> Result<GameId, AppError> {
     let (name, links) = validate_new_game(&name, &folder, &links)?;
     let origin: Origin = clean_origin(origin)?;
-    let id: GameId = state.queue.add_game(name, folder, links, origin).await?;
+    let left_out: Vec<ParsedLink> = left_out
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    let id: GameId = state
+        .queue
+        .add_game(name, folder, links, origin, left_out)
+        .await?;
     if scheduled {
         state.queue.set_game_scheduled(id, true).await?;
     }
@@ -1381,6 +1389,7 @@ mod tests {
                 dir.path().join("game"),
                 vec![first],
                 Origin::Pasted,
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -1624,6 +1633,8 @@ mod tests {
             delete_archives: false,
             delete_mode: DeleteMode::default(),
             moving: None,
+            left_out: Vec::new(),
+            left_out_groups: Vec::new(),
         }
     }
 

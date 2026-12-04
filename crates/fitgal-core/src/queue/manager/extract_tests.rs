@@ -1344,6 +1344,7 @@ async fn add_game_refuses_the_local_origin() {
         h._root.path().join("other"),
         vec![new_link("a.rar")],
         Origin::Local,
+        Vec::new(),
     );
 
     assert_eq!(result, Err(AddError::LocalOrigin));
@@ -1806,4 +1807,48 @@ async fn add_links_while_the_last_file_is_being_removed_is_refused_and_the_game_
 
     assert!(h.manager.games.is_empty());
     assert_eq!(h.game_removed_events(), 1);
+}
+
+#[tokio::test]
+async fn add_links_removes_added_links_from_left_out() {
+    let mut h = harness(&ARCHIVES, false);
+    let (x, y) = (new_link("x.rar"), new_link("y.rar"));
+    h.manager.games[0].left_out = vec![x.clone(), y.clone()];
+
+    h.manager.add_links(h.game, vec![x]).unwrap();
+
+    assert_eq!(h.manager.games[0].left_out, vec![y.clone()]);
+
+    let held: ParsedLink = h.manager.games[0].files[0].link.clone();
+    h.manager.dirty = false;
+    let result = h.manager.add_links(h.game, vec![held]).unwrap();
+
+    assert!(result.added.is_empty());
+    assert_eq!(h.manager.games[0].left_out, vec![y]);
+    assert!(!h.manager.dirty, "nothing changed, nothing to save");
+}
+
+#[test]
+fn left_out_groups_fold_parts_into_one_file() {
+    let mut game = Game {
+        id: GameId::new(),
+        name: "G".to_string(),
+        folder: PathBuf::from("/nonexistent/g"),
+        created_at: 0,
+        origin: Some(Origin::Pasted),
+        scheduled: false,
+        extraction: Extraction::NotStarted,
+        delete_archives: false,
+        delete_mode: DeleteMode::default(),
+        files: Vec::new(),
+        left_out: Vec::new(),
+    };
+    game.left_out = vec![new_link("x.part01.rar"), new_link("x.part02.rar")];
+
+    let groups = left_out_groups(&game);
+
+    assert_eq!(groups.len(), 1);
+    assert_eq!(groups[0].links.len(), 2);
+    assert_eq!(groups[0].links[0], game.left_out[0].url().to_string());
+    assert_eq!(groups[0].links[1], game.left_out[1].url().to_string());
 }
