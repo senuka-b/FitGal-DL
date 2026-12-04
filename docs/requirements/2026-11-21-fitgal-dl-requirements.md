@@ -402,7 +402,7 @@ These are deliberately left open. Each is a time-boxed spike, and its result goe
   - Find the markers for a removed file.
 - **E2 — HTTP client fingerprint.** If `reqwest` downloads get 403 or a Cloudflare challenge, try `wreq` (Chrome TLS impersonation) behind `HttpFetcher`. **Not triggered by E1:** plain `reqwest` got `206` with no cookies and no User-Agent. Re-open it only if downloads start failing.
 - **E3 — Embedded webview resolver.** Implement `LinkResolver` with a hidden Tauri window. This removes the need for an external browser on Windows (WebView2). It is unknown whether it works on Linux with WebKitGTK.
-- **E4 — Segmented downloads.** Find out whether the download host allows multiple Range connections per file without being throttled. E1 input: one connection gave 0.25–0.55 MiB/s (about 0.3 MiB/s on a 6.5 MB read), and the host's `Content-Range` end is wrong (§3 "Ranges"), so segments are checked by byte count, not by that header.
+- **E4 — Segmented downloads.** Find out whether the download host allows multiple Range connections per file without being throttled. E1 input: one connection gave 0.25–0.55 MiB/s (about 0.3 MiB/s on a 6.5 MB read), and the host's `Content-Range` end is wrong (§3 "Ranges"), so segments are checked by byte count, not by that header. **First result (2026-12-04):** parallel Range requests are allowed, and the total speed grows with their number; see B18.
 
 ## 11. Phases (roadmap)
 
@@ -462,6 +462,21 @@ Each item gets its own spec before any code. Phase placement is decided at spec 
 - B1–B4 are bound by FR-2a: nothing outside the trusted-domain allowlist is fetched.
 - **B17 — Move a game's folder (owner, 2026-12-03).** An existing game's folder can be moved to another place, often another drive, taking everything on disk with it (finished files, `.part` progress, extracted output, anything else in the folder) without loss of data.
   - **Specified.** Spec: `docs/specs/2026-12-03-move-game-folder-design.md`. Requirements: FR-21, FR-64, FR-72.
+- **B18 — Faster downloads through parallel streams (owner, 2026-12-04).** The host limits each request, not the line, so the app should run more requests at once. This is the E4 experiment turned into a feature: split one file into several Range requests (segments) and add the resolve look-ahead from C1, so a freed slot no longer sits idle for the seconds a resolve takes.
+  - **Why.** The owner saw running downloads speed up for a few seconds each time a slot freed and the next file resolved. The cause: one download fewer was sharing the host's capacity during the resolve. The fix is to use that spare capacity all the time.
+  - **Measured (2026-12-04, `dl.fuckingfast.co`, 3 resolved links, 20 s per test, 2 runs in opposite order, ~177 MiB in total).** Every Range request at a non-zero offset answered `206`, also with 6 concurrent requests on the same direct URLs.
+
+    | Streams | HTTP/2, one shared connection | HTTP/1.1, one connection each |
+    |---|---|---|
+    | 1 | 0.97 / 0.55 MiB/s | 0.24 / 0.18 MiB/s |
+    | 3 | 2.00 / 1.06 MiB/s | 1.10 / 1.28 MiB/s |
+    | 6 | 1.88 MiB/s | 1.64 MiB/s |
+
+  - **Findings.**
+    - The total grows with the number of streams: about 0.3 MiB/s per stream at 6, up to about 2 MiB/s in total. At 6 streams each stream gets a bit less, so part of the limit is shared.
+    - HTTP/1.1 is **not** faster. With one stream it was slower in both runs. The app keeps reqwest's default (HTTP/2), and switching protocol is rejected as a remedy.
+    - During both runs the running app was downloading too, about 0.35 MiB/s, so these numbers are rough.
+  - **Open for the spec.** How many segments per file; the minimum segment size; a total stream cap across files (slots × segments); how each segment is checked by byte count (the host's `Content-Range` end is wrong, §3 "Ranges"); resume state for segmented `.part` files; whether a direct URL can be used for many segments for the whole download, or must be resolved again; and whether the look-ahead can hold a resolved URL until the slot frees up without it expiring.
 
 ## 12. Development process and tooling
 
