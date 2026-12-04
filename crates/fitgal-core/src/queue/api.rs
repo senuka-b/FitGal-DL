@@ -135,6 +135,24 @@ pub enum Command {
         /// Receives the new file ids, or why nothing was added.
         reply: oneshot::Sender<Result<AddedLinks, AddLinksError>>,
     },
+    /// Change which files a game holds in one step (see [`EditFilesError`]
+    /// for the refusals). Every check runs before anything changes. The
+    /// `remove` files are deleted from disk (a running one is stopped first),
+    /// the `add` links join as `Paused` files after the existing ones, and
+    /// the game's left-out list becomes `left_out`, without the links the
+    /// game holds after the edit or another game holds.
+    EditFiles {
+        /// The game.
+        game: GameId,
+        /// Links to add, in order. Links the game already holds are skipped.
+        add: Vec<ParsedLink>,
+        /// Files of the game to remove and delete from disk.
+        remove: Vec<FileId>,
+        /// The links the game leaves out from now on.
+        left_out: Vec<ParsedLink>,
+        /// Receives what changed, or why nothing did.
+        reply: oneshot::Sender<Result<EditedFiles, EditFilesError>>,
+    },
     /// Take files (or whole games) out of the queue.
     Remove {
         /// What to remove.
@@ -294,6 +312,43 @@ pub enum AddLinksError {
     Moving,
 }
 
+/// What [`QueueHandle::edit_files`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct EditedFiles {
+    /// The new files, in the order of `add`. Empty when nothing was added.
+    pub added: Vec<FileId>,
+    /// How many files were removed (and deleted from disk).
+    pub removed: usize,
+}
+
+/// Why a game's files were not edited. Nothing changed, on disk or in the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+pub enum EditFilesError {
+    /// No such game, or it is about to be removed.
+    #[error("the game is not in the queue")]
+    GameNotFound,
+    /// The game was added from disk; it has no downloads.
+    #[error("the game was added from disk and has no downloads")]
+    LocalGame,
+    /// The game is being moved to another folder.
+    #[error("the game's folder is being moved")]
+    Moving,
+    /// A file to remove is not a file of this game.
+    #[error("a file is not in the game")]
+    FileNotFound,
+    /// The edit would leave the game without files; removing the game is a
+    /// different command.
+    #[error("at least one file must stay")]
+    NoFilesLeft,
+    /// A link belongs to another game, or is listed twice.
+    #[error("a link is already in the queue")]
+    DuplicateLink,
+    /// Two files of the game would have the same file name (compared
+    /// without regard to case).
+    #[error("two links have the same file name")]
+    DuplicateFilename,
+}
+
 /// Why a game's folder was not moved. Nothing changed, on disk or in the queue.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub enum MoveError {
@@ -349,6 +404,9 @@ pub enum QueueError {
     /// Links were not added to a game.
     #[error("could not add the links: {0}")]
     AddLinks(#[from] AddLinksError),
+    /// A game's files were not edited.
+    #[error("could not edit the files: {0}")]
+    EditFiles(#[from] EditFilesError),
     /// The manager has stopped.
     #[error("the queue has stopped")]
     Stopped,
@@ -719,6 +777,29 @@ impl QueueHandle {
         let (reply, answer) = oneshot::channel();
         self.send(Command::AddLinks { game, links, reply }).await?;
         let result: Result<AddedLinks, AddLinksError> =
+            answer.await.map_err(|_| QueueError::Stopped)?;
+        Ok(result?)
+    }
+
+    /// Adds, removes and leaves out files of a game in one step (see
+    /// [`Command::EditFiles`]).
+    pub async fn edit_files(
+        &self,
+        game: GameId,
+        add: Vec<ParsedLink>,
+        remove: Vec<FileId>,
+        left_out: Vec<ParsedLink>,
+    ) -> Result<EditedFiles, QueueError> {
+        let (reply, answer) = oneshot::channel();
+        self.send(Command::EditFiles {
+            game,
+            add,
+            remove,
+            left_out,
+            reply,
+        })
+        .await?;
+        let result: Result<EditedFiles, EditFilesError> =
             answer.await.map_err(|_| QueueError::Stopped)?;
         Ok(result?)
     }

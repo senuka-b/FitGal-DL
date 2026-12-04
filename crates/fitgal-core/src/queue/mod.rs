@@ -24,10 +24,10 @@ mod api;
 mod manager;
 
 pub use api::{
-    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
-    FileView, GameView, LeftOutGroupView, LeftOutView, LinkEditError, MoveError, MoveView,
-    QueueConfig, QueueError, QueueEvent, QueueHandle, QueueSnapshot, RecoveredMove, Selection,
-    Target,
+    AddError, AddLinksError, AddedLinks, BulkAction, Command, EditFilesError, EditedFiles,
+    FileGroupView, FileProgress, FileView, GameView, LeftOutGroupView, LeftOutView, LinkEditError,
+    MoveError, MoveView, QueueConfig, QueueError, QueueEvent, QueueHandle, QueueSnapshot,
+    RecoveredMove, Selection, Target,
 };
 pub use manager::spawn_queue;
 

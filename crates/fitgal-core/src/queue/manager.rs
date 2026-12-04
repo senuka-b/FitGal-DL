@@ -23,9 +23,12 @@
 //! and records *why* ([`StopIntent`]); the file gets its new status when the
 //! task has really ended, so a slot is never freed early.
 
+mod editing;
 mod extraction;
 mod moving;
 
+#[cfg(test)]
+mod edit_tests;
 #[cfg(test)]
 mod extract_tests;
 #[cfg(test)]
@@ -47,9 +50,9 @@ use extraction::{ExtractFinished, RunningExtraction};
 use moving::{MoveReport, Mover, Moving, Recovery};
 
 use super::api::{
-    AddError, AddLinksError, AddedLinks, BulkAction, Command, FileGroupView, FileProgress,
-    FileView, GameView, LeftOutGroupView, LeftOutView, LinkEditError, MoveError, QueueConfig,
-    QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection, Target,
+    AddError, AddLinksError, AddedLinks, BulkAction, Command, EditFilesError, EditedFiles,
+    FileGroupView, FileProgress, FileView, GameView, LeftOutGroupView, LeftOutView, LinkEditError,
+    MoveError, QueueConfig, QueueError, QueueEvent, QueueHandle, QueueSnapshot, Selection, Target,
 };
 use super::schedule::{WindowAction, pick_next, pick_to_stop, pick_window_changes};
 use super::state::{FileEvent, apply, game_status};
@@ -81,6 +84,15 @@ fn overlaps_any<'a>(folder: &Path, mut used: impl Iterator<Item = &'a Path>) -> 
         let other: PathBuf = canonical_or_same(other);
         other.starts_with(&wanted) || wanted.starts_with(&other)
     })
+}
+
+/// Why [`Manager::new_links`] refused a batch of links.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinkClash {
+    /// A link belongs to another game, or is listed twice.
+    DuplicateLink,
+    /// Two files of the game would get the same file name.
+    DuplicateFilename,
 }
 
 /// How many commands may wait for the manager.
@@ -428,6 +440,17 @@ where
             }
             Command::AddLinks { game, links, reply } => {
                 let result: Result<AddedLinks, AddLinksError> = self.add_links(game, links);
+                let _ = reply.send(result);
+            }
+            Command::EditFiles {
+                game,
+                add,
+                remove,
+                left_out,
+                reply,
+            } => {
+                let result: Result<EditedFiles, EditFilesError> =
+                    self.edit_files(game, add, remove, left_out);
                 let _ = reply.send(result);
             }
             Command::Extract { game, password } => self.extract(game, password),
@@ -862,6 +885,56 @@ where
         Ok(())
     }
 
+    /// The links of `links` that `game` does not hold yet, and how many it
+    /// held already (those are skipped). Shared by `add_links` and
+    /// `edit_files`, so both apply the same rules. Changes nothing.
+    ///
+    /// A link held by another game, or listed twice, is a
+    /// [`LinkClash::DuplicateLink`]. A new link whose file name (compared
+    /// without regard to case) matches a file the game keeps, or another new
+    /// link, is a [`LinkClash::DuplicateFilename`]. The files in `removed`
+    /// do not keep their names.
+    fn new_links(
+        &self,
+        game: &Game,
+        links: Vec<crate::links::ParsedLink>,
+        removed: &HashSet<FileId>,
+    ) -> Result<(Vec<crate::links::ParsedLink>, usize), LinkClash> {
+        let own: HashSet<&str> = game.files.iter().map(|file| file.link.file_id()).collect();
+        let elsewhere: HashSet<&str> = self
+            .games
+            .iter()
+            .filter(|other| other.id != game.id)
+            .flat_map(|other| other.files.iter())
+            .map(|file| file.link.file_id())
+            .collect();
+        let mut seen: HashSet<&str> = HashSet::new();
+        for link in &links {
+            let file_id: &str = link.file_id();
+            if elsewhere.contains(file_id) || !seen.insert(file_id) {
+                return Err(LinkClash::DuplicateLink);
+            }
+        }
+        let total: usize = links.len();
+        let fresh: Vec<crate::links::ParsedLink> = links
+            .into_iter()
+            .filter(|link| !own.contains(link.file_id()))
+            .collect();
+        let skipped: usize = total - fresh.len();
+        let mut names: HashSet<String> = game
+            .files
+            .iter()
+            .filter(|file| !removed.contains(&file.id))
+            .map(|file| file.link.filename().to_lowercase())
+            .collect();
+        for link in &fresh {
+            if !names.insert(link.filename().to_lowercase()) {
+                return Err(LinkClash::DuplicateFilename);
+            }
+        }
+        Ok((fresh, skipped))
+    }
+
     /// Adds links to a game (spec 6.3). Refusals leave everything as it was.
     ///
     /// Links already in the game are skipped. A link in another game, or
@@ -894,37 +967,12 @@ where
         if links.is_empty() {
             return Err(AddLinksError::NoLinks);
         }
-        let own: HashSet<&str> = game.files.iter().map(|file| file.link.file_id()).collect();
-        let elsewhere: HashSet<&str> = self
-            .games
-            .iter()
-            .filter(|other| other.id != game_id)
-            .flat_map(|other| other.files.iter())
-            .map(|file| file.link.file_id())
-            .collect();
-        let mut seen: HashSet<&str> = HashSet::new();
-        for link in &links {
-            let file_id: &str = link.file_id();
-            if elsewhere.contains(file_id) || !seen.insert(file_id) {
-                return Err(AddLinksError::DuplicateLink);
-            }
-        }
-        let total: usize = links.len();
-        let fresh: Vec<crate::links::ParsedLink> = links
-            .into_iter()
-            .filter(|link| !own.contains(link.file_id()))
-            .collect();
-        let skipped: usize = total - fresh.len();
-        let mut names: HashSet<String> = game
-            .files
-            .iter()
-            .map(|file| file.link.filename().to_lowercase())
-            .collect();
-        for link in &fresh {
-            if !names.insert(link.filename().to_lowercase()) {
-                return Err(AddLinksError::DuplicateFilename);
-            }
-        }
+        let (fresh, skipped) = self
+            .new_links(game, links, &HashSet::new())
+            .map_err(|clash| match clash {
+                LinkClash::DuplicateLink => AddLinksError::DuplicateLink,
+                LinkClash::DuplicateFilename => AddLinksError::DuplicateFilename,
+            })?;
         if fresh.is_empty() {
             return Ok(AddedLinks {
                 added: Vec::new(),
