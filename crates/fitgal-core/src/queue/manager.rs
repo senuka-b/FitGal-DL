@@ -524,6 +524,7 @@ where
             delete_archives: false,
             delete_mode: DeleteMode::default(),
             files,
+            left_out: Vec::new(),
         };
         let id: GameId = game.id;
         self.emit(QueueEvent::GameAdded(game_view(&game, None)));
@@ -548,6 +549,7 @@ where
             delete_archives: false,
             delete_mode: DeleteMode::default(),
             files: Vec::new(),
+            left_out: Vec::new(),
         };
         let id: GameId = game.id;
         self.emit(QueueEvent::GameAdded(game_view(&game, None)));
@@ -1942,6 +1944,7 @@ mod tests {
             delete_archives: false,
             delete_mode: DeleteMode::default(),
             files: vec![file],
+            left_out: Vec::new(),
         };
         let (event_sender, _worker_events) = mpsc::unbounded_channel();
         let (resolver, _worker) = spawn_resolver_worker(NoResolver, event_sender);

@@ -1027,6 +1027,7 @@ fn game_holding(folder: &std::path::Path, status: FileStatus, total: Option<u64>
             last_error: None,
             link_replaced: false,
         }],
+        left_out: Vec::new(),
     }
 }
 

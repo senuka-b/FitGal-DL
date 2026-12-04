@@ -131,6 +131,7 @@ fn make_game(root: &Path, tag: &str, files: &[(&str, FileStatus)], extraction: E
         delete_archives: false,
         delete_mode: DeleteMode::default(),
         files,
+        left_out: Vec::new(),
     }
 }
 

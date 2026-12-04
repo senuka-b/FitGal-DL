@@ -81,6 +81,7 @@ fn game_at(folder: PathBuf, tag: &str, files: &[(&str, FileStatus)]) -> Game {
         delete_archives: false,
         delete_mode: DeleteMode::default(),
         files,
+        left_out: Vec::new(),
     }
 }
 

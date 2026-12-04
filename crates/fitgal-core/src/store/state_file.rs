@@ -81,6 +81,11 @@ struct StoredGame {
         deserialize_with = "lenient_delete_mode"
     )]
     delete_mode: DeleteMode,
+    /// Page links the user removed from the checklist, as link text, in
+    /// checklist order. Absent in older files and omitted when empty; entries
+    /// that no longer parse are dropped on load.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    left_out: Vec<String>,
     files: Vec<StoredFile>,
 }
 
@@ -316,6 +321,11 @@ fn store_game(game: &Game) -> StoredGame {
         extraction: game.extraction.for_saving(),
         delete_archives: game.delete_archives,
         delete_mode: game.delete_mode,
+        left_out: game
+            .left_out
+            .iter()
+            .map(|link| link.url().to_string())
+            .collect(),
         files: game
             .files
             .iter()
@@ -365,7 +375,9 @@ pub fn load_state(dir: &Path) -> Result<Vec<Game>, StoreError> {
             return start_empty_after_corruption(&path);
         }
     };
-    Ok(stored.games.into_iter().map(restore_game).collect())
+    let mut games: Vec<Game> = stored.games.into_iter().map(restore_game).collect();
+    drop_left_out_that_are_files(&mut games);
+    Ok(games)
 }
 
 /// Moves the unreadable state file out of the way and returns an empty queue.
@@ -401,6 +413,19 @@ fn restore_game(stored: StoredGame) -> Game {
         .into_iter()
         .filter_map(|file| restore_file(file, &stored.folder, scheduled, archives_removed))
         .collect();
+    // Neither the link text nor the parse error is logged: the link can carry
+    // a paste key, and the error repeats the link's host.
+    let left_out: Vec<ParsedLink> = stored
+        .left_out
+        .iter()
+        .filter_map(|text| {
+            let parsed = parse_link(text).ok();
+            if parsed.is_none() {
+                tracing::warn!("a left-out link no longer parses; it was dropped");
+            }
+            parsed
+        })
+        .collect();
     Game {
         id: stored.id,
         name: stored.name,
@@ -412,6 +437,27 @@ fn restore_game(stored: StoredGame) -> Game {
         delete_archives: stored.delete_archives,
         delete_mode: stored.delete_mode,
         files,
+        left_out,
+    }
+}
+
+/// Removes every left-out link whose file id is held by a file of any game
+/// (including its own game): a link is either a file or left out, never both.
+/// Runs once every game is restored. The link text is never logged.
+fn drop_left_out_that_are_files(games: &mut [Game]) {
+    let held: std::collections::HashSet<String> = games
+        .iter()
+        .flat_map(|game| game.files.iter())
+        .map(|file| file.link.file_id().to_string())
+        .collect();
+    for game in games.iter_mut() {
+        game.left_out.retain(|link| {
+            let keep: bool = !held.contains(link.file_id());
+            if !keep {
+                tracing::warn!("a left-out link is already a file of a game; it was dropped");
+            }
+            keep
+        });
     }
 }
 
@@ -1171,6 +1217,90 @@ mod tests {
         )
         .unwrap();
         load_state(dir.path()).unwrap()
+    }
+
+    #[test]
+    fn an_old_file_without_left_out_loads_it_empty() {
+        let dir = TempDir::new().unwrap();
+        write_game_json(dir.path(), "");
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert!(loaded[0].left_out.is_empty());
+    }
+
+    #[test]
+    fn an_empty_left_out_is_not_written() {
+        let game = game_with_file(Path::new("/g"), FileStatus::Paused, 0, None);
+
+        let value = saved_game_json(&game);
+
+        assert!(value.get("left_out").is_none(), "{value}");
+    }
+
+    #[test]
+    fn left_out_round_trips_in_order() {
+        let mut game = game_with_file(Path::new("/g"), FileStatus::Paused, 0, None);
+        game.left_out = vec![link("c"), link("a2"), link("b")];
+
+        let value = saved_game_json(&game);
+        assert_eq!(value["left_out"].as_array().unwrap().len(), 3);
+        assert!(
+            value["left_out"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|v| v.is_string())
+        );
+
+        let dir = TempDir::new().unwrap();
+        write_state(dir.path(), std::slice::from_ref(&game));
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded[0].left_out, game.left_out);
+    }
+
+    #[test]
+    fn a_left_out_entry_that_no_longer_parses_is_dropped_and_not_logged() {
+        let buffer = LogBuffer::default();
+        let writer = buffer.clone();
+        let dispatch = tracing::Dispatch::new(
+            tracing_subscriber::fmt()
+                .with_writer(move || writer.clone())
+                .with_ansi(false)
+                .finish(),
+        );
+        let game = game_with_file(Path::new("/g"), FileStatus::Paused, 0, None);
+        let valid = link("z");
+        let valid_text = valid.url().to_string();
+
+        let loaded = tracing::dispatcher::with_default(&dispatch, || {
+            load_edited(&game, |value| {
+                value["left_out"] = serde_json::json!(["https://example.com/x", valid_text]);
+            })
+        });
+
+        assert_eq!(loaded[0].left_out, vec![valid]);
+        let logs = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert!(logs.contains("WARN"), "{logs}");
+        assert!(!logs.contains("example.com"), "{logs}");
+    }
+
+    #[test]
+    fn a_left_out_link_that_is_a_file_of_a_game_is_dropped_on_load() {
+        let dir = TempDir::new().unwrap();
+        let game_a = game_with_file(dir.path(), FileStatus::Paused, 0, None);
+        let mut file_b = file(FileStatus::Paused);
+        file_b.link = link("b");
+        let mut game_b = game(vec![file_b]);
+        game_b.folder = dir.path().join("b");
+        // `a` is a file of game A, `b` a file of game B itself, `z` is free.
+        game_b.left_out = vec![link("a"), link("b"), link("z")];
+        write_state(dir.path(), &[game_a, game_b]);
+
+        let loaded = load_state(dir.path()).unwrap();
+
+        assert_eq!(loaded[1].left_out, vec![link("z")]);
     }
 
     #[test]
