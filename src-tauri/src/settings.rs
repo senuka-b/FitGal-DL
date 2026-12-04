@@ -284,7 +284,13 @@ mod tests {
         let links =
             vec![fitgal_core::links::parse_link("https://fuckingfast.co/abc#a.rar").unwrap()];
         let game = queue
-            .add_game("G".to_string(), dir.path().join("g"), links, Origin::Pasted)
+            .add_game(
+                "G".to_string(),
+                dir.path().join("g"),
+                links,
+                Origin::Pasted,
+                Vec::new(),
+            )
             .await
             .unwrap();
         queue.set_game_scheduled(game, true).await.unwrap();

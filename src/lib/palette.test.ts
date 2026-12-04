@@ -5,7 +5,16 @@ import { ACTIONS, matchRank, paletteItems } from "./palette";
 import type { PaletteGame } from "./palette";
 
 function game(id: string, name: string, over: Partial<PaletteGame> = {}): PaletteGame {
-  return { id, name, canPlay: false, canPause: false, canResume: false, ...over };
+  return {
+    id,
+    name,
+    canPlay: false,
+    canPause: false,
+    canResume: false,
+    canMove: false,
+    canEdit: false,
+    ...over,
+  };
 }
 
 function labels(query: string, games: PaletteGame[]): string[] {
@@ -76,6 +85,21 @@ describe("paletteItems", () => {
     expect(resumable).toContain("Resume Alpha");
     expect(resumable).not.toContain("Play Alpha");
     expect(resumable).not.toContain("Pause Alpha");
+  });
+
+  it("offers Move folder of X, after Open folder, only when the game can move", () => {
+    const movable = labels("alpha", [game("a", "Alpha", { canMove: true })]);
+    expect(movable.indexOf("Move folder of Alpha")).toBe(movable.indexOf("Open folder of Alpha") + 1);
+    expect(labels("alpha", [game("a", "Alpha")])).not.toContain("Move folder of Alpha");
+  });
+
+  it("a_game_that_can_be_edited_lists_choose_files_of_it_after_move_folder", () => {
+    const rows = labels("alpha", [game("a", "Alpha", { canMove: true, canEdit: true, canPause: true })]);
+    expect(rows.indexOf("Choose files of Alpha")).toBe(rows.indexOf("Move folder of Alpha") + 1);
+  });
+
+  it("a_game_that_cannot_be_edited_has_no_choose_files_row", () => {
+    expect(labels("alpha", [game("a", "Alpha")])).not.toContain("Choose files of Alpha");
   });
 
   it("gives per-game actions to at most three games", () => {

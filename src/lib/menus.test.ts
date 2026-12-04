@@ -32,6 +32,7 @@ function game(files: FileView[], extra: Partial<GameView> = {}): GameView {
     extraction: { state: "not_started" },
     scheduled: false,
     delete_archives: false,
+    moving: null,
     ...extra,
   } as unknown as GameView;
 }
@@ -100,6 +101,39 @@ describe("game menu", () => {
     expect(items).not.toContain("Only download in the window");
     expect(items).toContain("Open folder");
     expect(items).toContain("Remove…");
+  });
+
+  it("offers Move folder… after Open folder, greyed while not allowed", () => {
+    const g = game([file("Queued")]);
+    const items = labels(menuItems(gameTarget(g), false));
+    expect(items.indexOf("Move folder…")).toBe(items.indexOf("Open folder") + 1);
+    expect(find(menuItems(gameTarget(g), false), "Move folder…")).toMatchObject({ disabled: false });
+    const playing = gameTarget(g, { view: view({ state: "installed" }, true) });
+    expect(find(menuItems(playing, false), "Move folder…")).toMatchObject({ disabled: true });
+  });
+
+  it("leaves Move folder… out for a game added from disk", () => {
+    const g = game([], { origin: { kind: "local" } });
+    expect(labels(menuItems(gameTarget(g), false))).not.toContain("Move folder…");
+  });
+
+  it("choose_files_follows_add_links_for_a_downloaded_game", () => {
+    const items = labels(menuItems(gameTarget(game([file("Queued")])), false));
+    expect(items.indexOf("Choose files…")).toBe(items.indexOf("Add links…") + 1);
+    expect(find(menuItems(gameTarget(game([file("Queued")])), false), "Choose files…")).toMatchObject({
+      id: "choose-files",
+      disabled: false,
+    });
+  });
+
+  it("choose_files_is_hidden_for_a_local_game", () => {
+    const g = game([], { origin: { kind: "local" } });
+    expect(labels(menuItems(gameTarget(g), false))).not.toContain("Choose files…");
+  });
+
+  it("choose_files_is_disabled_while_the_game_moves", () => {
+    const g = game([file("Queued")], { moving: { to: "/b", bytes_done: 0, bytes_total: 0 } });
+    expect(find(menuItems(gameTarget(g), false), "Choose files…")).toMatchObject({ disabled: true });
   });
 
   it("shows the switches as check items with the game's state", () => {

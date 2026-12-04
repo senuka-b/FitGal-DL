@@ -22,12 +22,26 @@ pub mod store;
 pub use manager::{LibraryConfig, LibraryHandle, LibraryOptions, spawn_library};
 pub use proton::{ProtonInstall, RunnerReport};
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::queue::GameId;
+
+/// Moves `path` from under `from` to the same place under `to`.
+///
+/// Returns `None` when `path` is neither `from` nor inside it. The check is
+/// component-wise ([`Path::strip_prefix`]), so `/a/Game2` is not under `/a/Game`.
+pub fn rebase(path: &Path, from: &Path, to: &Path) -> Option<PathBuf> {
+    let relative: &Path = path.strip_prefix(from).ok()?;
+    // `join("")` would add a trailing slash, so an equal path is returned as `to`.
+    if relative.as_os_str().is_empty() {
+        Some(to.to_path_buf())
+    } else {
+        Some(to.join(relative))
+    }
+}
 
 /// Where a game stands between "files unpacked" and "installed".
 ///
@@ -295,11 +309,38 @@ pub enum LibraryError {
     /// The library task has stopped, so the request was not delivered.
     #[error("the library has stopped")]
     Stopped,
+    /// The game is being moved to another folder, so this action is refused.
+    #[error("the game's folder is being moved")]
+    Moving,
+    /// The game is checking, running setup or playing, so it cannot be moved now.
+    #[error("the game is busy")]
+    Busy,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rebase_rewrites_inside_and_equal_paths() {
+        let from = Path::new("/a/Game");
+        let to = Path::new("/b/Game");
+        assert_eq!(rebase(from, from, to), Some(PathBuf::from("/b/Game")));
+        assert_eq!(
+            rebase(Path::new("/a/Game/bin/game.exe"), from, to),
+            Some(PathBuf::from("/b/Game/bin/game.exe"))
+        );
+    }
+
+    #[test]
+    fn rebase_keeps_outside_paths() {
+        let from = Path::new("/a/Game");
+        let to = Path::new("/b/Game");
+        // A sibling that only shares a name prefix is not inside `from`.
+        assert_eq!(rebase(Path::new("/a/Game2/game.exe"), from, to), None);
+        assert_eq!(rebase(Path::new("/opt/proton"), from, to), None);
+        assert_eq!(rebase(Path::new("/a"), from, to), None);
+    }
 
     #[test]
     fn for_saving_maps_the_running_states() {

@@ -166,9 +166,10 @@ describe("plan", () => {
         name: "A",
         folder: "/g/A",
         links: ["a1"],
+        leftOut: ["a2"],
         origin: { kind: "page", url: "https://fitgirl-repacks.site/a/" },
       },
-      { name: "C", folder: "/g/C", links: ["c1", "c2"], origin: SOURCE },
+      { name: "C", folder: "/g/C", links: ["c1", "c2"], leftOut: [], origin: SOURCE },
     ]);
   });
 
@@ -180,6 +181,7 @@ describe("plan", () => {
         name: "Typed",
         folder: "/typed",
         links: ["a2"],
+        leftOut: ["a1"],
         origin: { kind: "page", url: "https://fitgirl-repacks.site/a/" },
       },
     ]);
@@ -188,6 +190,15 @@ describe("plan", () => {
   it("returns_nothing_when_no_link_is_checked", () => {
     const all = new Set(["a1", "a2", "b1", "c1", "c2"]);
     expect(plan(games, all, true, "", "", SOURCE)).toEqual([]);
+  });
+
+  it("plan_carries_each_games_unchecked_links_as_left_out", () => {
+    const result = plan(games, new Set(["a2", "c1", "b1"]), true, "", "", SOURCE);
+
+    expect(result.map((call) => [call.name, call.links, call.leftOut])).toEqual([
+      ["A", ["a1"], ["a2"]],
+      ["C", ["c2"], ["c1"]],
+    ]);
   });
 });
 

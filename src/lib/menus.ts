@@ -4,6 +4,7 @@
 import type { FileView, GameView, LibraryView, PostDetail } from "./api";
 import { canDownload } from "./browse";
 import { fileBulk, gameBulk } from "./checks";
+import { canMoveFolder } from "./move";
 import { fileActions, gameExtraction, primaryAction } from "./status";
 import type { ExtractAction, FileAction, PrimaryAction } from "./status";
 
@@ -81,9 +82,14 @@ function gameItems(target: Extract<MenuTarget, { kind: "game" }>): MenuItem[] {
   const extract = gameExtraction(game)?.action;
   if (extract) items.push(action(EXTRACT[extract].id, EXTRACT[extract].label));
   items.push(action("open-folder", "Open folder"));
+  // Local games stay where they are; otherwise the item shows, greyed while the move is not allowed.
+  if (game.origin?.kind !== "local") {
+    items.push(action("move-folder", "Move folder…", { disabled: !canMoveFolder(game, view).ok }));
+  }
   // A game added from disk has no downloads: its folder is the user's own.
   if (game.origin?.kind !== "local") {
     items.push(action("add-links", "Add links…"));
+    items.push(action("choose-files", "Choose files…", { disabled: game.moving !== null }));
     items.push(action("copy-links", "Copy all links"));
     if (!target.scheduleLocked) {
       items.push({ kind: "check", id: "scheduled", label: "Only download in the window", checked: game.scheduled });

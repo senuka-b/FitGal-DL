@@ -5,4 +5,5 @@
 //! blocking disk task is in flight), so every wait is short.
 
 mod manager;
+mod moving;
 mod support;

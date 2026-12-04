@@ -168,7 +168,9 @@ const POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(100)
 /// Runs `hyprctl` with `args` and returns what it printed.
 #[cfg(target_os = "linux")]
 fn hyprctl(args: &[&str]) -> Result<String, String> {
-    let output = std::process::Command::new("hyprctl")
+    let mut command = std::process::Command::new("hyprctl");
+    fitgal_core::host_env::use_host_env(&mut command);
+    let output = command
         .args(args)
         .output()
         .map_err(|error| format!("hyprctl could not run: {error}"))?;

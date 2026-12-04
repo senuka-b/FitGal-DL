@@ -9,6 +9,7 @@ use std::process::Stdio;
 use futures::future::BoxFuture;
 
 use super::{LaunchSettings, RunnerPick};
+use crate::host_env::use_host_env;
 
 /// The runner-related settings.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -395,8 +396,11 @@ impl ProcessRunner for TokioRunner {
             if let Some(dir) = &spec.prepare {
                 tokio::fs::create_dir_all(dir).await?;
             }
+            let mut command = tokio::process::Command::new(&spec.program);
+            // The user's environment first, so the spec's own variables win.
+            use_host_env(command.as_std_mut());
             // No kill_on_drop: a game or installer outlives the app's handle.
-            let status = tokio::process::Command::new(&spec.program)
+            let status = command
                 .args(&spec.args)
                 .envs(spec.env.iter().map(|(k, v)| (k, v)))
                 .current_dir(&spec.cwd)

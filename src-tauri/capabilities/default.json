@@ -29,6 +29,7 @@
     "allow-bulk-action",
     "allow-replace-link",
     "allow-add-links",
+    "allow-edit-files",
     "allow-get-settings",
     "allow-set-settings",
     "allow-open-folder",
@@ -53,6 +54,12 @@
     "allow-scan-folder",
     "allow-game-folder-for-exe",
     "allow-path-kinds",
-    "allow-steam-lookup"
+    "allow-move-game-folder",
+    "allow-cancel-move",
+    "allow-steam-lookup",
+    "allow-update-status",
+    "allow-download-update",
+    "allow-install-update",
+    "allow-open-release-page"
   ]
 }

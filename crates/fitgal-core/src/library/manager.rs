@@ -50,6 +50,7 @@ use super::runner::{
 use super::store::{load_library, save_library};
 use super::{
     Install, LaunchSettings, LibraryEntry, LibraryError, LibraryEvent, LibraryView, RepackView,
+    RunnerPick, rebase,
 };
 use crate::error::StoreError;
 use crate::queue::GameId;
@@ -238,6 +239,17 @@ enum Command {
     Snapshot(oneshot::Sender<Vec<LibraryView>>),
     Runners(oneshot::Sender<RunnerReport>),
     Shutdown(oneshot::Sender<()>),
+    RebasePaths {
+        game: GameId,
+        from: PathBuf,
+        to: PathBuf,
+        reply: oneshot::Sender<Result<(), LibraryError>>,
+    },
+    SetMoving {
+        game: GameId,
+        moving: bool,
+        reply: oneshot::Sender<Result<(), LibraryError>>,
+    },
 }
 
 /// Talks to the library actor. Cheap to clone.
@@ -456,6 +468,40 @@ impl LibraryHandle {
         self.send(Command::Forget(game)).await
     }
 
+    /// After the game's folder moved from `from` to `to`: rewrites the install
+    /// folder, the program and a Proton folder that are `from` or inside it,
+    /// saves, and publishes the new view. Other paths stay. A game the
+    /// library has no entry for is left alone.
+    pub async fn rebase_paths(
+        &self,
+        game: GameId,
+        from: PathBuf,
+        to: PathBuf,
+    ) -> Result<(), LibraryError> {
+        self.ask(|reply| Command::RebasePaths {
+            game,
+            from,
+            to,
+            reply,
+        })
+        .await?
+    }
+
+    /// Flags the game as being moved (`true`) or not (`false`). While it is
+    /// flagged, checking, setup and play are refused with
+    /// [`LibraryError::Moving`] (shown as the view's `last_error`).
+    /// Flagging fails with [`LibraryError::Busy`] while the game is being
+    /// checked, is running setup or is being played. Clearing a flag that is
+    /// not set does nothing.
+    pub async fn set_moving(&self, game: GameId, moving: bool) -> Result<(), LibraryError> {
+        self.ask(|reply| Command::SetMoving {
+            game,
+            moving,
+            reply,
+        })
+        .await?
+    }
+
     /// A view of every known game.
     pub async fn snapshot(&self) -> Result<Vec<LibraryView>, LibraryError> {
         self.ask(Command::Snapshot).await
@@ -530,6 +576,8 @@ struct Slot {
     play: Option<Playing>,
     /// The last percent sent as a `VerifyProgress` event.
     announced_percent: Option<u8>,
+    /// True while the shell moves the game's folder; verify, setup and play are refused.
+    moving: bool,
 }
 
 /// What a background job reports back.
@@ -695,6 +743,21 @@ impl Manager {
                 });
             }
             Command::SetOptions(options) => self.env.options = options,
+            Command::RebasePaths {
+                game,
+                from,
+                to,
+                reply,
+            } => {
+                let _ = reply.send(self.rebase_paths(game, &from, &to));
+            }
+            Command::SetMoving {
+                game,
+                moving,
+                reply,
+            } => {
+                let _ = reply.send(self.set_moving(game, moving));
+            }
             Command::Forget(game) => self.forget(game),
             Command::Snapshot(reply) => {
                 let views: Vec<LibraryView> = self
@@ -759,11 +822,71 @@ impl Manager {
         self.publish(game);
     }
 
+    // ----- moving the game's folder -----
+
+    /// Rewrites the paths that are `from` or inside it, then saves and publishes.
+    fn rebase_paths(&mut self, game: GameId, from: &Path, to: &Path) -> Result<(), LibraryError> {
+        let Some(slot) = self.slots.get_mut(&game) else {
+            return Ok(());
+        };
+        let entry: &mut LibraryEntry = &mut slot.entry;
+        let mut changed: bool = rebase_in_place(&mut entry.install_folder, from, to);
+        changed |= rebase_in_place(&mut entry.executable, from, to);
+        if let RunnerPick::Proton { folder } = &mut entry.launch.runner
+            && let Some(moved) = rebase(folder, from, to)
+        {
+            *folder = moved;
+            changed = true;
+        }
+        // The candidates are looked up again on the next probe; until then keep them in step.
+        for candidate in &mut slot.candidates {
+            if let Some(moved) = rebase(candidate, from, to) {
+                *candidate = moved;
+            }
+        }
+        if changed {
+            self.commit(game);
+        }
+        Ok(())
+    }
+
+    /// Sets or clears the "being moved" flag. Setting it needs an idle game.
+    fn set_moving(&mut self, game: GameId, moving: bool) -> Result<(), LibraryError> {
+        if !moving {
+            let Some(slot) = self.slots.get_mut(&game) else {
+                return Ok(());
+            };
+            slot.moving = false;
+            // A "being moved" refusal must not outlive the move.
+            if slot.last_error.as_deref() == Some(LibraryError::Moving.to_string().as_str()) {
+                slot.last_error = None;
+                self.publish(game);
+            }
+            return Ok(());
+        }
+        let slot: &mut Slot = self.slots.entry(game).or_default();
+        let busy: bool = slot.verify.is_some()
+            || slot.setup.is_some()
+            || slot.orphan_setup.is_some()
+            || slot.play.is_some();
+        if busy {
+            return Err(LibraryError::Busy);
+        }
+        slot.moving = true;
+        Ok(())
+    }
+
     // ----- verify -----
 
     fn start_verify(&mut self, game: GameId, folder: PathBuf) {
         let run: u64 = self.next_run();
         let slot: &mut Slot = self.slots.entry(game).or_default();
+        if slot.moving {
+            tracing::debug!("verify refused: the game is being moved");
+            slot.last_error = Some(LibraryError::Moving.to_string());
+            self.publish(game);
+            return;
+        }
         slot.folder = Some(folder);
         // A game that is installed or running keeps its Install and Play controls.
         let refused: bool = slot.verify.is_some()
@@ -866,6 +989,12 @@ impl Manager {
         let runner: Result<Runner, String> = choose(&self.env, &launch, game);
         let run: u64 = self.next_run();
         let slot: &mut Slot = self.slots.entry(game).or_default();
+        if slot.moving {
+            tracing::debug!("launch setup refused: the game is being moved");
+            slot.last_error = Some(LibraryError::Moving.to_string());
+            self.publish(game);
+            return;
+        }
         slot.folder = Some(folder);
         slot.name = name;
 
@@ -1058,6 +1187,12 @@ impl Manager {
         };
         if slot.play.is_some() {
             tracing::debug!("play ignored: the game is already running");
+            return;
+        }
+        if slot.moving {
+            tracing::debug!("play refused: the game is being moved");
+            slot.last_error = Some(LibraryError::Moving.to_string());
+            self.publish(game);
             return;
         }
         slot.last_error = None;
@@ -1442,6 +1577,15 @@ fn count_lists(md5_dir: &Path) -> u32 {
         })
         .count();
     u32::try_from(count).unwrap_or(u32::MAX)
+}
+
+/// Rebases an optional path in place; true when it changed.
+fn rebase_in_place(path: &mut Option<PathBuf>, from: &Path, to: &Path) -> bool {
+    let Some(moved) = path.as_deref().and_then(|p| rebase(p, from, to)) else {
+        return false;
+    };
+    *path = Some(moved);
+    true
 }
 
 /// Stops whatever the slot is waiting for. The reports of those jobs are

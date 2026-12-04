@@ -5,7 +5,7 @@
   import { flushSync, onMount, untrack } from "svelte";
   import { getCurrentWebview } from "@tauri-apps/api/webview";
   import * as api from "./lib/api";
-  import type { FileView, GameId, GameView, Schedule } from "./lib/api";
+  import type { FileView, GameId, GameView, Schedule, UpdateView } from "./lib/api";
   import { gameAccent } from "./lib/color";
   import { focusPlace, shortcutFor } from "./lib/keys";
   import { dropTarget } from "./lib/localAdd";
@@ -15,10 +15,12 @@
   import { isLocal } from "./lib/library";
   import { pickSelection } from "./lib/selection";
   import { INITIAL_SIDEBAR, isCollapsed, leftDashboard, toggled } from "./lib/sidebar";
-  import { activeFileCount, primaryAction, showDeleteSwitch, totalSpeed } from "./lib/status";
+  import { activeFileCount, primaryAction, resumableFileCount, showDeleteSwitch, totalSpeed } from "./lib/status";
   import { gameBulk, linkCopyText, linksText } from "./lib/checks";
   import { menuItems } from "./lib/menus";
   import type { PaletteGame, PaletteItem } from "./lib/palette";
+  import { canMoveFolder, parentOf } from "./lib/move";
+  import type { MoveRequest } from "./lib/move";
   import type { MenuItem, MenuTarget } from "./lib/menus";
   import { cornerOf, isMenuKey, runTextAction, suppressNativeMenu, textMenuAt } from "./lib/menuDom";
   import type { TextField } from "./lib/menuDom";
@@ -37,8 +39,11 @@
   import PasteDialog from "./lib/components/PasteDialog.svelte";
   import ContextMenu from "./lib/components/ContextMenu.svelte";
   import RemoveDialog from "./lib/components/RemoveDialog.svelte";
+  import EditFiles from "./lib/components/EditFiles.svelte";
+  import MoveDialog from "./lib/components/MoveDialog.svelte";
   import SettingsView from "./lib/components/SettingsView.svelte";
   import Sidebar from "./lib/components/Sidebar.svelte";
+  import UpdateDialog from "./lib/components/UpdateDialog.svelte";
 
   let errorText = $state("");
   let pasteOpen = $state(false);
@@ -51,6 +56,8 @@
   let dragging = $state(false);
   /** The game the add dialog adds to; `null` starts a new game. */
   let addTo: { id: GameId; name: string } | null = $state(null);
+  /** The game whose file checklist is open; `null` keeps it closed. */
+  let editGameId: GameId | null = $state(null);
   let view = $state<View>("dashboard");
   /** The view Settings returns to. */
   let settingsReturn: View = "dashboard";
@@ -71,6 +78,13 @@
   let now: Date = $state(new Date());
   const opensAt = $derived(opensAtText(schedule, now));
   let removeRequest: RemoveRequest | null = $state(null);
+  /** The folder move waiting in its dialog, or null. */
+  let moveRequest: MoveRequest | null = $state(null);
+  /** The update as the backend last reported it; null before the first answer. */
+  let update: UpdateView | null = $state(null);
+  let updateOpen = $state(false);
+  /** The dialog opens by itself once per start, when an update is first found. */
+  let offered = false;
 
   let selectedId: GameId | null = $state(null);
   /** A game just added; it is selected as soon as it appears in the list. */
@@ -104,8 +118,20 @@
     }
   };
 
+  /** Takes the backend's update state; opens the dialog the first time one is found, and while installing. */
+  function applyUpdate(next: UpdateView): void {
+    update = next;
+    if (next.state === "available" && !offered) {
+      offered = true;
+      updateOpen = true;
+    } else if (next.state === "installing") {
+      updateOpen = true;
+    }
+  }
+
   onMount(() => {
     let stopLibrary = () => {};
+    let stopUpdate = () => {};
     let stopDrop = () => {};
     let gone = false;
     void startLibrary(showError).then((stop) => (stopLibrary = stop));
@@ -114,6 +140,25 @@
       (loaded) => (schedule = loaded.schedule),
       (error) => showError(error),
     );
+    // Listen first, then ask: the check may finish before the listener is attached.
+    // A reply that arrives after an event is older than it, so it is dropped.
+    let eventSeen = false;
+    api
+      .onUpdateEvent((next) => {
+        eventSeen = true;
+        applyUpdate(next);
+      })
+      .then(
+        (stop) => {
+          if (gone) stop();
+          else stopUpdate = stop;
+          return api.updateStatus().then((reply) => {
+            if (!eventSeen) applyUpdate(reply);
+          });
+        },
+        (error) => showError(error),
+      )
+      .catch((error) => showError(error));
     // Dropping a program or folder on the window opens the add-existing-game dialog; other drops are ignored.
     getCurrentWebview()
       .onDragDropEvent((event) => {
@@ -143,6 +188,7 @@
     return () => {
       gone = true;
       clearInterval(clock);
+      stopUpdate();
       stopLibrary();
       stopDrop();
       queue.disconnect();
@@ -167,6 +213,11 @@
 
   const selectedGame = $derived(queue.games.find((game) => game.id === selectedId) ?? null);
   const glow = $derived(selectedGame ? gameAccent(selectedGame) : null);
+  const editGame = $derived(editGameId === null ? null : (queue.games.find((game) => game.id === editGameId) ?? null));
+  // A game removed while its checklist is open closes the checklist.
+  $effect(() => {
+    if (editGameId !== null && editGame === null) editGameId = null;
+  });
   /** The context game colour for edges: the selected game's, or neutral grey with none. */
   const contextGame = $derived(glow ?? "#8a9299");
 
@@ -192,6 +243,8 @@
   function togglePrimary(game: GameView): void {
     const target = { game: game.id };
     const action = primaryAction(game.files);
+    // While the folder moves only a pause goes through, as on the panel.
+    if (game.moving && action !== "pause") return;
     if (action === "pause") void run(() => api.pause(target));
     else if (action === "resume") void run(() => api.start(target));
     else if (action === "retry") void run(() => api.retry(target));
@@ -251,10 +304,45 @@
         name: game.name,
         canPlay: library?.install.state === "installed" && !library.playing,
         canPause: bulk.pause,
+        canMove: canMoveFolder(game, library).ok,
+        canEdit: game.origin?.kind !== "local" && game.moving === null,
         canResume: bulk.start,
       };
     }),
   );
+
+  /** Asks for the folder to move a game into, then opens the confirmation. Nothing happens when the picker is dismissed. */
+  function startMove(game: GameView): void {
+    // A move already running: reopen its dialog on the progress.
+    if (game.moving) {
+      moveRequest = { game: game.id, parent: parentOf(game.moving.to) };
+      return;
+    }
+    if (!canMoveFolder(game, libraryStore.views[game.id]).ok) return;
+    void run(async () => {
+      const parent = await api.pickFolder(parentOf(game.folder));
+      if (parent === null) return;
+      queue.clearMove(game.id);
+      moveRequest = { game: game.id, parent };
+    });
+  }
+
+  /** Closes the move dialog. A result it showed is forgotten; a move still running keeps going and its end is reported by the effect below. */
+  function closeMove(): void {
+    const request = moveRequest;
+    moveRequest = null;
+    if (request && !queue.games.find((game) => game.id === request.game)?.moving) queue.clearMove(request.game);
+  }
+
+  // A move that ends while its dialog is closed has nobody to tell the user: the error strip does.
+  $effect(() => {
+    for (const [id, result] of Object.entries(queue.lastMove)) {
+      if (moveRequest?.game === id) continue;
+      if (!result.ok) errorText = result.reason;
+      else if (result.warning !== null) errorText = result.warning;
+      queue.clearMove(id);
+    }
+  });
 
   /** Runs a palette row with the code the matching button already calls, then closes the palette. */
   function runPaletteItem(item: PaletteItem): void {
@@ -302,6 +390,14 @@
         case "folder":
           void run(() => api.openFolder(item.gameId));
           break;
+        case "move-folder": {
+          const game = queue.games.find((candidate) => candidate.id === item.gameId);
+          if (game) startMove(game);
+          break;
+        }
+        case "choose-files":
+          editGameId = item.gameId;
+          break;
         case "pause":
           void run(() => api.bulkAction("pause", { games }));
           break;
@@ -329,7 +425,8 @@
       meta: event.metaKey,
       alt: event.altKey,
       place: focusPlace(event.target),
-      dialogOpen: pasteOpen || removeRequest !== null || document.querySelector("dialog[open]") !== null,
+      dialogOpen:
+        pasteOpen || removeRequest !== null || moveRequest !== null || document.querySelector("dialog[open]") !== null,
       view,
     });
     if (shortcut === null) return;
@@ -359,6 +456,9 @@
     } else if (shortcut === "up" || shortcut === "down") {
       move(shortcut === "up" ? -1 : 1);
     } else if (game === null) {
+      return;
+    } else if (game.moving && shortcut !== "toggle") {
+      // The folder is moving: retry and remove wait, as on the panel's buttons.
       return;
     } else if (shortcut === "toggle") {
       togglePrimary(game);
@@ -495,6 +595,12 @@
         selectStore.startGames(game.id);
         view = "dashboard";
         break;
+      case "move-folder":
+        startMove(game);
+        break;
+      case "choose-files":
+        editGameId = game.id;
+        break;
       case "remove":
         removeRequest = { target, name: game.name };
         break;
@@ -614,6 +720,8 @@
         settingsOpen={view === "settings"}
         onToggleSettings={toggleSettings}
         onSearch={() => (paletteOpen = true)}
+        {update}
+        onUpdate={() => (updateOpen = true)}
       />
       {#if errorText}
         <ErrorStrip message={errorText} onDismiss={() => (errorText = "")} />
@@ -644,7 +752,9 @@
             {opensAt}
             {run}
             onRemove={(request) => (removeRequest = request)}
+            onMove={() => startMove(selectedGame)}
             onAddLinks={(target) => openPaste(target)}
+            onEditFiles={(id) => (editGameId = id)}
           />
         {/key}
       {/if}
@@ -669,12 +779,31 @@
 
   <AddLocalDialog open={localOpen} start={localStart} onClose={() => (localOpen = false)} />
 
+  {#if update}
+    <UpdateDialog
+      open={updateOpen}
+      view={update}
+      resumable={resumableFileCount(queue.games)}
+      {run}
+      onClose={() => (updateOpen = false)}
+    />
+  {/if}
+
   <RemoveDialog
     request={removeRequest}
     liveGames={queue.games.map((game) => game.id)}
     localGames={queue.games.filter(isLocal).map((game) => game.id)}
     {run}
     onClose={() => (removeRequest = null)}
+  />
+
+  <EditFiles game={editGame} onClose={() => (editGameId = null)} {run} />
+
+  <MoveDialog
+    request={moveRequest}
+    game={moveRequest ? queue.games.find((game) => game.id === moveRequest?.game) : undefined}
+    result={moveRequest ? queue.lastMove[moveRequest.game] : undefined}
+    onClose={closeMove}
   />
 
   {#key menu}

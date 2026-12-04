@@ -15,6 +15,8 @@ jobs:
     name: Build (${{ matrix.platform }})
     strategy:
       fail-fast: false
+      # One job at a time: both jobs write the same latest.json and would race.
+      max-parallel: 1
       matrix:
         platform: [ubuntu-22.04, windows-latest]
     runs-on: ${{ matrix.platform }}
@@ -47,9 +49,16 @@ jobs:
         uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           tagName: ${{ github.ref_name }}
           releaseName: FitGal-DL ${{ github.ref_name }}
-          releaseBody: Release notes follow.
+          # tauri-action writes latest.json at build time from this body, so this
+          # text is what the in-app update dialog shows. Editing the draft's notes
+          # later changes only the release page, not the dialog. Edit it before tagging for real notes.
+          releaseBody: Bug fixes and improvements.
           releaseDraft: true
           prerelease: false
+          includeUpdaterJson: true
+          args: --config '{"bundle":{"createUpdaterArtifacts":true}}'

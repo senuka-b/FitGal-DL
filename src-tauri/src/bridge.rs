@@ -9,17 +9,17 @@
 //! check it after extraction, forget a removed game.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fitgal_core::extract::Extraction;
 use fitgal_core::library::{Install, LibraryEvent, LibraryHandle, LibraryView};
-use fitgal_core::queue::{GameId, GameView, QueueEvent, QueueHandle};
+use fitgal_core::queue::{GameId, GameView, QueueEvent, QueueHandle, RecoveredMove};
 use fitgal_core::store::Settings;
 use tauri::async_runtime::JoinHandle;
 use tauri::{AppHandle, Emitter};
 use tokio::sync::broadcast;
-use tokio::sync::broadcast::error::RecvError;
-use tokio::sync::watch;
+use tokio::sync::broadcast::error::{RecvError, TryRecvError};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::notify;
 
@@ -118,6 +118,54 @@ pub enum LibraryAction {
     },
     /// Drop the game's library entry.
     Forget(GameId),
+    /// Point the game's library paths from the old folder to the new one.
+    Rebase {
+        /// The game.
+        game: GameId,
+        /// The folder before the move.
+        from: PathBuf,
+        /// The folder after the move.
+        to: PathBuf,
+    },
+    /// Lift the library's hold on the game: its move is over.
+    SetMoving {
+        /// The game.
+        game: GameId,
+        /// The new value of the flag.
+        moving: bool,
+    },
+}
+
+/// The rebases a finished move needs: paths under the stored old folder and,
+/// when the folder was a symlink, paths the user picked through its real path.
+fn rebase_actions(
+    game: GameId,
+    from: &Path,
+    from_real: Option<&Path>,
+    to: &Path,
+) -> Vec<LibraryAction> {
+    let rebase = |from: &Path| LibraryAction::Rebase {
+        game,
+        from: from.to_path_buf(),
+        to: to.to_path_buf(),
+    };
+    let mut actions: Vec<LibraryAction> = vec![rebase(from)];
+    if let Some(real) = from_real.filter(|real| *real != from) {
+        actions.push(rebase(real));
+    }
+    actions
+}
+
+/// Points the library's paths at the new folder of a move that a crash
+/// interrupted after its save (see [`RecoveredMove`]). Safe to repeat.
+pub async fn rebase_recovered_move(library: &LibraryHandle, recovered: &RecoveredMove) {
+    let actions: Vec<LibraryAction> = rebase_actions(
+        recovered.game,
+        &recovered.from,
+        recovered.from_real.as_deref(),
+        &recovered.to,
+    );
+    send_actions(library, actions).await;
 }
 
 /// What the library should do after `event`. `previous` is the extraction
@@ -151,6 +199,41 @@ pub fn library_triggers(
             actions
         }
         QueueEvent::GameRemoved(id) => vec![LibraryAction::Forget(*id)],
+        QueueEvent::MoveFinished {
+            game,
+            from,
+            from_real,
+            to,
+        } => {
+            let mut actions: Vec<LibraryAction> =
+                rebase_actions(*game, from, from_real.as_deref(), to);
+            actions.push(LibraryAction::SetMoving {
+                game: *game,
+                moving: false,
+            });
+            actions
+        }
+        QueueEvent::MoveFailed {
+            game,
+            from,
+            to,
+            left_at_target,
+            ..
+        } => {
+            let mut actions: Vec<LibraryAction> = Vec::new();
+            if *left_at_target {
+                actions.push(LibraryAction::Rebase {
+                    game: *game,
+                    from: from.clone(),
+                    to: to.clone(),
+                });
+            }
+            actions.push(LibraryAction::SetMoving {
+                game: *game,
+                moving: false,
+            });
+            actions
+        }
         _ => Vec::new(),
     }
 }
@@ -220,6 +303,8 @@ async fn send_actions(library: &LibraryHandle, actions: Vec<LibraryAction>) {
             LibraryAction::Probe { game, folder, name } => library.probe(game, folder, name).await,
             LibraryAction::Verify { game, folder } => library.verify(game, folder).await,
             LibraryAction::Forget(game) => library.forget(game).await,
+            LibraryAction::Rebase { game, from, to } => library.rebase_paths(game, from, to).await,
+            LibraryAction::SetMoving { game, moving } => library.set_moving(game, moving).await,
         };
         if let Err(error) = result {
             tracing::warn!(%error, "could not tell the library about a queue change");
@@ -331,18 +416,113 @@ fn on_library_event(
     }
 }
 
+/// Lets the shutdown wait until the bridge has handled every queue event
+/// sent so far, so a rebase of the library's paths after a move is not cut
+/// off by the library stopping.
+#[derive(Clone)]
+pub struct BridgeFlush {
+    requests: mpsc::Sender<oneshot::Sender<()>>,
+}
+
+impl BridgeFlush {
+    /// Returns once the bridge has handled the events already in its queue
+    /// channel; at once when the bridge is gone.
+    pub async fn flush(&self) {
+        let (done, handled) = oneshot::channel();
+        if self.requests.send(done).await.is_ok() {
+            // An error means the bridge was aborted: nothing is left to wait for.
+            let _ = handled.await;
+        }
+    }
+
+    /// A flush with no bridge behind it, for tests.
+    #[cfg(test)]
+    pub fn detached() -> BridgeFlush {
+        BridgeFlush {
+            requests: mpsc::channel(1).0,
+        }
+    }
+}
+
+/// What the bridge does after one receive on the queue channel. False once
+/// the channel is closed.
+async fn on_queue_recv(
+    app: &AppHandle,
+    queue: &QueueHandle,
+    library: &LibraryHandle,
+    settings: &watch::Receiver<Settings>,
+    seen: &mut Seen,
+    received: Result<QueueEvent, RecvError>,
+) -> bool {
+    match received {
+        Ok(event) => on_queue_event(app, library, settings, seen, event).await,
+        Err(RecvError::Lagged(missed)) => {
+            tracing::debug!(missed, "the event bridge fell behind; asking for a resync");
+            emit(app, RESYNC_NAME, &());
+            lift_stale_move_holds(queue, library).await;
+        }
+        Err(RecvError::Closed) => return false,
+    }
+    true
+}
+
+/// A lost `MoveFinished` or `MoveFailed` would leave the library's move hold
+/// on for ever. After a lag, the queue says which games are not moving, and
+/// the hold is lifted for those.
+async fn lift_stale_move_holds(queue: &QueueHandle, library: &LibraryHandle) {
+    let snapshot = match queue.snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the queue to lift move holds");
+            return;
+        }
+    };
+    let idle: Vec<LibraryAction> = snapshot
+        .games
+        .iter()
+        .filter(|view| view.moving.is_none())
+        .map(|view| LibraryAction::SetMoving {
+            game: view.id,
+            moving: false,
+        })
+        .collect();
+    send_actions(library, idle).await;
+}
+
+/// Handles every queue event that is already waiting, then reports to the
+/// one who asked for the flush.
+async fn flush_queue_events(
+    app: &AppHandle,
+    queue: &QueueHandle,
+    library: &LibraryHandle,
+    settings: &watch::Receiver<Settings>,
+    seen: &mut Seen,
+    queue_events: &mut broadcast::Receiver<QueueEvent>,
+) {
+    loop {
+        let received: Result<QueueEvent, RecvError> = match queue_events.try_recv() {
+            Ok(event) => Ok(event),
+            Err(TryRecvError::Lagged(missed)) => Err(RecvError::Lagged(missed)),
+            Err(TryRecvError::Empty | TryRecvError::Closed) => return,
+        };
+        on_queue_recv(app, queue, library, settings, seen, received).await;
+    }
+}
+
 /// Starts the bridge. It ends when the queue's event channel closes, or when
 /// the shutdown task aborts it. Both channels are subscribed to before this
-/// returns, so no event is missed once the page can call a command.
+/// returns, so no event is missed once the page can call a command. The
+/// [`BridgeFlush`] waits for the queue events sent so far to be handled.
 pub fn spawn_bridge(
     app: AppHandle,
     queue: QueueHandle,
     library: LibraryHandle,
     settings: watch::Receiver<Settings>,
-) -> JoinHandle<()> {
+) -> (JoinHandle<()>, BridgeFlush) {
     let mut queue_events: broadcast::Receiver<QueueEvent> = queue.subscribe();
     let mut library_events: broadcast::Receiver<LibraryEvent> = library.subscribe();
-    tauri::async_runtime::spawn(async move {
+    let (flush_requests, mut flushes) = mpsc::channel::<oneshot::Sender<()>>(1);
+    let task = tauri::async_runtime::spawn(async move {
         let mut seen = Seen::default();
         probe_first_snapshot(&queue, &library, &mut seen).await;
         // The library stops after the queue at shutdown; once its channel is
@@ -350,13 +530,10 @@ pub fn spawn_bridge(
         let mut library_open: bool = true;
         loop {
             tokio::select! {
-                received = queue_events.recv() => match received {
-                    Ok(event) => on_queue_event(&app, &library, &settings, &mut seen, event).await,
-                    Err(RecvError::Lagged(missed)) => {
-                        tracing::debug!(missed, "the event bridge fell behind; asking for a resync");
-                        emit(&app, RESYNC_NAME, &());
+                received = queue_events.recv() => {
+                    if !on_queue_recv(&app, &queue, &library, &settings, &mut seen, received).await {
+                        break;
                     }
-                    Err(RecvError::Closed) => break,
                 },
                 received = library_events.recv(), if library_open => match received {
                     Ok(event) => on_library_event(&app, &settings, &mut seen, event),
@@ -366,9 +543,20 @@ pub fn spawn_bridge(
                     }
                     Err(RecvError::Closed) => library_open = false,
                 },
+                Some(done) = flushes.recv() => {
+                    flush_queue_events(&app, &queue, &library, &settings, &mut seen, &mut queue_events).await;
+                    // The asker may have given up; that is fine.
+                    let _ = done.send(());
+                },
             }
         }
-    })
+    });
+    (
+        task,
+        BridgeFlush {
+            requests: flush_requests,
+        },
+    )
 }
 
 #[cfg(test)]
@@ -413,6 +601,9 @@ mod tests {
             extraction,
             delete_archives: false,
             delete_mode: DeleteMode::default(),
+            moving: None,
+            left_out: Vec::new(),
+            left_out_groups: Vec::new(),
         }
     }
 
@@ -562,6 +753,105 @@ mod tests {
             library_triggers(Some(&done()), &QueueEvent::GameRemoved(id), false),
             vec![LibraryAction::Forget(id)]
         );
+    }
+
+    #[test]
+    fn a_finished_move_rebases_the_library_then_clears_the_flag() {
+        let id = GameId::new();
+        let event = QueueEvent::MoveFinished {
+            game: id,
+            from: PathBuf::from("/a/g"),
+            from_real: Some(PathBuf::from("/a/g")),
+            to: PathBuf::from("/b/g"),
+        };
+
+        assert_eq!(
+            library_triggers(None, &event, false),
+            vec![
+                LibraryAction::Rebase {
+                    game: id,
+                    from: PathBuf::from("/a/g"),
+                    to: PathBuf::from("/b/g"),
+                },
+                LibraryAction::SetMoving {
+                    game: id,
+                    moving: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_finished_move_of_a_symlinked_folder_rebases_the_real_path_too() {
+        let id = GameId::new();
+        let event = QueueEvent::MoveFinished {
+            game: id,
+            from: PathBuf::from("/a/g"),
+            from_real: Some(PathBuf::from("/mnt/ext/g")),
+            to: PathBuf::from("/b/g"),
+        };
+        let rebase = |from: &str| LibraryAction::Rebase {
+            game: id,
+            from: PathBuf::from(from),
+            to: PathBuf::from("/b/g"),
+        };
+
+        assert_eq!(
+            library_triggers(None, &event, false),
+            vec![
+                rebase("/a/g"),
+                rebase("/mnt/ext/g"),
+                LibraryAction::SetMoving {
+                    game: id,
+                    moving: false,
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_failed_move_clears_the_flag_and_rebases_only_if_left_at_the_target() {
+        let id = GameId::new();
+        let failed = |left_at_target: bool| QueueEvent::MoveFailed {
+            game: id,
+            from: PathBuf::from("/a/g"),
+            to: PathBuf::from("/b/g"),
+            left_at_target,
+            reason: "no".to_string(),
+        };
+        let clear = LibraryAction::SetMoving {
+            game: id,
+            moving: false,
+        };
+
+        assert_eq!(
+            library_triggers(None, &failed(false), false),
+            vec![clear.clone()]
+        );
+        assert_eq!(
+            library_triggers(None, &failed(true), false),
+            vec![
+                LibraryAction::Rebase {
+                    game: id,
+                    from: PathBuf::from("/a/g"),
+                    to: PathBuf::from("/b/g"),
+                },
+                clear,
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn a_flush_waits_for_the_bridge_and_does_not_wait_without_one() {
+        BridgeFlush::detached().flush().await;
+
+        let (requests, mut incoming) = mpsc::channel(1);
+        let flush = BridgeFlush { requests };
+        let waiter = tokio::spawn(async move { flush.flush().await });
+        let done = incoming.recv().await.expect("the flush asks the bridge");
+        assert!(!waiter.is_finished(), "it waits for the answer");
+        done.send(()).expect("the flush is still waiting");
+        waiter.await.expect("the flush ends once answered");
     }
 
     fn library_view(install: Install) -> LibraryView {

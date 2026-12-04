@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "bulk_action",
     "replace_link",
     "add_links",
+    "edit_files",
     "get_settings",
     "set_settings",
     "open_folder",
@@ -51,7 +52,13 @@ const COMMANDS: &[&str] = &[
     "scan_folder",
     "game_folder_for_exe",
     "path_kinds",
+    "move_game_folder",
+    "cancel_move",
     "steam_lookup",
+    "update_status",
+    "download_update",
+    "install_update",
+    "open_release_page",
 ];
 
 /// Where the built frontend goes, relative to this crate (`frontendDist` in

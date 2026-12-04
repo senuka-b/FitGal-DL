@@ -337,7 +337,14 @@
     let first: GameId | null = null;
     try {
       for (const call of calls) {
-        const id = await api.addGame(call.name, call.folder, call.links, call.origin, onlyInWindow);
+        const id = await api.addGame(
+          call.name,
+          call.folder,
+          call.links,
+          call.origin,
+          onlyInWindow,
+          call.leftOut,
+        );
         first ??= id;
       }
       reset();

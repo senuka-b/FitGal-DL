@@ -13,6 +13,7 @@
 //! uses a persistent profile so Cloudflare's trust survives restarts, and sits
 //! off-screen unless a human is needed.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -30,6 +31,7 @@ use url::Url;
 
 use super::{BrowserCookie, LinkResolver, Resolved};
 use crate::error::ResolveError;
+use crate::host_env::{EnvChange, host_env_changes};
 use crate::links::ParsedLink;
 use crate::store::{DEFAULT_TOKEN_WAIT_SECS, Settings};
 use crate::trust::{Untrusted, check_trusted};
@@ -480,8 +482,29 @@ fn build_config(
         .window_size(WINDOW_WIDTH, WINDOW_HEIGHT)
         .user_data_dir(profile_dir)
         .args(browser_args(options))
+        .envs(browser_env())
         .build()
         .map_err(ResolveError::BadConfig)
+}
+
+/// The browser's share of [`host_env_changes`], so an AppImage's bundled
+/// libraries never reach it.
+///
+/// chromiumoxide can only set variables, not remove them, so a variable to
+/// remove is set to empty instead: the library loader then adds no folders,
+/// and GLib and GTK load none of the image's add-on modules. A change that is
+/// not valid UTF-8 is skipped, because chromiumoxide takes `String`s.
+fn browser_env() -> Vec<(String, String)> {
+    host_env_changes()
+        .into_iter()
+        .filter_map(|change| {
+            let (key, value): (OsString, OsString) = match change {
+                EnvChange::Set(key, value) => (key, value),
+                EnvChange::Remove(key) => (key, OsString::new()),
+            };
+            Some((key.into_string().ok()?, value.into_string().ok()?))
+        })
+        .collect()
 }
 
 /// Our browser flags, without the leading `--`.

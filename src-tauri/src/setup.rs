@@ -16,9 +16,12 @@ use fitgal_core::library::page_cover::PageCovers;
 use fitgal_core::library::runner::TokioRunner;
 use fitgal_core::library::{LibraryConfig, LibraryHandle, LibraryOptions, spawn_library};
 use fitgal_core::queue::worker::{WindowControl, spawn_resolver_worker};
-use fitgal_core::queue::{QueueConfig, QueueHandle, spawn_queue};
+use fitgal_core::queue::{
+    FileId, FileStatus, QueueConfig, QueueHandle, QueueSnapshot, Target, spawn_queue,
+};
 use fitgal_core::resolve::LazyResolver;
 use fitgal_core::steam::SteamClient;
+use fitgal_core::store::resume_note::take_resume_note;
 use fitgal_core::store::{Settings, app_data_dir, load_settings};
 use fitgal_core::window::SystemClock;
 use tauri::{App, Manager};
@@ -26,11 +29,12 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogKind};
 use tokio::sync::{mpsc, watch};
 use tokio::task::JoinHandle;
 
-use crate::bridge::spawn_bridge;
+use crate::bridge::{rebase_recovered_move, spawn_bridge};
 use crate::logging::init_logging;
 use crate::settings::{SettingsHandle, library_options, spawn_settings_owner};
-use crate::shutdown::{ShutdownTrigger, spawn_shutdown};
+use crate::shutdown::{ShutdownTrigger, spawn_shutdown, unix_now};
 use crate::state::{AppState, LogGuard, MAIN_WINDOW};
+use crate::updater::{UpdaterHandle, spawn_updater};
 
 /// What starting the resolver worker and the queue produced.
 struct Core {
@@ -70,6 +74,21 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
             return Ok(());
         }
     };
+    // An update that stopped downloads leaves a note; start those files again.
+    let interrupted: Vec<FileId> = take_resume_note(&data_dir, unix_now());
+    if !interrupted.is_empty() {
+        let queue: QueueHandle = core.queue.clone();
+        tauri::async_runtime::spawn(async move { resume_after_update(&queue, interrupted).await });
+    }
+    // A crash after a move's save may have left the library's paths on the
+    // old folder; point them at the new one (a rebase is safe to repeat).
+    if let Some(recovered) = core.queue.recovered_move().cloned() {
+        let library: LibraryHandle = core.library.clone();
+        tauri::async_runtime::spawn(async move {
+            rebase_recovered_move(&library, &recovered).await;
+        });
+    }
+    let data_dir_for_shutdown: PathBuf = data_dir.clone();
     let settings_handle: SettingsHandle = spawn_settings_owner(
         data_dir,
         settings_sender,
@@ -78,7 +97,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
     );
     // The bridge subscribes before the state is managed, so no event is
     // missed once the page can call a command.
-    let bridge: tauri::async_runtime::JoinHandle<()> = spawn_bridge(
+    let (bridge, bridge_flush) = spawn_bridge(
         app.handle().clone(),
         core.queue.clone(),
         core.library.clone(),
@@ -90,7 +109,10 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         core.library.clone(),
         core.worker,
         bridge,
+        bridge_flush,
+        data_dir_for_shutdown,
     );
+    let updater: UpdaterHandle = spawn_updater(app.handle().clone(), shutdown.clone());
     app.manage(AppState {
         queue: core.queue,
         library: core.library,
@@ -100,6 +122,7 @@ pub fn setup(app: &mut App) -> Result<(), Box<dyn Error>> {
         settings: settings_handle,
         window: core.window,
         shutdown,
+        updater,
     });
     Ok(())
 }
@@ -143,6 +166,35 @@ fn start_core(
             worker,
         })
     })
+}
+
+/// The listed files that are paused right now. The update note lists files that
+/// were running or queued when the app stopped; the queue saves them as paused.
+/// A file the user changed since, or one that no longer exists, is left alone.
+fn files_to_resume(snapshot: &QueueSnapshot, listed: &[FileId]) -> Vec<FileId> {
+    snapshot
+        .games
+        .iter()
+        .flat_map(|game| &game.files)
+        .filter(|file| file.status == FileStatus::Paused && listed.contains(&file.id))
+        .map(|file| file.id)
+        .collect()
+}
+
+/// Starts again the files an update interrupted. Errors are only logged.
+async fn resume_after_update(queue: &QueueHandle, files: Vec<FileId>) {
+    let snapshot: QueueSnapshot = match queue.snapshot().await {
+        Ok(snapshot) => snapshot,
+        Err(error) => {
+            tracing::warn!(%error, "could not read the queue to resume after the update");
+            return;
+        }
+    };
+    for id in files_to_resume(&snapshot, &files) {
+        if let Err(error) = queue.start(Target::File(id)).await {
+            tracing::warn!(%error, "could not resume a file after the update");
+        }
+    }
 }
 
 /// The library's start-up configuration: real processes, the real `PATH`, the
@@ -202,7 +254,61 @@ fn abort_startup(app: &App, message: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fitgal_core::extract::{DeleteMode, Extraction};
+    use fitgal_core::queue::state::GameStatus;
+    use fitgal_core::queue::{FileView, GameId, GameView};
     use tempfile::TempDir;
+
+    /// A file view with only the id and status that matter here.
+    fn file_view(game_id: GameId, status: FileStatus) -> FileView {
+        FileView {
+            id: FileId::new(),
+            game_id,
+            filename: "a.rar".into(),
+            link_id: "x".into(),
+            status,
+            bytes_done: 0,
+            bytes_total: None,
+            attempts: 0,
+            last_error: None,
+        }
+    }
+
+    #[test]
+    fn resume_starts_only_paused_listed_files() {
+        let game_id = GameId::new();
+        let paused = file_view(game_id, FileStatus::Paused);
+        let done = file_view(game_id, FileStatus::Done);
+        let waiting = file_view(game_id, FileStatus::WaitingForSchedule);
+        let unlisted_paused = file_view(game_id, FileStatus::Paused);
+        let listed: Vec<FileId> = vec![paused.id, done.id, FileId::new(), waiting.id];
+        let snapshot = QueueSnapshot {
+            games: vec![GameView {
+                id: game_id,
+                name: "Game".into(),
+                folder: PathBuf::from("/tmp/game"),
+                created_at: 0,
+                status: GameStatus::Paused,
+                bytes_done: 0,
+                bytes_total: None,
+                files: vec![paused.clone(), done, waiting, unlisted_paused],
+                file_groups: vec![],
+                origin: None,
+                release: None,
+                scheduled: false,
+                extraction: Extraction::NotStarted,
+                delete_archives: false,
+                delete_mode: DeleteMode::default(),
+                moving: None,
+                left_out: Vec::new(),
+                left_out_groups: Vec::new(),
+            }],
+            max_concurrent: 3,
+            resolver_waiting: None,
+        };
+
+        assert_eq!(files_to_resume(&snapshot, &listed), vec![paused.id]);
+    }
 
     #[test]
     fn a_program_is_found_in_the_first_folder_that_has_it() {

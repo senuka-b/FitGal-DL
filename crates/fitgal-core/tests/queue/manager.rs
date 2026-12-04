@@ -77,6 +77,7 @@ async fn a_game_view_shows_its_origin_and_release() {
             game_dir(dir.path(), "tlou"),
             links,
             origin.clone(),
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -87,6 +88,81 @@ async fn a_game_view_shows_its_origin_and_release() {
         snapshot.games[0].release.as_deref(),
         Some("The Last of Us - Part I")
     );
+}
+
+#[tokio::test]
+async fn add_game_stores_the_left_out_links_in_the_view() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+
+    rig.queue
+        .add_game(
+            "Game".to_string(),
+            game_dir(dir.path(), "g"),
+            vec![link("a.rar"), link("b.rar")],
+            Origin::Pasted,
+            vec![link("c.rar")],
+        )
+        .await
+        .unwrap();
+
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    let game = &snapshot.games[0];
+    assert_eq!(game.files.len(), 2);
+    assert_eq!(game.left_out.len(), 1);
+    assert_eq!(game.left_out[0].link_id, "idcrar");
+    assert_eq!(game.left_out[0].filename, "c.rar");
+    assert_eq!(game.left_out_groups.len(), 1);
+    assert_eq!(
+        game.left_out_groups[0].links,
+        vec![game.left_out[0].link.clone()]
+    );
+}
+
+#[tokio::test]
+async fn a_left_out_link_is_not_a_duplicate_for_another_game() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    rig.queue
+        .add_game(
+            "One".to_string(),
+            game_dir(dir.path(), "one"),
+            vec![link("a.rar")],
+            Origin::Pasted,
+            vec![link("x.rar")],
+        )
+        .await
+        .unwrap();
+
+    let second = rig
+        .queue
+        .add_game(
+            "Two".to_string(),
+            game_dir(dir.path(), "two"),
+            vec![link("x.rar")],
+            Origin::Pasted,
+            Vec::new(),
+        )
+        .await;
+
+    assert!(second.is_ok());
+}
+
+#[tokio::test]
+async fn a_removed_file_is_not_added_to_left_out() {
+    let dir = TempDir::new().unwrap();
+    let rig = start_queue(&state_dir(&dir), FakeFetcher::new()).await;
+    add_game(&rig.queue, &game_dir(dir.path(), "g"), &["a.rar", "b.rar"]).await;
+    let snapshot = rig.queue.snapshot().await.unwrap();
+
+    rig.queue
+        .remove(Target::File(id_of(&snapshot, "b.rar")), false)
+        .await
+        .unwrap();
+
+    let snapshot = rig.queue.snapshot().await.unwrap();
+    assert_eq!(snapshot.games[0].files.len(), 1);
+    assert!(snapshot.games[0].left_out.is_empty());
 }
 
 const TAGGED: &str = "The_Last_of_Us_-_Part_I_--_fitgirl-repacks.site_--_.part01.rar";
@@ -102,6 +178,7 @@ async fn removing_the_only_tagged_file_updates_the_release() {
             game_dir(dir.path(), "tlou"),
             vec![link("setup-FIXED.exe"), link(TAGGED)],
             Origin::Pasted,
+            Vec::new(),
         )
         .await
         .unwrap();
@@ -916,6 +993,7 @@ async fn add_game_rejects_a_folder_in_use_a_duplicate_link_and_no_links() {
             folder,
             vec![link("b.rar")],
             Origin::Pasted,
+            Vec::new(),
         )
         .await;
     let same_link = rig
@@ -925,6 +1003,7 @@ async fn add_game_rejects_a_folder_in_use_a_duplicate_link_and_no_links() {
             game_dir(dir.path(), "three"),
             vec![link("a.rar")],
             Origin::Pasted,
+            Vec::new(),
         )
         .await;
     let twice = rig
@@ -934,6 +1013,7 @@ async fn add_game_rejects_a_folder_in_use_a_duplicate_link_and_no_links() {
             game_dir(dir.path(), "four"),
             vec![link("c.rar"), link("c.rar")],
             Origin::Pasted,
+            Vec::new(),
         )
         .await;
     let none = rig
@@ -943,6 +1023,7 @@ async fn add_game_rejects_a_folder_in_use_a_duplicate_link_and_no_links() {
             game_dir(dir.path(), "five"),
             Vec::new(),
             Origin::Pasted,
+            Vec::new(),
         )
         .await;
 
@@ -969,6 +1050,7 @@ async fn add_game_rejects_two_links_with_the_same_file_name() {
             game_dir(dir.path(), "one"),
             vec![first, second],
             Origin::Pasted,
+            Vec::new(),
         )
         .await;
     let cased = rig
@@ -978,6 +1060,7 @@ async fn add_game_rejects_two_links_with_the_same_file_name() {
             game_dir(dir.path(), "two"),
             vec![shouting, quiet],
             Origin::Pasted,
+            Vec::new(),
         )
         .await;
 
@@ -1027,6 +1110,7 @@ fn game_holding(folder: &std::path::Path, status: FileStatus, total: Option<u64>
             last_error: None,
             link_replaced: false,
         }],
+        left_out: Vec::new(),
     }
 }
 
@@ -1868,6 +1952,66 @@ async fn shutdown_saves_running_and_queued_files_of_an_unscheduled_game_as_pause
     rig.queue.shutdown().await.unwrap();
 
     assert_eq!(saved_statuses(&dir), ["paused", "paused"]);
+}
+
+#[tokio::test]
+async fn shutdown_reports_only_unscheduled_running_or_queued() {
+    let dir = TempDir::new().unwrap();
+    let clock = at_one_am();
+    let folder = game_dir(dir.path(), "g");
+    let fetcher = FakeFetcher::new()
+        .script("done.rar", vec![serve(10)])
+        .script("failed.rar", vec![Behavior::Status(403)])
+        .script("down.rar", vec![stall(100)]);
+    let rig = start_queue_configured(
+        &state_dir(&dir),
+        fetcher,
+        quick_retry(),
+        None,
+        1,
+        daily_window(0, 5),
+        Arc::new(clock.clone()),
+    )
+    .await;
+    add_game(
+        &rig.queue,
+        &folder,
+        &[
+            "done.rar",
+            "failed.rar",
+            "down.rar",
+            "queued.rar",
+            "paused.rar",
+        ],
+    )
+    .await;
+    add_scheduled_game(&rig.queue, &game_dir(dir.path(), "s"), &["sched.rar"]).await;
+    rig.queue.start(Target::All).await.unwrap();
+    wait_for_part(&folder.join("down.rar.part"), 40).await;
+    let snapshot = wait_until(&rig.queue, "everything settled", |snapshot| {
+        status_of(snapshot, "done.rar") == FileStatus::Done
+            && matches!(status_of(snapshot, "failed.rar"), FileStatus::Failed(_))
+            && status_of(snapshot, "queued.rar") == FileStatus::Queued
+            && status_of(snapshot, "paused.rar") == FileStatus::Queued
+            && status_of(snapshot, "sched.rar") == FileStatus::Queued
+    })
+    .await;
+    rig.queue
+        .pause(Target::File(id_of(&snapshot, "paused.rar")))
+        .await
+        .unwrap();
+
+    let interrupted = rig.queue.shutdown().await.unwrap();
+
+    let expected: std::collections::HashSet<FileId> =
+        [id_of(&snapshot, "down.rar"), id_of(&snapshot, "queued.rar")].into();
+    assert_eq!(interrupted.len(), 2);
+    assert_eq!(
+        interrupted
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>(),
+        expected
+    );
 }
 
 #[tokio::test]

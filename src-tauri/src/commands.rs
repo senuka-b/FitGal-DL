@@ -13,14 +13,17 @@ use fitgal_core::extract::{DeleteMode, Extraction};
 use fitgal_core::import::fetcher::{PageFetcher, PageImport, PageKind, page_kind};
 use fitgal_core::library::discover;
 use fitgal_core::library::exe::rank_executables;
-use fitgal_core::library::{LaunchSettings, LibraryHandle, LibraryView, RunnerReport};
+use fitgal_core::library::{
+    LaunchSettings, LibraryError, LibraryHandle, LibraryView, RunnerReport,
+};
 use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
 use fitgal_core::queue::{
-    AddedLinks, BulkAction, FileId, GameId, GameView, Origin, QueueHandle, QueueSnapshot,
-    Selection, Target,
+    AddedLinks, BulkAction, EditedFiles, FileId, GameId, GameView, MoveError, Origin, QueueError,
+    QueueHandle, QueueSnapshot, Selection, Target,
 };
+use fitgal_core::relocate;
 use fitgal_core::steam::{self, SteamMatch};
 use fitgal_core::store::Settings;
 use fitgal_core::trust::check_page_trusted;
@@ -32,6 +35,7 @@ use url::Url;
 use crate::error::AppError;
 use crate::settings::download_root;
 use crate::state::AppState;
+use crate::updater::{RELEASE_PAGE, UpdateView};
 
 /// What `parse_links` returns: the parsed rows, the games they make and a
 /// folder to suggest.
@@ -305,10 +309,18 @@ pub async fn add_game(
     links: Vec<String>,
     origin: Origin,
     scheduled: bool,
+    left_out: Vec<String>,
 ) -> Result<GameId, AppError> {
     let (name, links) = validate_new_game(&name, &folder, &links)?;
     let origin: Origin = clean_origin(origin)?;
-    let id: GameId = state.queue.add_game(name, folder, links, origin).await?;
+    let left_out: Vec<ParsedLink> = left_out
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    let id: GameId = state
+        .queue
+        .add_game(name, folder, links, origin, left_out)
+        .await?;
     if scheduled {
         state.queue.set_game_scheduled(id, true).await?;
     }
@@ -456,6 +468,59 @@ async fn add_links_and_start(
     Ok(added)
 }
 
+/// Edits a game's files in one step (add links, remove files, leave links out),
+/// then starts only the files that were added. Nothing changes if a link is
+/// refused.
+#[tauri::command]
+pub async fn edit_files(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    add: Vec<String>,
+    remove: Vec<FileId>,
+    left_out: Vec<String>,
+) -> Result<EditedFiles, AppError> {
+    edit_files_from_text(&state.queue, game_id, &add, remove, &left_out).await
+}
+
+/// Checks every link, then edits and starts. A bad link stops here, before
+/// anything is sent to the queue.
+async fn edit_files_from_text(
+    queue: &QueueHandle,
+    game_id: GameId,
+    add: &[String],
+    remove: Vec<FileId>,
+    left_out: &[String],
+) -> Result<EditedFiles, AppError> {
+    let add: Vec<ParsedLink> = add
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    let left_out: Vec<ParsedLink> = left_out
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    edit_files_and_start(queue, game_id, add, remove, left_out).await
+}
+
+/// Applies the edit, then starts exactly the files that were added. Paused
+/// files that stay are never started; in a scheduled game the normal start
+/// path leaves the new files waiting for the window.
+async fn edit_files_and_start(
+    queue: &QueueHandle,
+    game_id: GameId,
+    add: Vec<ParsedLink>,
+    remove: Vec<FileId>,
+    left_out: Vec<ParsedLink>,
+) -> Result<EditedFiles, AppError> {
+    let edited: EditedFiles = queue.edit_files(game_id, add, remove, left_out).await?;
+    if !edited.added.is_empty() {
+        queue
+            .bulk(BulkAction::Start, Selection::Files(edited.added.clone()))
+            .await?;
+    }
+    Ok(edited)
+}
+
 /// The settings in force right now.
 #[tauri::command]
 pub async fn get_settings(state: State<'_, AppState>) -> Result<Settings, AppError> {
@@ -564,6 +629,37 @@ pub async fn open_folder(
 pub async fn show_browser(state: State<'_, AppState>) -> Result<(), AppError> {
     state.window.show();
     Ok(())
+}
+
+/// The update state: what was found, the download progress, or why it failed.
+#[tauri::command]
+pub async fn update_status(state: State<'_, AppState>) -> Result<UpdateView, String> {
+    state.updater.status().await
+}
+
+/// Starts downloading the update that was found. Refused when there is none,
+/// when one is already downloading, or when this install cannot update itself.
+#[tauri::command]
+pub async fn download_update(state: State<'_, AppState>) -> Result<(), String> {
+    state.updater.download().await
+}
+
+/// Closes the app cleanly, installs the downloaded update and starts it again.
+#[tauri::command]
+pub async fn install_update(state: State<'_, AppState>) -> Result<(), String> {
+    state.updater.install().await
+}
+
+/// Opens the releases page in the browser, for an install that cannot update
+/// itself. The address is fixed here; the webview never names one.
+#[tauri::command]
+pub async fn open_release_page(app: AppHandle) -> Result<(), String> {
+    app.opener()
+        .open_url(RELEASE_PAGE, None::<&str>)
+        .map_err(|error| {
+            tracing::warn!(%error, "could not open the release page");
+            format!("The download page could not be opened: {error}.")
+        })
 }
 
 /// The game with `id` as the queue holds it, or `unknown_game`.
@@ -949,6 +1045,63 @@ async fn used_folders(
     Ok(folders)
 }
 
+/// The install folders of every game in `library` except `game`'s own.
+fn used_folders_except(game: GameId, library: &[LibraryView]) -> Vec<PathBuf> {
+    library
+        .iter()
+        .filter(|view| view.game != game)
+        .filter_map(|view| view.install_folder.clone())
+        .collect()
+}
+
+/// Whether `to` equals, contains or sits inside the install folder of a game
+/// other than `game`. The queue checks the other games' download folders.
+fn overlaps_library(to: &Path, game: GameId, library: &[LibraryView]) -> bool {
+    overlaps_any(to, &used_folders_except(game, library))
+}
+
+/// Moves a game's folder into `parent` (the folder keeps its name). It
+/// returns once the move has started; the end arrives as a `MoveFinished` or
+/// `MoveFailed` queue event. The library is told first, so the game cannot
+/// be checked, set up or played meanwhile.
+#[tauri::command]
+pub async fn move_game_folder(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    parent: PathBuf,
+) -> Result<(), AppError> {
+    require_full_path(&parent)?;
+    let game: GameView = find_game(&state, game_id).await?;
+    let Some(to) = relocate::target_for(&game.folder, &parent) else {
+        return Err(AppError::new(
+            "invalid_path",
+            "This game's folder has no name to keep, so it cannot be moved.",
+        ));
+    };
+    if game.moving.is_some() {
+        // Its own move holds the library; lifting that hold below would be wrong.
+        return Err(LibraryError::Moving.into());
+    }
+    let library: Vec<LibraryView> = state.library.snapshot().await?;
+    if overlaps_library(&to, game_id, &library) {
+        return Err(QueueError::Move(MoveError::FolderInUse).into());
+    }
+    state.library.set_moving(game_id, true).await?;
+    if let Err(error) = state.queue.move_game(game_id, parent).await {
+        if let Err(library_error) = state.library.set_moving(game_id, false).await {
+            tracing::warn!(error = %library_error, "could not lift the move hold in the library");
+        }
+        return Err(error.into());
+    }
+    Ok(())
+}
+
+/// Cancels the game's running move. The end arrives as a `MoveFailed` event.
+#[tauri::command]
+pub async fn cancel_move(state: State<'_, AppState>, game_id: GameId) -> Result<(), AppError> {
+    Ok(state.queue.cancel_move(game_id).await?)
+}
+
 /// Scans `root` for games and marks the ones whose folder overlaps one of
 /// `game_folders` (equal, containing or inside). Reads the disk.
 fn scan_with_known(root: &Path, game_folders: &[PathBuf]) -> Vec<ScanCandidate> {
@@ -1124,6 +1277,58 @@ pub async fn steam_lookup(
 mod tests {
     use super::*;
 
+    /// A library entry for `game` installed in `folder`.
+    fn installed(game: GameId, folder: &str) -> LibraryView {
+        LibraryView {
+            game,
+            install: fitgal_core::library::Install::Installed,
+            install_folder: Some(PathBuf::from(folder)),
+            executable: None,
+            executable_chosen: false,
+            has_cover: false,
+            play_seconds: 0,
+            last_played: None,
+            playing: false,
+            repack: None,
+            candidates: Vec::new(),
+            last_error: None,
+            launch: Default::default(),
+        }
+    }
+
+    #[test]
+    fn used_folders_except_drops_own_install_folder() {
+        let (mine, other) = (GameId::new(), GameId::new());
+        let library = vec![
+            installed(mine, "/games/mine"),
+            installed(other, "/games/other"),
+        ];
+
+        assert_eq!(
+            used_folders_except(mine, &library),
+            vec![PathBuf::from("/games/other")]
+        );
+    }
+
+    #[test]
+    fn move_refused_when_target_overlaps_a_library_install_folder() {
+        let (mine, other) = (GameId::new(), GameId::new());
+        let library = vec![
+            installed(mine, "/games/mine"),
+            installed(other, "/games/other"),
+        ];
+
+        assert!(overlaps_library(Path::new("/games/other"), mine, &library));
+        assert!(overlaps_library(
+            Path::new("/games/other/inner"),
+            mine,
+            &library
+        ));
+        assert!(overlaps_library(Path::new("/games"), mine, &library));
+        assert!(!overlaps_library(Path::new("/games/mine"), mine, &library));
+        assert!(!overlaps_library(Path::new("/elsewhere/x"), mine, &library));
+    }
+
     #[test]
     fn empty_name_relative_folder_and_bad_link_are_refused() {
         let good_link: Vec<String> = vec!["https://fuckingfast.co/abc#a.rar".to_string()];
@@ -1237,6 +1442,7 @@ mod tests {
                 dir.path().join("game"),
                 vec![first],
                 Origin::Pasted,
+                Vec::new(),
             )
             .await
             .unwrap();
@@ -1261,6 +1467,147 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A queue whose resolver never answers, with one game of two paused files
+    /// (`a.rar`, `b.rar`). Keep the returned directory alive for the test.
+    async fn queue_with_two_paused_files(
+        schedule: fitgal_core::window::Schedule,
+    ) -> (
+        tempfile::TempDir,
+        QueueHandle,
+        GameId,
+        Vec<fitgal_core::queue::FileId>,
+    ) {
+        use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+        use fitgal_core::queue::worker::spawn_resolver_worker;
+        use fitgal_core::queue::{QueueConfig, spawn_queue};
+        use fitgal_core::resolve::LazyResolver;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_sender, receiver) = tokio::sync::watch::channel(Settings::default());
+        let resolver =
+            LazyResolver::with_launcher(HangingLauncher, receiver, dir.path().to_path_buf());
+        let (events, worker_events) = tokio::sync::mpsc::unbounded_channel();
+        let (client, _worker) = spawn_resolver_worker(resolver, events);
+        let queue = spawn_queue(QueueConfig {
+            state_dir: dir.path().to_path_buf(),
+            max_concurrent: 3,
+            fetcher: ReqwestFetcher::new().unwrap(),
+            retry: RetryPolicy::default(),
+            resolver: client,
+            worker_events,
+            save_counter: None,
+            schedule,
+            clock: std::sync::Arc::new(fitgal_core::window::SystemClock),
+            extractor: std::sync::Arc::new(fitgal_core::extract::ToolExtractor::new()),
+            auto_extract: false,
+            extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
+        })
+        .await
+        .unwrap();
+        let links = vec![
+            parse_link("https://fuckingfast.co/abc#a.rar").unwrap(),
+            parse_link("https://fuckingfast.co/def#b.rar").unwrap(),
+        ];
+        let game = queue
+            .add_game(
+                "Game".to_string(),
+                dir.path().join("game"),
+                links,
+                Origin::Pasted,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let snapshot = queue.snapshot().await.unwrap();
+        let ids = snapshot.games[0].files.iter().map(|f| f.id).collect();
+        (dir, queue, game, ids)
+    }
+
+    #[tokio::test]
+    async fn edit_files_starts_only_the_added_file_and_removes_the_other() {
+        use fitgal_core::queue::FileStatus;
+
+        let (_dir, queue, game, ids) = queue_with_two_paused_files(Default::default()).await;
+        let snapshot = queue.snapshot().await.unwrap();
+        let name_of = |id| {
+            snapshot.games[0]
+                .files
+                .iter()
+                .find(|f| f.id == id)
+                .unwrap()
+                .filename
+                .clone()
+        };
+        let (a, b) = (ids[0], ids[1]);
+        assert_eq!(name_of(a), "a.rar");
+        let added = parse_link("https://fuckingfast.co/ghi#c.rar").unwrap();
+
+        let edited = edit_files_and_start(&queue, game, vec![added], vec![a], Vec::new())
+            .await
+            .unwrap();
+
+        assert_eq!(edited.added.len(), 1);
+        assert_eq!(edited.removed, 1);
+        let snapshot = queue.snapshot().await.unwrap();
+        let files = &snapshot.games[0].files;
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|f| f.id != a), "a.rar is gone");
+        for file in files {
+            if file.id == b {
+                assert_eq!(file.status, FileStatus::Paused, "b.rar stayed paused");
+            } else {
+                assert_eq!(file.id, edited.added[0]);
+                assert_ne!(file.status, FileStatus::Paused, "c.rar started");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_files_in_a_scheduled_game_leaves_the_added_file_waiting_for_the_window() {
+        use fitgal_core::queue::FileStatus;
+
+        // Enabled, but no day opens a window: it is closed all week.
+        let closed = fitgal_core::window::Schedule {
+            enabled: true,
+            days: [false; 7],
+            ..Default::default()
+        };
+        let (_dir, queue, game, _ids) = queue_with_two_paused_files(closed).await;
+        queue.set_game_scheduled(game, true).await.unwrap();
+        let added = parse_link("https://fuckingfast.co/ghi#c.rar").unwrap();
+
+        let edited = edit_files_and_start(&queue, game, vec![added], Vec::new(), Vec::new())
+            .await
+            .unwrap();
+
+        let snapshot = queue.snapshot().await.unwrap();
+        let new_file = snapshot.games[0]
+            .files
+            .iter()
+            .find(|f| f.id == edited.added[0])
+            .unwrap();
+        assert_eq!(new_file.status, FileStatus::WaitingForSchedule);
+    }
+
+    #[tokio::test]
+    async fn edit_files_with_a_bad_link_changes_nothing() {
+        let (_dir, queue, game, ids) = queue_with_two_paused_files(Default::default()).await;
+
+        let result = edit_files_from_text(
+            &queue,
+            game,
+            &["https://example.com/x#c.rar".to_string()],
+            Vec::new(),
+            &[],
+        )
+        .await;
+
+        assert!(result.is_err(), "a foreign link is refused");
+        let snapshot = queue.snapshot().await.unwrap();
+        let now: Vec<_> = snapshot.games[0].files.iter().map(|f| f.id).collect();
+        assert_eq!(now, ids);
     }
 
     #[test]
@@ -1479,6 +1826,9 @@ mod tests {
             extraction,
             delete_archives: false,
             delete_mode: DeleteMode::default(),
+            moving: None,
+            left_out: Vec::new(),
+            left_out_groups: Vec::new(),
         }
     }
 

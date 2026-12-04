@@ -26,6 +26,12 @@ export interface AddedLinks {
   skipped: number;
 }
 
+/** What `edit_files` did: the new files and how many files were removed. */
+export interface EditedFiles {
+  added: FileId[];
+  removed: number;
+}
+
 /** `FailReason`: snake_case text, except `http_status` which carries the code. */
 export type FailReason =
   | "file_removed"
@@ -119,6 +125,27 @@ export interface FileGroupView {
   file_ids: FileId[];
 }
 
+/** `LeftOutView`: one link the user left out of a game. */
+export interface LeftOutView {
+  link: string;
+  link_id: string;
+  filename: string;
+}
+
+/** `LeftOutGroupView`: left-out links folded into one real file; `links` are `LeftOutView.link` values. */
+export interface LeftOutGroupView {
+  name: string;
+  kind: FileKind;
+  links: string[];
+}
+
+/** `MoveView`: a folder move in progress; `bytes_total` is 0 for a same-drive rename. */
+export interface MoveView {
+  to: string;
+  bytes_done: number;
+  bytes_total: number;
+}
+
 export interface GameView {
   id: GameId;
   name: string;
@@ -139,6 +166,12 @@ export interface GameView {
   delete_archives: boolean;
   /** When the archives are deleted; only used while `delete_archives` is on. */
   delete_mode: DeleteMode;
+  /** The folder move in progress, or null. View only: never stored. */
+  moving: MoveView | null;
+  /** Links the user unticked at paste time; not downloaded, can be added later. */
+  left_out: LeftOutView[];
+  /** The left-out links folded into the real files they are pieces of. */
+  left_out_groups: LeftOutGroupView[];
 }
 
 export interface FileProgress {
@@ -164,7 +197,11 @@ export type QueueEvent =
   | { FileChanged: FileView }
   | { Progress: FileProgress[] }
   | { ResolverWaiting: FileId | null }
-  | { ExtractProgress: { game: GameId; percent: number } };
+  | { ExtractProgress: { game: GameId; percent: number } }
+  | { MoveProgress: { game: GameId; bytes_done: number; bytes_total: number } }
+  | { MoveFinished: { game: GameId; from: string; from_real: string | null; to: string } }
+  | { MoveOldCopyLeft: { game: GameId; from: string; to: string; warning: string } }
+  | { MoveFailed: { game: GameId; from: string; left_at_target: boolean; reason: string } };
 
 export type RejectReason =
   | "invalid_url"
@@ -377,9 +414,9 @@ export function onQueueResync(handler: () => void): Promise<() => void> {
   return listen("queue-resync", () => handler());
 }
 
-/** Asks the user for a folder; `null` when they cancel. */
-export async function pickFolder(): Promise<string | null> {
-  const chosen = await open({ directory: true });
+/** Asks the user for a folder, starting in `defaultPath` when given; `null` when they cancel. */
+export async function pickFolder(defaultPath?: string): Promise<string | null> {
+  const chosen = await open({ directory: true, defaultPath });
   return typeof chosen === "string" ? chosen : null;
 }
 
@@ -409,7 +446,9 @@ export const addGame = (
   links: string[],
   origin: Origin,
   scheduled: boolean,
-): Promise<GameId> => invoke("add_game", { name, folder, links, origin, scheduled });
+  leftOut: string[],
+): Promise<GameId> =>
+  invoke("add_game", { name, folder, links, origin, scheduled, leftOut });
 export const setGameScheduled = (gameId: GameId, scheduled: boolean): Promise<void> =>
   invoke("set_game_scheduled", { gameId, scheduled });
 export const extract = (gameId: GameId, password: string | null): Promise<void> =>
@@ -431,11 +470,46 @@ export const replaceLink = (fileId: FileId, link: string): Promise<void> =>
   invoke("replace_link", { fileId, link });
 export const addLinks = (gameId: GameId, links: string[]): Promise<AddedLinks> =>
   invoke("add_links", { gameId, links });
+export const editFiles = (
+  gameId: GameId,
+  add: string[],
+  remove: FileId[],
+  leftOut: string[],
+): Promise<EditedFiles> => invoke("edit_files", { gameId, add, remove, leftOut });
 export const getSettings = (): Promise<Settings> => invoke("get_settings");
 export const setSettings = (settings: Settings): Promise<Settings> =>
   invoke("set_settings", { settings });
 export const openFolder = (gameId: GameId): Promise<void> => invoke("open_folder", { gameId });
+export const moveGameFolder = (gameId: GameId, parent: string): Promise<void> =>
+  invoke("move_game_folder", { gameId, parent });
+export const cancelMove = (gameId: GameId): Promise<void> => invoke("cancel_move", { gameId });
 export const showBrowser = (): Promise<void> => invoke("show_browser");
+
+/** `UpdatePhase`, camelCase. */
+export type UpdateState = "none" | "available" | "downloading" | "ready" | "failed" | "installing";
+
+/** `UpdateView` (camelCase): where the update is. `notes` comes from the network; show it as plain text. */
+export interface UpdateView {
+  state: UpdateState;
+  version: string | null;
+  notes: string | null;
+  /** `inPlace`: the app installs it itself; `manual`: the user installs it by hand. */
+  kind: "inPlace" | "manual";
+  received: number;
+  total: number | null;
+  message: string | null;
+}
+
+/** Listens to `update-event`; resolves to a function that stops listening. */
+export function onUpdateEvent(handler: (view: UpdateView) => void): Promise<() => void> {
+  return listen<UpdateView>("update-event", (message) => handler(message.payload));
+}
+
+export const updateStatus = (): Promise<UpdateView> => invoke("update_status");
+export const downloadUpdate = (): Promise<void> => invoke("download_update");
+export const installUpdate = (): Promise<void> => invoke("install_update");
+/** Opens the fixed releases page in the browser; the backend owns the address. */
+export const openReleasePage = (): Promise<void> => invoke("open_release_page");
 
 /** `Install`: internally tagged by `state`, snake_case. */
 export type Install =

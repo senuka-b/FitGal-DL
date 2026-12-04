@@ -435,6 +435,7 @@ pub async fn add_game(queue: &QueueHandle, folder: &Path, names: &[&str]) -> Gam
             folder.to_path_buf(),
             links,
             Origin::Pasted,
+            Vec::new(),
         )
         .await
         .unwrap()

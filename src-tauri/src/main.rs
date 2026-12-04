@@ -16,6 +16,7 @@ mod settings;
 mod setup;
 mod shutdown;
 mod state;
+mod updater;
 
 use tauri::{AppHandle, Manager, RunEvent, WindowEvent};
 
@@ -79,6 +80,7 @@ fn main() {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(setup::setup)
         .invoke_handler(tauri::generate_handler![
             commands::snapshot,
@@ -102,6 +104,7 @@ fn main() {
             commands::bulk_action,
             commands::replace_link,
             commands::add_links,
+            commands::edit_files,
             commands::get_settings,
             commands::set_settings,
             commands::open_folder,
@@ -126,7 +129,13 @@ fn main() {
             commands::scan_folder,
             commands::game_folder_for_exe,
             commands::path_kinds,
+            commands::move_game_folder,
+            commands::cancel_move,
             commands::steam_lookup,
+            commands::update_status,
+            commands::download_update,
+            commands::install_update,
+            commands::open_release_page,
         ])
         .build(tauri::generate_context!())
         .expect("the Tauri app should build")
