@@ -27,6 +27,7 @@ const COMMANDS: &[&str] = &[
     "bulk_action",
     "replace_link",
     "add_links",
+    "edit_files",
     "get_settings",
     "set_settings",
     "open_folder",

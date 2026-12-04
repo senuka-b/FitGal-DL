@@ -20,8 +20,8 @@ use fitgal_core::links::{
     BatchGroup, FetchedPage, ParsedBatch, ParsedLink, parse_input, parse_link,
 };
 use fitgal_core::queue::{
-    AddedLinks, BulkAction, FileId, GameId, GameView, MoveError, Origin, QueueError, QueueHandle,
-    QueueSnapshot, Selection, Target,
+    AddedLinks, BulkAction, EditedFiles, FileId, GameId, GameView, MoveError, Origin, QueueError,
+    QueueHandle, QueueSnapshot, Selection, Target,
 };
 use fitgal_core::relocate;
 use fitgal_core::steam::{self, SteamMatch};
@@ -466,6 +466,59 @@ async fn add_links_and_start(
             .await?;
     }
     Ok(added)
+}
+
+/// Edits a game's files in one step (add links, remove files, leave links out),
+/// then starts only the files that were added. Nothing changes if a link is
+/// refused.
+#[tauri::command]
+pub async fn edit_files(
+    state: State<'_, AppState>,
+    game_id: GameId,
+    add: Vec<String>,
+    remove: Vec<FileId>,
+    left_out: Vec<String>,
+) -> Result<EditedFiles, AppError> {
+    edit_files_from_text(&state.queue, game_id, &add, remove, &left_out).await
+}
+
+/// Checks every link, then edits and starts. A bad link stops here, before
+/// anything is sent to the queue.
+async fn edit_files_from_text(
+    queue: &QueueHandle,
+    game_id: GameId,
+    add: &[String],
+    remove: Vec<FileId>,
+    left_out: &[String],
+) -> Result<EditedFiles, AppError> {
+    let add: Vec<ParsedLink> = add
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    let left_out: Vec<ParsedLink> = left_out
+        .iter()
+        .map(|raw| parse_link(raw))
+        .collect::<Result<_, _>>()?;
+    edit_files_and_start(queue, game_id, add, remove, left_out).await
+}
+
+/// Applies the edit, then starts exactly the files that were added. Paused
+/// files that stay are never started; in a scheduled game the normal start
+/// path leaves the new files waiting for the window.
+async fn edit_files_and_start(
+    queue: &QueueHandle,
+    game_id: GameId,
+    add: Vec<ParsedLink>,
+    remove: Vec<FileId>,
+    left_out: Vec<ParsedLink>,
+) -> Result<EditedFiles, AppError> {
+    let edited: EditedFiles = queue.edit_files(game_id, add, remove, left_out).await?;
+    if !edited.added.is_empty() {
+        queue
+            .bulk(BulkAction::Start, Selection::Files(edited.added.clone()))
+            .await?;
+    }
+    Ok(edited)
 }
 
 /// The settings in force right now.
@@ -1414,6 +1467,147 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// A queue whose resolver never answers, with one game of two paused files
+    /// (`a.rar`, `b.rar`). Keep the returned directory alive for the test.
+    async fn queue_with_two_paused_files(
+        schedule: fitgal_core::window::Schedule,
+    ) -> (
+        tempfile::TempDir,
+        QueueHandle,
+        GameId,
+        Vec<fitgal_core::queue::FileId>,
+    ) {
+        use fitgal_core::download::{ReqwestFetcher, RetryPolicy};
+        use fitgal_core::queue::worker::spawn_resolver_worker;
+        use fitgal_core::queue::{QueueConfig, spawn_queue};
+        use fitgal_core::resolve::LazyResolver;
+
+        let dir = tempfile::TempDir::new().unwrap();
+        let (_sender, receiver) = tokio::sync::watch::channel(Settings::default());
+        let resolver =
+            LazyResolver::with_launcher(HangingLauncher, receiver, dir.path().to_path_buf());
+        let (events, worker_events) = tokio::sync::mpsc::unbounded_channel();
+        let (client, _worker) = spawn_resolver_worker(resolver, events);
+        let queue = spawn_queue(QueueConfig {
+            state_dir: dir.path().to_path_buf(),
+            max_concurrent: 3,
+            fetcher: ReqwestFetcher::new().unwrap(),
+            retry: RetryPolicy::default(),
+            resolver: client,
+            worker_events,
+            save_counter: None,
+            schedule,
+            clock: std::sync::Arc::new(fitgal_core::window::SystemClock),
+            extractor: std::sync::Arc::new(fitgal_core::extract::ToolExtractor::new()),
+            auto_extract: false,
+            extract_target: fitgal_core::extract::ExtractTarget::Subfolder,
+        })
+        .await
+        .unwrap();
+        let links = vec![
+            parse_link("https://fuckingfast.co/abc#a.rar").unwrap(),
+            parse_link("https://fuckingfast.co/def#b.rar").unwrap(),
+        ];
+        let game = queue
+            .add_game(
+                "Game".to_string(),
+                dir.path().join("game"),
+                links,
+                Origin::Pasted,
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        let snapshot = queue.snapshot().await.unwrap();
+        let ids = snapshot.games[0].files.iter().map(|f| f.id).collect();
+        (dir, queue, game, ids)
+    }
+
+    #[tokio::test]
+    async fn edit_files_starts_only_the_added_file_and_removes_the_other() {
+        use fitgal_core::queue::FileStatus;
+
+        let (_dir, queue, game, ids) = queue_with_two_paused_files(Default::default()).await;
+        let snapshot = queue.snapshot().await.unwrap();
+        let name_of = |id| {
+            snapshot.games[0]
+                .files
+                .iter()
+                .find(|f| f.id == id)
+                .unwrap()
+                .filename
+                .clone()
+        };
+        let (a, b) = (ids[0], ids[1]);
+        assert_eq!(name_of(a), "a.rar");
+        let added = parse_link("https://fuckingfast.co/ghi#c.rar").unwrap();
+
+        let edited = edit_files_and_start(&queue, game, vec![added], vec![a], Vec::new())
+            .await
+            .unwrap();
+
+        assert_eq!(edited.added.len(), 1);
+        assert_eq!(edited.removed, 1);
+        let snapshot = queue.snapshot().await.unwrap();
+        let files = &snapshot.games[0].files;
+        assert_eq!(files.len(), 2);
+        assert!(files.iter().all(|f| f.id != a), "a.rar is gone");
+        for file in files {
+            if file.id == b {
+                assert_eq!(file.status, FileStatus::Paused, "b.rar stayed paused");
+            } else {
+                assert_eq!(file.id, edited.added[0]);
+                assert_ne!(file.status, FileStatus::Paused, "c.rar started");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn edit_files_in_a_scheduled_game_leaves_the_added_file_waiting_for_the_window() {
+        use fitgal_core::queue::FileStatus;
+
+        // Enabled, but no day opens a window: it is closed all week.
+        let closed = fitgal_core::window::Schedule {
+            enabled: true,
+            days: [false; 7],
+            ..Default::default()
+        };
+        let (_dir, queue, game, _ids) = queue_with_two_paused_files(closed).await;
+        queue.set_game_scheduled(game, true).await.unwrap();
+        let added = parse_link("https://fuckingfast.co/ghi#c.rar").unwrap();
+
+        let edited = edit_files_and_start(&queue, game, vec![added], Vec::new(), Vec::new())
+            .await
+            .unwrap();
+
+        let snapshot = queue.snapshot().await.unwrap();
+        let new_file = snapshot.games[0]
+            .files
+            .iter()
+            .find(|f| f.id == edited.added[0])
+            .unwrap();
+        assert_eq!(new_file.status, FileStatus::WaitingForSchedule);
+    }
+
+    #[tokio::test]
+    async fn edit_files_with_a_bad_link_changes_nothing() {
+        let (_dir, queue, game, ids) = queue_with_two_paused_files(Default::default()).await;
+
+        let result = edit_files_from_text(
+            &queue,
+            game,
+            &["https://example.com/x#c.rar".to_string()],
+            Vec::new(),
+            &[],
+        )
+        .await;
+
+        assert!(result.is_err(), "a foreign link is refused");
+        let snapshot = queue.snapshot().await.unwrap();
+        let now: Vec<_> = snapshot.games[0].files.iter().map(|f| f.id).collect();
+        assert_eq!(now, ids);
     }
 
     #[test]

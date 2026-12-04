@@ -104,6 +104,7 @@ fn main() {
             commands::bulk_action,
             commands::replace_link,
             commands::add_links,
+            commands::edit_files,
             commands::get_settings,
             commands::set_settings,
             commands::open_folder,

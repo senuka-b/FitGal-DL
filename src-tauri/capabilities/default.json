@@ -29,6 +29,7 @@
     "allow-bulk-action",
     "allow-replace-link",
     "allow-add-links",
+    "allow-edit-files",
     "allow-get-settings",
     "allow-set-settings",
     "allow-open-folder",

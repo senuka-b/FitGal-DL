@@ -26,6 +26,12 @@ export interface AddedLinks {
   skipped: number;
 }
 
+/** What `edit_files` did: the new files and how many files were removed. */
+export interface EditedFiles {
+  added: FileId[];
+  removed: number;
+}
+
 /** `FailReason`: snake_case text, except `http_status` which carries the code. */
 export type FailReason =
   | "file_removed"
@@ -464,6 +470,12 @@ export const replaceLink = (fileId: FileId, link: string): Promise<void> =>
   invoke("replace_link", { fileId, link });
 export const addLinks = (gameId: GameId, links: string[]): Promise<AddedLinks> =>
   invoke("add_links", { gameId, links });
+export const editFiles = (
+  gameId: GameId,
+  add: string[],
+  remove: FileId[],
+  leftOut: string[],
+): Promise<EditedFiles> => invoke("edit_files", { gameId, add, remove, leftOut });
 export const getSettings = (): Promise<Settings> => invoke("get_settings");
 export const setSettings = (settings: Settings): Promise<Settings> =>
   invoke("set_settings", { settings });
